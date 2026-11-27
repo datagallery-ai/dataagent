@@ -32,12 +32,12 @@
 
 | 入口 | 默认行为 |
 | --- | --- |
-| `dataagent serve`、`serve-a2a` | Python 根日志 INFO；DEBUG 不落盘，WARNING/ERROR 和异常诊断保留 |
+| `dataagent serve`、`serve-a2a` | 控制台默认 INFO，可用 `DATAAGENT_CONSOLE_LOG_LEVEL` 调整；`backend.log` 保留 INFO 及以上 |
 | TUI | 默认 INFO；代码里的 `setDebugMode` / `setLogLevel` 可调整界面日志，当前没有对应的公开 CLI 或环境变量 |
 | Web 与启动器 | 共享写入器记录调用方指定的级别；Web console 的 log/info、warn、error 分别映射 INFO、WARN、ERROR |
 | SDK 直接调用 | 不自动配置文件日志或捕获异常；自建宿主可显式使用 `configure_logging` |
 
-当前没有统一的 `LOG_LEVEL` 配置项。需要临时查看 Python DEBUG 时，由开发在自己的宿主完成日志初始化后调整 logger 级别，重启官方 CLI 会恢复 INFO；不要把它当作已支持的部署参数。WARNING 是 Python 的名称，WARN 是 Node 的名称，检索时同时考虑。
+启动前设置 `DATAAGENT_CONSOLE_LOG_LEVEL=DEBUG` 可在控制台查看后端 DEBUG 日志。支持 `DEBUG`、`INFO`、`WARNING`、`ERROR` 和 `CRITICAL`，无效值会导致启动失败。后端文件仍只记录 INFO 及以上，因此 DEBUG 仅在控制台可见。该变量控制后端输出，不调整 Web 或 TUI 自身日志级别。WARNING 是 Python 的名称，WARN 是 Node 的名称，检索时同时考虑。
 
 <a name="a2a-correlation"></a>
 

@@ -11,6 +11,47 @@ from dataagent.diagnostics.logging import configure_logging, log_context, regist
 from dataagent.diagnostics.render import log_event, redact_log_text, safe_error
 
 
+@pytest.mark.parametrize(
+    "level,visible", [("DEBUG", {"DEBUG", "INFO", "WARNING"}), ("WARNING", {"WARNING"})]
+)
+def test_console_level_does_not_change_file_level(tmp_path, level, visible):
+    code = (
+        "import logging; from dataagent.diagnostics.logging import configure_logging; "
+        "configure_logging(); logger=logging.getLogger('test'); "
+        "logger.debug('debug'); logger.info('info'); logger.warning('warning')"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={
+            **os.environ,
+            "DATAAGENT_HOME": str(tmp_path),
+            "DATAAGENT_LOG_CAPTURE": "",
+            "DATAAGENT_CONSOLE_LOG_LEVEL": level,
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert {json.loads(line)["level"] for line in result.stderr.splitlines()} == visible
+    records = (tmp_path / "runtime/logs/backend.log").read_text().splitlines()
+    assert {json.loads(line)["level"] for line in records} == {"INFO", "WARNING"}
+
+
+def test_invalid_console_level_fails(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-m", "dataagent", "serve"],
+        env={
+            **os.environ,
+            "DATAAGENT_HOME": str(tmp_path),
+            "DATAAGENT_CONSOLE_LOG_LEVEL": "verbose",
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "DATAAGENT_CONSOLE_LOG_LEVEL must be" in result.stderr
+
+
 @pytest.fixture
 def configured_logging(runtime, monkeypatch):
     monkeypatch.setattr("dataagent.diagnostics.logging._secrets", set())

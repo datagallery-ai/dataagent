@@ -6,6 +6,20 @@ import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { captureOutput, createLogger, redactLogText, registerLogSecrets } from "./logging.mjs";
 
+for (const [consoleLevel, expected] of [["WARNING", ["WARNING"]], ["DEBUG", ["DEBUG", "INFO", "WARNING"]]]) test(`backend capture separates ${consoleLevel} console and file log levels`, () => {
+  const home = mkdtempSync(path.join(tmpdir(), "dataagent-level-"));
+  try {
+    const logger = createLogger({ file: "backend", env: { DATAAGENT_HOME: home, DATAAGENT_CONSOLE_LOG_LEVEL: consoleLevel } });
+    let echoed = "";
+    const output = captureOutput(logger, { echo: { write: text => { echoed += text; } } });
+    for (const level of ["DEBUG", "INFO", "WARNING"]) {
+      output.append(JSON.stringify({ level, component: "backend", message: level }) + "\n");
+    }
+    assert.deepEqual(readFileSync(logger.path, "utf8").trim().split("\n").map(line => JSON.parse(line).level), ["INFO", "WARNING"]);
+    assert.deepEqual(echoed.trim().split("\n").map(line => JSON.parse(line).level), expected);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test("large diagnostic redaction completes without catastrophic backtracking", () => {
   execFileSync(process.execPath, ["--input-type=module", "-e", `
     import { redactLogText } from ${JSON.stringify(new URL("./log-redaction.mjs", import.meta.url).href)};

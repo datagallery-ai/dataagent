@@ -113,4 +113,4 @@ See repository `.env.example`. Default model configuration needs the three `LLM_
 
 The backend reads exactly one env file, explicit `--env-file` or Home `.env`. The explicit file must exist. `--config` does not affect selection, and no files beside the YAML, in input directories, or in cwd are read automatically by the backend. Nonempty process values override file values, and empty values do not enter the effective environment. Loading the file does not mutate `os.environ` or configure other terminals.
 
-Logs are under Home `runtime/logs/`. Backend logging defaults to INFO. There is no global `LOG_LEVEL` setting. Launcher-managed `DATAAGENT_LOG_CAPTURE` avoids duplicate writes. See [observability](../../development/architecture/observability.md).
+Logs are under Home `runtime/logs/`. `DATAAGENT_CONSOLE_LOG_LEVEL` sets the minimum backend console level to `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`, defaulting to `INFO`. The backend log file retains its `INFO` minimum. Launcher-managed `DATAAGENT_LOG_CAPTURE` avoids duplicate writes. See [observability](../../development/architecture/observability.md).

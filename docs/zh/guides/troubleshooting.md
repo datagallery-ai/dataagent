@@ -12,6 +12,8 @@
 
 Linux 一键部署可用 `./deploy.sh logs` 同时跟随三个文件。独立启动的进程如果没有写出日志文件，先看启动终端。后端写文件失败时可以退回到 stderr。故障早于当前日志时，继续检查轮转文件。分享日志片段前，去除凭据、提示词和业务数据。[日志格式与保留策略](../../development/architecture/observability.md)
 
+需要查看后端 DEBUG 信息时，在启动 Server 的终端设置 `DATAAGENT_CONSOLE_LOG_LEVEL=DEBUG` 后重启，例如 `DATAAGENT_CONSOLE_LOG_LEVEL=DEBUG dataagent serve`。DEBUG 只输出到控制台，`backend.log` 和 `./deploy.sh logs` 仍显示 INFO 及以上。变量值无效时，启动错误会列出支持的级别。
+
 把下面的 Home 路径和请求号或轮次号换成实际值，再搜索当前与轮转后的后端日志：
 
 ```bash

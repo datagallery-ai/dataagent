@@ -120,4 +120,4 @@ uv run --no-sync dataagent history-sql --config path/to/config.yaml
 
 仓库根 `.env` 由 npm/部署启动器预先载入进程，因此其中的值进入的是进程环境阶段，与后端选择 Home `.env` / `--env-file` 不同。`DATAAGENT_HOME` 建议启动前显式 export。后端加载环境文件不会修改 `os.environ`，也不会为另一个终端中的 curl 设置认证变量。
 
-日志目录随 `DATAAGENT_HOME` 固定为 `runtime/logs/`，不另设日志目录变量。后端默认级别为 INFO，当前没有统一的 `LOG_LEVEL` 或 `DATAAGENT_LOG_LEVEL` 配置。`DATAAGENT_LOG_CAPTURE` 是启动器管理的内部输出收集标记，使用者不要手动设置；它用于避免子进程与启动器重复落盘。详见 [可观测性](../../development/architecture/observability.md)。
+日志目录随 `DATAAGENT_HOME` 固定为 `runtime/logs/`。`DATAAGENT_CONSOLE_LOG_LEVEL` 设置后端控制台最低日志级别，支持 `DEBUG`、`INFO`、`WARNING`、`ERROR` 和 `CRITICAL`，默认 `INFO`。后端日志文件的最低级别保持 `INFO`。`DATAAGENT_LOG_CAPTURE` 是启动器管理的内部输出收集标记，用于避免重复落盘。详见 [可观测性](../../development/architecture/observability.md)。
