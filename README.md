@@ -76,7 +76,7 @@ Use the Web workbench for day-to-day analysis and file previews, or the TUI when
 | Analyze local files or query a database | [Local input directories](docs/en/guides/inputs.md) · [NL2SQL configuration example](examples/nl2sql-entry.yaml) |
 | Resume a conversation or find a generated file | [Sessions and outputs](docs/en/guides/sessions-and-outputs.md) |
 | Integrate an application or extend the tools | [REST and AG-UI](docs/en/reference/rest-api.md) · [A2A](docs/en/reference/a2a.md) · [Python SDK](docs/en/guides/integrate/sdk.md) · [Plugins and MCP](docs/en/guides/integrate/extensions/overview.md) |
-| Configure a model or the server, or troubleshoot | [Configuration](docs/en/reference/configuration-api.md) · [Security](docs/en/concepts/security.md) · [Troubleshooting](docs/en/guides/troubleshooting.md) |
+| Configure a model or the server, or troubleshoot | [Configuration](docs/en/guides/configuration.md) · [Security](docs/en/concepts/security.md) · [Troubleshooting](docs/en/guides/troubleshooting.md) |
 | Develop DataAgent or migrate from the legacy release | [Developer docs](docs/development/index.md) · [Legacy Python Runtime and CLI migration](docs/development/archive/main-legacy-migration.md) |
 
 The server listens on `127.0.0.1` by default. See the [security guide](docs/en/concepts/security.md) when deploying it for access from other machines.

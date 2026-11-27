@@ -43,7 +43,7 @@
 | `path` | 字符串 | 必须是已存在且可读的目录，解析后唯一 |
 | `read_only` | `true` | 只能是 `true` |
 
-`entry` 由高层替换；省略则继承低层。改它要重启进程，扩展刷新不更新这个字段。`/healthz` 返回这个配置值，未设置时为 `null`；错误的名字不会让它失败。`POST /api/v1/runs` 第一次装配图时返回 HTTP 409。设了 `entry` 之后，`dataagent.hooks`、`model_calls_per_agent`、`tool_calls_per_agent`、`loop_detection.ignored_tools` 和 `input_workspaces` 不装进入口图，装配不因此失败。`limits.timeout_seconds` 仍约束宿主执行阶段，边界见上表。
+`entry` 在所选产品 YAML 中指定，省略时装配默认的 Deep Agents 根图。改它要重启进程，扩展刷新不更新这个字段。`/healthz` 返回这个配置值，未设置时为 `null`；错误的名字不会让它失败。`POST /api/v1/runs` 第一次装配图时返回 HTTP 409。设了 `entry` 之后，`dataagent.hooks`、`model_calls_per_agent`、`tool_calls_per_agent`、`loop_detection.ignored_tools` 和 `input_workspaces` 不装进入口图，装配不因此失败。`limits.timeout_seconds` 仍约束宿主执行阶段，边界见上表。
 
 ### 复读与循环检测
 
@@ -82,8 +82,8 @@ dataagent:
 
 | 字段 | 类型 | 默认 | 合并 |
 | --- | --- | --- | --- |
-| `enabled` | 字符串数组 | `[]` | 高层整表替换。ID 不能重复。`[]` 清空低层 |
-| `paths` | 字符串数组 | `[]` | 高层整表替换。每项是插件自身目录 |
+| `enabled` | 字符串数组 | `[]` | 所选产品 YAML 的显式启用列表。ID 不能重复。依赖会按 `requires` 补入 |
+| `paths` | 字符串数组 | `[]` | 所选产品 YAML 的额外候选目录。每项是插件自身目录 |
 | `config` | 对象 | `{}` | 按插件 ID 合并。键是插件 ID，值由该插件自己校验 |
 
 启用 ID 必须正好匹配一个候选目录，且目录名等于 `.plugin.yaml` 的 `id`。
@@ -105,7 +105,7 @@ dataagent:
 | --- | --- | --- | --- |
 | `card.name` | 字符串或省略 | `DataAgent` | 本服务 Agent Card 的名称，设置时不能是空白 |
 | `card.description` | 字符串或省略 | `DataAgent` | 本服务 Agent Card 的用途说明，设置时不能是空白 |
-| `remote_agents` | 数组 | `[]` | 高层整表替换。`id` 不能重复；只配置出站调用，不控制入站 A2A 路由 |
+| `remote_agents` | 数组 | `[]` | 所选产品 YAML 的出站远端 Agent 列表。`id` 不能重复，不控制入站 A2A 路由 |
 
 `remote_agents[]`：
 
@@ -140,20 +140,49 @@ dataagent:
 
 ## 合并
 
-产品 YAML 只选一份。传入 `--config` 时读取指定文件，否则读取 Home 的 `config.yaml`。启动目录中的 `config.yaml` 和 `.dataagent/` 不参与。环境文件独立选择，见[环境变量](cli-and-environment.md#environment-variables)。
+本节给出规则速查。[配置操作的完整例子](../guides/configuration.md#优先级)逐一列出文件内容、依赖顺序、最终参数及每个值的来源。
 
-1. 读取所选产品文件，以默认值补齐初步的 `plugins.enabled`、`plugins.paths`。
-2. 按启用顺序查找内置、Home 和显式路径中的插件，并递归解析 `requires`。依赖先加载，每个 ID 只处理一次。同一实际目录去重，同一启用 ID 对应多个实际目录时报错。
-3. 对加载的插件依次读取清单 `params` 和 `defaults_file`。清单参数只贡献当前插件的业务参数，可用 `$env{NAME}`。默认文件只贡献 `plugins.config`。最后叠加所选产品文件。
-4. 程序字段默认值只补缺省项；把业务参数交给插件工厂后，插件参数模型还会补齐未传的业务字段。例如当前内置 nl2sql 未声明 `defaults_file`，默认业务值来自参数模型。
+### 文件选择
+
+| 项目 | 规则 |
+| --- | --- |
+| 产品 YAML | 显式 `--config` 选择一份文件，否则选 Home `config.yaml` |
+| 显式产品配置省略的字段 | 用该字段的程序默认值补齐，Home 配置中的字段不参与 |
+| 环境文件 | 显式 `--env-file` 选择一份文件，否则选 Home `.env`，与 `--config` 分别选择 |
+| 环境引用 | 非空进程环境值优先于所选环境文件，只对 `$env{NAME}` 引用生效 |
+| 插件候选 | 内置、Home 和 `plugins.paths` 用于定位插件，同 ID 多个真实目录时报错 |
+
+### 加载和叠加顺序
+
+先从产品文件取得插件选择，再按启用列表顺序递归解析 `requires`。依赖按清单顺序访问，依赖先于使用它的插件，每个 ID 只处理一次。若 `app` 依赖 `base`，配置按下列顺序应用：
+
+```text
+base/.plugin.yaml 的 params
+→ base 的 defaults_file
+→ app/.plugin.yaml 的 params
+→ app 的 defaults_file
+→ 所选产品 YAML
+→ 补齐仍缺省的产品字段默认值
+```
+
+`params` 只贡献当前插件的 `plugins.config.<id>`。`defaults_file` 只允许 `plugins.config`，可用于给本插件及依赖插件设置默认业务参数。默认文件不能带产品的 `schema_version`、`models`、`server` 或插件选择字段。插件业务参数模型还会在工厂使用时补齐未提供的业务字段。
+
+### 按值的类型合并
 
 | 值 | 合并规则 |
 | --- | --- |
-| 对象，包括 `models` 和 `plugins.config` | 递归按字段合并。省略字段时继承；`{}` 不清空既有对象 |
-| 普通列表和标量 | 高层值替换。普通列表用 `[]` 清空 |
-| `dataagent.hooks`、`plugins.config.<id>.run_hooks.before_run` 和 `after_run` | 按来源顺序追加，保留重复注册。空列表或空事件组不会清除既有注册 |
-| `null` | 表示显式值，仅在允许 `null` 的字段使用 |
+| 省略字段 | 保留前面来源的值，仍缺省时才补字段默认值 |
+| 对象 | 递归按字段合并，例如只改 `format.delimiter` 会保留已有 `format.header` |
+| `{}` | 对已有对象贡献零字段，保留已有键 |
+| 普通列表 | 整表替换，`[]` 清空，列表元素不按 ID 合并 |
+| 标量，包括合法的 `false` 和 `0` | 后面的值覆盖前面的值 |
+| `null` | 显式空值，仅在字段允许时接受 |
+| `dataagent.hooks`、`plugins.config.<id>.run_hooks.before_run` 和 `after_run` | 按来源顺序追加，保留重复项，空列表追加零项 |
+
+上述对象规则由通用合并函数执行。正常产品启动只读取一份产品 YAML，插件默认文件的贡献范围是 `plugins.config`。插件清单自己的 `hooks` 是独立扩展声明，其他业务字段中同名的 `hooks` 列表仍按普通列表替换。
+
+### 解析时机和路径
+
+非 `models` 字段在各层读取时就展开环境引用并校验。某层缺少变量、类型错误或含非法字段时，可能先于后续覆盖而报错。默认模型在合并后展开引用，其他模型按首次使用时解析，见[模型字段](#model-settings)。
 
 产品配置中的 `plugins.paths` 和输入目录相对所选 YAML。插件清单资源，以及清单 `params.run_hooks` 和 `defaults_file` 里的运行 Hook 路径，相对插件根目录。清单资源不能越过插件根。普通业务参数里的路径字符串由插件解释。`output_root` 只接受绝对路径或以 `~/` 开头的路径。
-
-[配置操作](../guides/configuration.md#优先级)展示了插件默认参数与产品配置叠加后的结果。

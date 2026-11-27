@@ -1,50 +1,23 @@
-# Home、工作区与目录
+<a name="home"></a>
 
-运行时使用一个 Home。默认是 `~/.dataagent`，可通过进程环境的 `DATAAGENT_HOME` 选择其他位置。相对路径以启动时的工作目录解析。配置和环境文件的选择规则见[配置参考](../../zh/reference/configuration.md)与[环境变量](../../zh/reference/cli-and-environment.md#environment-variables)。
+# 路径解析与会话绑定
+
+本页说明开发者维护的路径解析、初始化权限与工作区边界。查找配置、日志、数据库或轨迹文件，请先看运维指南 [Home 目录与文件](../../zh/guides/home-layout.md)；数据库查询见[会话记录与 SQLite](../../zh/guides/session-storage.md)。
 
 <a name="home-layout"></a>
 
 ## 目录布局
 
-```text
-<home>/
-  config.yaml
-  .env
-  .mcp.yaml
-  skills/<name>/SKILL.md
-  hooks/
-  plugins/<id>/.plugin.yaml
-  outputs/<user>/<thread>/
-    artifacts/
-      conversation_history/
-      large_tool_results/
-  runtime/
-    backend.lock
-    checkpoints.sqlite
-    sessions.sqlite
-    logs/
-      backend.log
-      web.log
-      tui.log
-    users/<user>/sessions/<thread>/traces/<native-root-run-id>.json
-```
+运行时使用一个 Home，默认是 `~/.dataagent`，通过进程环境的 `DATAAGENT_HOME` 选择其他位置；相对路径以启动工作目录解析。解析路径不会自行创建文件。配置和环境文件的选择规则见[配置参考](../../zh/reference/configuration.md)与[环境变量](../../zh/reference/cli-and-environment.md#environment-variables)。完整目录树与逐项用途统一维护在[运维 Home 总览](../../zh/guides/home-layout.md#home-layout)。
 
-| 路径 | 放什么 | 何时使用 |
-| --- | --- | --- |
-| `config.yaml` | 模型、默认输入目录、服务设置和启用的插件 | 启动时读取。显式指定配置文件可替换这份文件 |
-| `.env` | 配置中通过 `$env{NAME}` 引用的值，例如模型凭据 | 启动时选用的默认环境文件 |
-| `.mcp.yaml` | Home 级的可选 MCP 连接定义 | 发现 MCP 工具时读取，已启用的插件也可在自己的根目录声明连接 |
-| `skills/<name>/SKILL.md` | 独立 Skill 的说明和元数据 | 扩展装配时按 Skill 规则发现 |
-| `hooks/` | 配置中 `entrypoint` 指向的 Hook 源码 | 按声明加载 |
-| `plugins/<id>/.plugin.yaml` | 声明插件工具、子代理、Skill 和 Hook | 启用相应插件后加载。包内插件与 `plugins.paths` 是另外的来源 |
-| `outputs/<user>/<thread>/` | 默认业务文件和 `artifacts/` 中卸载的历史、工具结果 | 首次登记会话时建立产物目录，卸载子目录按需写入 |
-| `runtime/backend.lock` | 同一 Home 的服务进程排他锁 | 启动时尝试获取。仅看文件是否存在无法判断服务是否在运行 |
-| `runtime/checkpoints.sqlite` | 服务端 Agent 的消息与图状态 | 建立服务端 checkpointer 后写入 |
-| `runtime/sessions.sqlite` | 会话列表、状态、输入目录和产物归属 | 服务端持久化会话索引，SDK 也在其中登记输入与产物绑定 |
-| `runtime/logs/{backend,web,tui}.log` | 后端、网页、终端各自的运行诊断 | 对应进程写入并按[日志规则](observability.md)轮转 |
-| `runtime/users/<user>/sessions/<thread>/traces/` | 每次根执行的 OTLP JSON 文件 | 根执行收尾时导出，详见[执行 Trace](execution-traces.md) |
+| 实现入口 | 维护的约定 |
+| --- | --- |
+| [`home_path`、`RuntimePaths`](../../../dataagent/bootstrap/paths.py) | Home 定位、工作区校验、状态目录与默认输出根目录的解析 |
+| 同文件 `SessionPaths`、`open_session` | 区分 Home 内的会话状态与独立产物路径，登记和复用会话绑定 |
+| 同文件 `initialize_home`、`ensure_session` | 显式初始化 Home 模板与首次打开会话时的目录创建 |
+| [`Sessions`](../../../dataagent/server/sessions.py) | 后端会话索引与运行状态；表结构及与 checkpointer 的关系见[状态与存储](state-and-storage.md) |
 
-CLI 默认初始化缺少的 Home 目录和模板。SDK 调用方可通过 `LaunchOptions(init_home=True)` 启用初始化。显式指定配置文件时，Home 初始化跳过 `config.yaml`。新目录以 `0700` 创建，模板以 `0600` 创建，既有文件原样保留。运行时目录和产物目录的权限规则见[状态与存储](state-and-storage.md#permissions-and-ownership)。
+`serve`、`serve-a2a` 默认初始化缺少的 Home 目录和模板；`history-sql` 不执行整套模板初始化。SDK 调用方可通过 `LaunchOptions(init_home=True)` 启用初始化。显式指定配置文件时，Home 初始化跳过 `config.yaml`。新目录以 `0700` 创建，模板以 `0600` 创建，既有文件原样保留。运行时目录和产物目录的权限规则见[状态与存储](state-and-storage.md#permissions-and-ownership)。
 
 资源定位和加载顺序见[启动](bootstrap.md)与[扩展生命周期](extension-lifecycle.md)。
 

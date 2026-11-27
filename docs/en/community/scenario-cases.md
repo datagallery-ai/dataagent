@@ -2,7 +2,7 @@
 
 # Submit a scenario
 
-Start with the [SQLite tutorial](../guides/sqlite-tutorial.md) to query sample orders and verify the resulting CSV.
+For existing examples, start with the [scenario overview](../guides/scenarios.md) and choose [dedicated NL2SQL queries](../guides/sqlite-tutorial.md) or [parent and subagent analysis](../guides/nl2sql-parent.md). This page explains how to contribute a new scenario.
 
 Scenario cases record a way of using the product. The current control plane has no built-in datasource registry or read-only SQL gateway. If a case depends on those, name the plugin. Do not describe them as control-plane routes.
 

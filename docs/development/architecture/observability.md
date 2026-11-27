@@ -1,18 +1,10 @@
 # 可观测性
 
-这里说明运行日志的结构、记录边界和协议 ID 如何关联。遇到故障时，从[故障排查](../../zh/guides/troubleshooting.md)选择日志和检查步骤。会话持久数据见[状态与存储](state-and-storage.md)。
+这里说明日志写入、脱敏、采集边界及协议 ID 的实现。日志位置、查看命令和轮转使用方法见[日志查看与定位](../../zh/guides/logs.md)，按故障现象排查见[故障排查](../../zh/guides/troubleshooting.md)。会话持久数据的实现见[状态与存储](state-and-storage.md)，只读查询见[会话记录与 SQLite](../../zh/guides/session-storage.md)。
 
 ## 日志
 
-所有正式入口统一使用 `<home>/runtime/logs/`，Home 来自 `DATAAGENT_HOME`，默认 `~/.dataagent`。
-
-| 文件 | 内容 |
-| --- | --- |
-| `backend.log` | 后端、模型、工具、插件，以及公共依赖准备、环境检查、整体启停 |
-| `web.log` | Web 构建、Next.js 服务端、代理错误、浏览器错误上报 |
-| `tui.log` | TUI 构建、启动、连接、传输和交互错误 |
-
-不再生成独立的部署日志和进程输出汇总文件。`./deploy.sh logs` 同时跟随这三个文件。历史日志保留在原位置，不自动删除。
+文件分工和读取方法统一维护在[日志指南](../../zh/guides/logs.md#log-files)。Python 写入器位于 [logging.py](../../../dataagent/diagnostics/logging.py)，Node 共享写入器位于 [logging.mjs](../../../ui/shared/logging.mjs)。维护这两处实现时，需保持输出格式、轮转和错误降级行为与使用指南一致。
 
 日志每行是一个 JSON 对象，包含 `timestamp`、`level`、`component`、`message`。有上下文时附带 `stage`、`requestId`、`threadId`、`runId`、`code`。异常堆栈保存为 `stack`（Node 异常在 `error.stack` 中）。文件日志保留换行和完整堆栈；JSON 编码让每个事件仍只占一行。用户可见的 `safe_error` 仍输出不超过 1,500 字符的短摘要。
 
@@ -55,9 +47,9 @@
 
 ## Trace
 
-启用追踪时，Agent 根执行结束后尝试写入本地 OTLP JSON。文件路径、字段、终止时的数据完整性和请求 ID 的对应关系见[执行 Trace](execution-traces.md)。运行结果和业务数据分开核对。
+启用追踪时，Agent 根执行结束后尝试写入本地 OTLP JSON。文件路径、字段、终止时的数据完整性和请求 ID 的对应关系见[执行轨迹与 OTLP 文件格式](execution-traces.md)。运行结果和业务数据分开核对。
 
-要把 Trace 发送给 Collector 或评测平台，见[实时导出](../../zh/guides/trace-export.md)和[用 Trace 做评测](../../zh/guides/trace-evaluation.md)。
+本地文件的字段说明及与自有评测框架的映射约定见[轨迹文件与评测框架对接](../../zh/guides/trace-evaluation.md)。需要自有采集端在线接收时，见[轨迹实时导出（OTLP）](../../zh/guides/trace-export.md)。
 
 ## 流上的标识
 

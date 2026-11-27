@@ -1,31 +1,40 @@
-# 配置操作
+<a name="配置操作"></a>
 
-在这里完成首次配置或调整已有实例。控制面不提供配置 REST，模型和工作区在服务端文件中配置。字段、默认值和合并规则见[配置字段参考](../reference/configuration.md)。
+<a name="_1"></a>
 
-示例文件：
+<a name="basic-configuration"></a>
 
-- 最小模板：[config.example.yaml](../../../config.example.yaml)
-- 覆盖当前产品字段并带两个 Hook 的示例：[examples/config.yaml](../../../examples/config.yaml)
-- nl2sql 作为整张图：[examples/nl2sql-entry.yaml](../../../examples/nl2sql-entry.yaml)
-- 示例字段怎么配合文件：[examples/README.md](../../../examples/README.md)
+# 配置入门与模型
 
-<a id="files-to-edit"></a>
+先配好一个模型，就能开始对话；Skill、插件和外部服务按任务需要添加。已有实例的配置在 Server 所在机器修改，控制面没有修改配置的 REST 接口。
 
-## 选择配置文件
+| 现在要做什么 | 从这里开始 |
+| --- | --- |
+| 第一次安装并提问 | [快速开始](../quick-start.md)；已安装时按本页配模型并验证 |
+| 使用已有能力 | [按需添加能力](#optional-services)：Skill、插件、MCP、SemanticLayer 和数据输入 |
+| 理解覆盖、继承和优先级 | [配置选择与合并规则](configuration-merge.md)，无需先读完它才能启动 |
+
+<a name="_2"></a>
+
+<a name="files-to-edit"></a>
+
+## 配置写在哪里
 
 | 文件 | 用途 |
 | --- | --- |
-| `<home>/config.yaml` | 产品配置。默认 Home 是 `~/.dataagent` |
-| `<home>/.env` | 模型名、地址和密钥 |
-| 仓库根目录 `.env` | 源码启动器 `npm run start` 或 `./deploy.sh` 会读取它 |
+| `<home>/config.yaml` | 产品配置；默认 Home 是 `~/.dataagent` |
+| `<home>/.env` | YAML 引用的模型名、地址和密钥等值 |
+| 仓库根目录 `.env` | 源码启动器 `npm run start` 或 `./deploy.sh` 会预先读取它 |
 
-在启动进程的环境中设置 `DATAAGENT_HOME` 可切换 Home。用 `--config` 和 `--env-file` 分别选择 YAML 和环境文件。连接已有控制面时，在对应的 Server 上改配置。详见[环境变量来源和覆盖顺序](../reference/cli-and-environment.md#environment-variables)。
+在**启动进程的环境**中设置 `DATAAGENT_HOME` 可切换 Home。`--config` 选择产品 YAML，`--env-file` 分别选择环境文件；指定 `--config` 后不会叠加 Home 的 `config.yaml`。配置中省略的产品字段使用程序默认值。进程里非空的同名环境值优先于所选环境文件；只有写了 `$env{NAME}` 的字段才引用它。
+
+文件位置与用途见 [Home 目录与文件](home-layout.md)，完整选择顺序见[文件选择规则](configuration-merge.md#select-participating-files)。
 
 <a name="minimum-model"></a>
 
-## 首次配置模型
+## 配好第一个模型
 
-以下是使用默认模型 ID `primary` 的最小 YAML。将三个 `LLM_*` 的实际值写入选择的环境文件。
+将以下内容保存到 `<home>/config.yaml`。省略 `dataagent.model` 时使用默认模型别名 `primary`；它是下面的配置 ID，服务商实际模型名填在 `name`。
 
 ```yaml
 schema_version: 4
@@ -37,90 +46,110 @@ models:
     api_key: $env{LLM_API_KEY}
 ```
 
-如需改监听地址，查看[监听字段](../reference/configuration.md#server-settings)。改动后重启控制面，再按[快速开始](../quick-start.md#first-question)验证一次真实回复。
+在 `<home>/.env` 填写对应值：
 
-<a name="优先级"></a>
-
-## 优先级
-
-[配置字段参考的合并规则](../reference/configuration.md#configuration-merge)规定了产品配置与插件默认值的加载顺序，以及对象、列表和 Hook 的合并方式。
-
-某个已启用插件的 `defaults_file` 提供：
-
-```yaml
-plugins:
-  config:
-    demo:
-      limit: 100
-      format:
-        header: true
-        delimiter: ','
-      tags:
-      - default
+```dotenv
+LLM_MODEL=your-model-name
+LLM_BASE_URL=https://your-openai-compatible-host/v1
+LLM_API_KEY=replace-with-your-key
 ```
 
-所选产品文件里的对应参数为：
+`provider: openai` 也用于 OpenAI 兼容服务。`base_url` 填服务商要求的 API 根地址，通常以 `/v1` 结尾。完整模板见 [config.example.yaml](../../../config.example.yaml)，字段约束见[模型配置参考](../reference/configuration.md#model-settings)。真实密钥留在环境文件或进程环境，不提交到仓库。
 
-```yaml
-plugins:
-  config:
-    demo:
-      limit: 20
-      format:
-        delimiter: ;
-      tags: []
+<a name="start-and-verify"></a>
+
+## 启动并确认配置生效
+
+已按[部署指南](deploy-source.md)准备源码环境后，在仓库根目录启动：
+
+```bash
+uv run --no-sync dataagent serve
 ```
 
-最终传给该插件的业务参数是：
+安装独立 Server wheel 时运行 `dataagent serve`。如果 YAML 和环境文件放在其他位置，使用 `dataagent serve --config /absolute/path/config.yaml --env-file /absolute/path/model.env`；源码环境在命令前加 `uv run --no-sync`。这两份文件分别选择，Home 仍决定会话状态和用户扩展的位置。
 
-```json
-{"limit":20,"format":{"header":true,"delimiter":";"},"tags":[]}
+本例省略 `server`，默认监听 `127.0.0.1:8790`。保持 Server 运行，在另一终端检查：
+
+```bash
+curl --fail --silent --show-error http://127.0.0.1:8790/healthz
+curl --fail --silent --show-error http://127.0.0.1:8790/ready
 ```
 
-这些片段用于说明合并；运行时仍需完整的模型与插件声明。只写 `plugins.config.demo` 不会启用 demo。
+健康接口的 `data.conversation` 可核对模型、Home 和插件；`/ready` 成功表示当前服务已就绪，仍需一次真实提问确认模型连接可用。响应格式见[健康与身份](../reference/rest-api.md#health-and-identity)。
 
-使用相对路径时，请确认它由产品文件、插件清单还是插件自身解释。具体见[配置路径规则](../reference/configuration.md#configuration-merge)。
+已安装 TUI 时，用 `dataagent-cli --runtime-url http://127.0.0.1:8790` 连接；源码 TUI 按 [TUI 指南](tui.md#connect-server)构建后运行：
 
-实现和验证依据：[启动准备](../../../dataagent/bootstrap/startup.py)、[字段合并](../../../dataagent/bootstrap/config_files.py)、[依赖解析](../../../dataagent/config/plugins.py)、[配置合并测试](../../../tests/test_plugin_configuration.py)。插件字段见 [插件](integrate/extensions/plugins.md)。
+```bash
+npm run start:tui -- --runtime-url http://127.0.0.1:8790
+```
 
-错误信息会指出本次选中的环境文件。使用多个模型时，未使用的模型可以暂缺变量。非默认模型在工具第一次调用 `get_model("别名")` 时解析环境引用，缺失变量会使那次调用失败。详见[模型字段](../reference/configuration.md#model-settings)。
+发送“用三句话说明你现在能做什么。”，确认有正常回复。连接已有 Server 的客户端使用该 Server 的配置。故障时查看[日志](logs.md)和[模型排查](troubleshooting.md#models)。使用 Linux 一键部署时，按[快速开始](../quick-start.md)改仓库根目录 `.env` 后执行 `./deploy.sh restart`。
 
-改模型、服务地址、端口、Home、输入目录或 `dataagent.entry` 后，重新启动进程。插件、Skill、Hook 和 MCP 声明可以在下一轮请求前刷新，见 [扩展生命周期](../../development/architecture/extension-lifecycle.md)。`refresh_extensions` 不改 `entry`。
+<a name="optional-services"></a>
 
-## 常见改动
+## 按需添加已有能力
 
-**换默认模型。** 在 `models` 增加一个 ID，把 `dataagent.model` 改成该 ID，然后重启。没有自动回退。
+只有模型连接是本页首次对话的必需设置。根据任务选择下面的能力，不需要一次配齐：
 
-**限制执行时长和循环次数。** 在 `dataagent.limits` 中分别调整超时、模型调用次数和工具调用次数。适用范围见[运行限额字段](../reference/configuration.md#dataagent)。SDK 调用方自己控制整轮时限。
+| 想做什么 | 配置或文件 | 使用指南 |
+| --- | --- | --- |
+| 让 Agent 读取本地资料 | `dataagent.input_workspaces`，指定已存在的只读目录 | [数据输入](inputs.md) |
+| 使用现成 Skill | `<home>/skills/<name>/SKILL.md`，独立 Skill 无需启用插件 | [使用 Skill](skills.md) |
+| 使用现成插件 | 安装或定位插件，再写 `plugins.enabled` 和该插件的参数 | [安装与配置插件](plugins.md) |
+| 调用已有 MCP 工具 | Home 或已启用插件根目录的 `.mcp.yaml` | [MCP 配置与接入](integrate/extensions/mcp.md) |
+| 查询企业语义元数据 | 产品 YAML 的 `semantic`；依赖它的任务还需相应业务参数 | [SemanticLayer 接入](integrate/extensions/semantic-service.md) |
+| 查数据库并生成 CSV | 选择已启用的 `nl2sql` 插件和业务库，按案例准备 schema | [NL2SQL 专用查询](sqlite-tutorial.md)、[主子代理分析](nl2sql-parent.md) |
 
-**加入只读输入。** 按[输入目录指南](inputs.md)将已有目录加入 `dataagent.input_workspaces`。
+MCP 和 SemanticLayer 默认都不是必需服务。未配置 `semantic` 时，运行时不创建语义客户端。NL2SQL 通过 MCP 访问数据库时，使用[插件自己的数据库设置](integrate/extensions/mcp.md#nl2sql-mcp)。需要编写新工具、Hook 或子代理时，再看[扩展开发](integrate/extensions/overview.md)。
 
-**指定产物根目录。** 在配置中增加：
+<a name="_3"></a>
+
+<a name="common-changes"></a>
+
+## 常见调整与重启
+
+| 调整 | 修改位置与生效方式 |
+| --- | --- |
+| 换默认模型 | 在 `models` 定义模型 ID，修改 `dataagent.model` 后重启；没有自动回退 |
+| 改监听地址或端口 | 修改所选 YAML 的 `server.host`、`server.port` 后重启；TUI 连接地址同步修改 |
+| 限制执行 | 修改 `dataagent.limits`；[字段参考](../reference/configuration.md#dataagent)说明模型、工具次数及宿主时限，SDK 调用方控制整轮时限 |
+| 改输入目录 | 修改 `dataagent.input_workspaces` 并重启；恢复已有会话仍使用保存的绑定 |
+| 改产物根目录 | 修改 `dataagent.output_root` 并重启，只影响新会话；已有会话保留原目录 |
+| 选择编译型入口 | 修改 `dataagent.entry`，重启并使用新会话；见[入口模式](integrate/extensions/subagents.md#entry-mode) |
+
+例如将新会话产物放到 `~/reports/<user>/<thread>/`：
 
 ```yaml
 dataagent:
   output_root: ~/reports
 ```
 
-`output_root` 是根目录，不是某个会话的目录。新会话写入 `<output_root>/<user>/<thread>/`，例如 alice 的 task-a 写入 `~/reports/alice/task-a/`。省略或设为 `null` 时，根目录为 `<home>/outputs`，产物写入 `<home>/outputs/<user>/<thread>/`。
+`output_root` 只接受绝对路径或 `~/` 开头的路径，省略或设为 `null` 时使用 `<home>/outputs`。实际位置保存到 `sessions.sqlite` 的 `session_bindings`；派生目录已有无归属文件时会拒绝创建会话。SDK 可用 `output_dir` 为单个任务指定最终目录，详见[会话与产物](sessions-and-outputs.md)和 [SDK 任务产物](integrate/sdk.md#task-outputs)。
 
-- 只接受绝对路径或 `~/` 开头的路径，其他相对路径报错。
-- 实际位置保存在 `sessions.sqlite` 的 `session_bindings` 表。之后修改配置只影响新会话，已有会话继续使用原目录。
-- 派生出的目录里已有不明来源的文件时，创建会话会报错，不会接管。
-- SDK 可以用 `output_dir` 为单个任务直接指定最终目录，优先于本配置，见 [SDK 用法](integrate/sdk.md#task-outputs)。
+模型、服务地址、端口、Home、输入目录和 `dataagent.entry` 的变更需要重启。插件、Skill、Hook 和 MCP 声明可在下一轮请求前刷新，具体范围见[扩展生命周期](../../development/architecture/extension-lifecycle.md)。需要确定性验收时，重启后开启新会话再测试。
 
-完整规则（会话身份、独占、所有者标记、常见报错）见 [会话与产物](sessions-and-outputs.md)。
+<a name="优先级"></a>
 
-**启用插件。** 把插件目录放到 `<home>/plugins/<id>/`，或把插件自身目录写进 `plugins.paths`。再把 ID 写入 `plugins.enabled`。只加路径不会启用。示例见 [插件](integrate/extensions/plugins.md)。
+<a name="precedence"></a>
 
-**接入语义服务。** 增加 `semantic` 对象。客户端用法、认证和 TLS 见 [语义服务](integrate/extensions/semantic-service.md)。字段见配置参考。未配置 `semantic` 时，运行时不创建客户端。
+## 配置合并与优先级
 
-**选择编译型入口。** 按[入口模式](integrate/extensions/subagents.md#entry-mode)设置 `dataagent.entry` 并验证实际生效的入口。
+产品 YAML 只选一份；插件的默认业务参数可以参与合并，显式产品值最后覆盖。完整说明与原五来源示例已独立成[配置选择与合并规则](configuration-merge.md)。旧章节链接可按下表直接进入对应细节：
+
+| 具体问题 | 详细说明 |
+| --- | --- |
+| <a name="select-participating-files"></a>哪些文件会参与 | [产品文件、Home 和环境文件的选择](configuration-merge.md#select-participating-files) |
+| <a name="yaml"></a><a name="yaml-configuration-roles"></a>各类 YAML 的职责 | [产品、插件、默认文件、子代理与 MCP](configuration-merge.md#yaml-configuration-roles) |
+| <a name="plugin-merge-order"></a>依赖和配置的叠加顺序 | [依赖先加载，再应用参数层](configuration-merge.md#plugin-merge-order) |
+| <a name="configuration-merge-example"></a>完整配置对照 | [五个来源逐步算出最终结果](configuration-merge.md#configuration-merge-example) |
+| <a name="hook"></a><a name="merge-value-types"></a>对象、列表、空值和 Hook | [递归覆盖、整体替换及 Hook 追加](configuration-merge.md#merge-value-types) |
+| <a name="declaring-paths"></a>相对路径在哪里解析 | [每个路径保留自己的声明来源](configuration-merge.md#declaring-paths) |
+| <a name="environment-resolution"></a>环境变量何时解析 | [展开、校验及查看有效配置](configuration-merge.md#environment-resolution) |
+
+<a name="_4"></a>
+
+<a name="settings-in-other-files"></a>
 
 ## 写在其他文件里的设置
 
-- MCP 连接写在 Home 或已启用插件根目录的 `.mcp.yaml`
-- 工具、Skill 和子代理写在插件清单，独立 Skill 放在 `<home>/skills/<name>/SKILL.md`
-- TUI 的显示选项和日志位置见[环境变量参考](../reference/cli-and-environment.md#environment-variables)
-
-密钥放在 `.env` 或进程环境。不要把真实密钥提交到仓库。
+MCP 连接写在 `.mcp.yaml`；工具、插件内 Skill 和子代理由 `.plugin.yaml` 引用；独立 Skill 放在 Home 的 `skills/`。TUI 显示选项与客户端日志位置见[命令和环境变量](../reference/cli-and-environment.md#environment-variables)。字段、默认值和错误约束统一见[配置参考](../reference/configuration.md)。

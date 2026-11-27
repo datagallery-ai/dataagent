@@ -1,18 +1,19 @@
 # 数据从哪里来
 
-通过工作区给 DataAgent 提供本机目录，或按需配置扩展来接入其他输入。
+先区分业务数据的位置与访问它的能力。文件可通过只读工作区提供；数据库、远端工具和语义元数据分别按对应插件或服务配置。首次对话只需[模型配置](configuration.md)，其他数据类型按任务需要接入。
 
 <a name="supported-inputs"></a>
 
 ## 支持的输入
 
-| 输入 | 怎么配置 |
+| 数据来源 | 怎么配置与验证 |
 | --- | --- |
-| 本机目录 | 所选 YAML 的 `dataagent.input_workspaces` |
-| Skill | `<home>/skills/<name>/SKILL.md` |
-| 插件 | `<home>/plugins/<id>/` 或 `plugins.paths`，再写入 `plugins.enabled` |
-| MCP | Home 或已启用插件根目录的 `.mcp.yaml` |
-| 语义服务 | `config.yaml` 的 `semantic`。未配置时不创建客户端 |
+| 本机文件或目录 | 所选 YAML 的 `dataagent.input_workspaces`；让 Agent 读取一份已知文件并核对内容 |
+| 业务数据库 | 启用 NL2SQL 等插件，在 `plugins.config.<id>.database` 中配置连接；先按 [SQLite 案例](sqlite-tutorial.md)核对实际 CSV |
+| 远端服务提供的数据或工具 | 按 [MCP 接入](integrate/extensions/mcp.md)配置现成服务，验证工具发现和一次已知结果调用 |
+| 表、列、关联及业务口径等语义元数据 | 根级 `semantic` 配置，按 [SemanticLayer 指南](integrate/extensions/semantic-service.md)验证元数据查询；它不替代业务数据库连接 |
+
+[Skill](skills.md)提供操作说明，[插件](plugins.md)组织可调用能力，它们本身不是另一种业务数据源。已实现的数据库连接、驱动与场景条件见[内置插件与参数](../reference/builtin-plugins.md#engine-matrix)。
 
 查询数据库、数仓或表格文件需要启用相应插件，并在该插件的配置中声明数据。控制面没有数据源注册表，也不提供 `GET /api/v1/datasource-types`。网页和 TUI 按服务端配置访问数据。
 

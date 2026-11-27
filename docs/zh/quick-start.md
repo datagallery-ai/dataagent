@@ -1,10 +1,18 @@
+<a name="_1"></a>
+
 # 快速开始
 
 在 Linux 上启动 DataAgent 并从 Web 工作台完成第一次提问。需要 Git、npm、uv，以及部署环境可以访问的 OpenAI 兼容模型服务。
 
+首次体验只完成下面三步：启动、配置模型、收到第一条回复。Skill、MCP、插件和 SemanticLayer 均按后续任务需要配置。要验证真实数据分析，从[场景案例](guides/scenarios.md)选择一个完整任务。
+
 Windows 或 macOS 用户可按[手动源码部署](guides/deploy-source-manual.md#manual-prerequisites)准备。Server wheel 和 TUI npm 包的获取方式、版本说明和安装步骤见[独立包部署](guides/deploy-packages.md#get-artifacts)。
 
 在 WSL 2 中部署前，先查看[资源建议](guides/deploy-source.md#wsl2-sizing)。
+
+<a name="1-linux"></a>
+
+<a name="1-在-linux-部署"></a>
 
 ## 1. 在 Linux 部署
 
@@ -15,6 +23,10 @@ cd dataagent
 ```
 
 按终端提示操作。部署成功后，脚本会打印工作台地址，Web 和 Server 在后台继续运行。环境要求和启停命令见[Linux 一键部署](guides/deploy-source-linux.md)。
+
+<a name="2"></a>
+
+<a name="2-配置模型"></a>
 
 ## 2. 配置模型
 
@@ -40,7 +52,25 @@ LLM_API_KEY=replace-with-your-key
 
 收到流式回复表示 Web 已连到 Server，模型也能正常响应。想在终端试用时，运行 `./deploy.sh tui`，继续阅读 [TUI 指南](guides/tui.md)。
 
-模型能回复后，可以继续完成 [SQLite 分析教程](guides/sqlite-tutorial.md)，查询样例订单并核验 CSV 产物。
+模型能回复后，可以继续完成 [NL2SQL 专用查询案例](guides/sqlite-tutorial.md)，查询样例订单并核验 CSV 产物；再按[案例概览](guides/scenarios.md)体验主子代理分析。
+
+<a name="next-capability"></a>
+
+## 按任务增加能力
+
+| 下一件事 | 阅读入口 |
+| --- | --- |
+| 用样例数据跑通查询或主子分析 | [场景案例](guides/scenarios.md) |
+| 安装已有操作说明 | [Skill 安装与使用](guides/skills.md) |
+| 启用内置或已有插件 | [插件安装、启用与配置](guides/plugins.md) |
+| 连接已有工具服务 | [MCP 接入](guides/integrate/extensions/mcp.md) |
+| 修改文件、模型或输入目录 | [配置入门](guides/configuration.md) |
+
+需要解释多份配置最终怎样生效时，再查[配置加载与合并](guides/configuration-merge.md)。编写新扩展从[开发者文档](../development/index.md)进入。
+
+<a name="_2"></a>
+
+<a name="部署详情"></a>
 
 ## 部署详情
 

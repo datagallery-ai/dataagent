@@ -138,16 +138,20 @@ HOOK_POINTS = frozenset({PERCEPTOR_SCHEMA_CONTEXT, GENERATOR_POST_SQL, REFLECTOR
 # scenarios/udn/business_twin/scenario.py —— 纯接线：两个构造、三处点位
 # 场景头随宿主客户端：根级 semantic.semantic_scenario 配置，除 health 外自动带头
 
+
 def build_scenario(ctx: HookContext) -> dict[str, Handler]:
     base = Path(__file__).resolve().parent
-    rewrite = dimension_join_rewriter(     # 命名空间 common/ 装配
+    rewrite = dimension_join_rewriter(  # 命名空间 common/ 装配
         mappings=load_dimensions(base / "dimensions.yaml"),
-        model=ctx.model, dialect=ctx.config.get("database.dialect", "sqlite"))
+        model=ctx.model,
+        dialect=ctx.config.get("database.dialect", "sqlite"),
+    )
     selector = BusinessTwinTableSelector(  # 重资产装配期加载（手册 / 行政区划 / 提示词）
-        ctx, base=base, semantic_client=ctx.semantic_client)  # 透传宿主客户端（自带场景头）
+        ctx, base=base, semantic_client=ctx.semantic_client
+    )  # 透传宿主客户端（自带场景头）
     return {
         PERCEPTOR_SCHEMA_CONTEXT: selector.select,  # (question) -> SchemaContext
-        GENERATOR_POST_SQL: rewrite,                # (results, state) -> list[Result]
+        GENERATOR_POST_SQL: rewrite,  # (results, state) -> list[Result]
         REFLECTOR_POST_SQL: rewrite,
     }
 ```

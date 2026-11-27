@@ -35,7 +35,7 @@ Use strict YAML 1.2. Comments and multiline strings are allowed. Unknown fields,
 
 Rename older `dataagent.workspaces` to `dataagent.input_workspaces`. Each item has a unique `name` matching `[A-Za-z0-9][A-Za-z0-9_-]{0,127}`, a unique resolved `path` to a readable existing directory, and `read_only: true`.
 
-Higher layers replace `entry` when present. Restart after a change. Extension refresh retains it. `/healthz` reports the value or `null`; a bad name fails first graph assembly with HTTP 409. Entry wrappers omit product hooks, model/tool call limits, ignored-tool middleware, and input workspaces. The host timeout still applies.
+Set `entry` in the selected product YAML. Omitting it assembles the default Deep Agents root. Restart after a change. Extension refresh retains it. `/healthz` reports the value or `null`; a bad name fails first graph assembly with HTTP 409. Entry wrappers omit product hooks, model/tool call limits, ignored-tool middleware, and input workspaces. The host timeout still applies.
 
 ### Repetition and loop detection
 
@@ -49,7 +49,7 @@ dataagent:
     - jobs__get_status
 ```
 
-Set `enabled: false` to disable both checks. Restart the server or recreate the SDK agent after changing settings. A text hit or a second tool-loop hit raises `LoopDetectedError` in the SDK and sends `LOOP_DETECTED` in the REST stream. Completed operations are not replayed. See the [execution implementation](../../development/architecture/execution.md#loop-detection) for thresholds and middleware placement.
+Set `enabled: false` to disable both checks. Restart the server or recreate the SDK agent after changing settings. A text hit or a second tool-loop hit raises `LoopDetectedError` in the SDK and sends `LOOP_DETECTED` in the REST stream. Completed operations are not replayed. See the [execution implementation](../development/architecture/execution.md#loop-detection) for thresholds and middleware placement.
 
 <a name="model-settings"></a>
 
@@ -70,7 +70,7 @@ Models use Chat Completions with `use_responses_api=False`. There is no `respons
 
 ## `plugins`
 
-`enabled` and `paths` are list replacements and default to `[]`. Enabled IDs are unique. Each path names one plugin directory. `config` defaults to `{}` and merges by plugin ID. The plugin validates its own values. An enabled ID matches exactly one candidate whose directory name agrees with `.plugin.yaml`.
+The selected product YAML supplies `enabled` and `paths`, both defaulting to `[]`. Explicit enabled IDs are unique, and `requires` adds dependencies. Each extra candidate path names one plugin directory. `config` defaults to `{}` and merges by plugin ID. The plugin validates its own values. An enabled ID matches exactly one candidate whose directory name agrees with `.plugin.yaml`.
 
 <a name="server-settings"></a>
 
@@ -85,7 +85,7 @@ The npm launcher, Web proxy, and TUI without arguments read the explicit YAML or
 
 ## `a2a`
 
-`card.name` and `card.description` default to `DataAgent` and must be nonblank when present. `remote_agents` defaults to `[]` and is replaced as a whole. Unique IDs register outbound tools and do not control inbound routes.
+`card.name` and `card.description` default to `DataAgent` and must be nonblank when present. The selected product YAML supplies `remote_agents`, which defaults to `[]`. Unique IDs register outbound tools and do not control inbound routes.
 
 | Remote field | Default | Constraint |
 | --- | --- | --- |
@@ -116,18 +116,49 @@ Omit the object to disable the client.
 
 ## Merging
 
-Select one product file, explicit `--config` or Home `config.yaml`. Startup cwd files and `.dataagent/` do not participate. The [environment file](cli-and-environment.md#environment-variables) is selected separately.
+This section summarizes the rules. The [complete worked example](../guides/configuration.md#precedence) lists each file, dependency order, final parameters, and value origins.
 
-1. Read the selected file and defaults for preliminary `plugins.enabled` and `plugins.paths`.
-2. Resolve built-in, Home, and explicit candidates in enabled order. Follow `requires` recursively and load dependencies first, once per ID. Deduplicate real directories and reject distinct candidates for one enabled ID.
-3. In load order, apply each manifest's `params` and `defaults_file`. Manifest params apply only to that plugin and can use `$env{NAME}`. Defaults files contribute only `plugins.config`. Overlay the product file last.
-4. Fill omitted program defaults. Plugin factories separately fill omitted business parameters with their models. Built-in nl2sql, for example, obtains its defaults from its parameter model.
+### File selection
+
+| Item | Rule |
+| --- | --- |
+| Product YAML | Explicit `--config` selects one file, otherwise use Home `config.yaml` |
+| Fields omitted by explicit product YAML | Fill with program defaults. Home configuration fields do not participate |
+| Environment file | Explicit `--env-file` selects one file, otherwise use Home `.env`, independently of `--config` |
+| Environment references | Nonempty process values override the selected file, applying to `$env{NAME}` references |
+| Plugin candidates | Built-in, Home, and `plugins.paths` locate plugins. Distinct real directories for one enabled ID cause an error |
+
+### Load and overlay order
+
+Read plugin selection from the product file, then recursively resolve `requires` in enabled-list order. Visit dependencies in manifest order, load them before their dependents, and process each ID once. If `app` requires `base`, apply configuration in this order:
+
+```text
+base/.plugin.yaml params
+→ base defaults_file
+→ app/.plugin.yaml params
+→ app defaults_file
+→ selected product YAML
+→ fill still-missing product defaults
+```
+
+`params` contributes only to the current plugin's `plugins.config.<id>`. A `defaults_file` allows only `plugins.config`, for example defaults for the plugin and its dependencies. It cannot contain product `schema_version`, `models`, `server`, or plugin selection fields. Plugin factories separately fill omitted business parameters using their parameter models.
+
+### Merge rules by value type
 
 | Value | Merge rule |
 | --- | --- |
-| Objects, including `models` and `plugins.config` | Recursive field merge. Omission inherits and `{}` does not clear |
-| Ordinary lists and scalars | The higher layer replaces. `[]` clears lists |
-| Agent hooks and `run_hooks.before_run` / `after_run` | Append in source order, including duplicates. Empty lists or groups do not clear |
-| `null` | An explicit value where allowed |
+| Omitted field | Inherit an earlier value. Apply a field default only if still missing |
+| Object | Merge recursively. Updating `format.delimiter` retains an existing `format.header` |
+| `{}` | Contribute zero fields to an existing object, retaining its keys |
+| Ordinary list | Replace the whole list. `[]` clears it. Elements are not merged by ID |
+| Scalar, including valid `false` and `0` | A later value replaces an earlier value |
+| `null` | An explicit null value, accepted only where the field allows it |
+| `dataagent.hooks`, `plugins.config.<id>.run_hooks.before_run`, and `after_run` | Append in source order, retain duplicates, and add zero entries for an empty list |
 
-Product plugin paths and inputs resolve from selected YAML. Manifest resources and workflow hooks declared in manifest params or defaults resolve from the plugin root. Manifest resources must remain inside that root. Plugins interpret ordinary business path strings. `output_root` requires an absolute or `~/` path. See the [worked merge example](../guides/configuration.md#precedence).
+The generic merge function applies the object rule. Normal product startup selects one product YAML, and plugin defaults contribute only to `plugins.config`. Manifest `hooks` declarations are independent extension resources. Other business lists named `hooks` use ordinary replacement.
+
+### Resolution timing and paths
+
+Non-`models` values expand environment references and validate as each layer is loaded. Missing variables, invalid types, and unknown fields can fail before later overrides. The default model resolves references after merging. Other models resolve on first use, as described under [model fields](#model-settings).
+
+Product plugin paths and inputs resolve from the selected YAML directory. Manifest resources and workflow Hook paths declared in manifest `params` or `defaults_file` resolve from the declaring plugin root. Manifest resources must remain inside that root. Plugins interpret ordinary business path strings. `output_root` requires an absolute or `~/` path.

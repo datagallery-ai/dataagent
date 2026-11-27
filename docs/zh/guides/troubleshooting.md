@@ -1,6 +1,6 @@
 # 故障排查
 
-先按现象确定要检查的组件，再保存失败请求的关联 ID。分开部署时，Server、Web 和 TUI 可能运行在不同机器上。到对应进程的 DataAgent Home 查找 `runtime/logs/`。[查看 Home 目录](../../development/architecture/home-layout.md)
+先按现象确定要检查的组件，再保存失败请求的关联 ID。分开部署时，Server、Web 和 TUI 可能运行在不同机器上。到对应进程的 DataAgent Home 查找 `runtime/logs/`。文件用途见 [Home 目录与文件](home-layout.md)，通用检索步骤见[日志查看与定位](logs.md)。
 
 | 现象 | 先检查 | 日志与关联信息 |
 | --- | --- | --- |
@@ -10,17 +10,7 @@
 | A2A 请求或任务失败 | 依次检查 HTTP 状态、JSON-RPC 响应和 Task 状态。 | 查 `backend.log`。保存 `X-Request-ID`、任务号、错误码和阶段。 |
 | 一轮结束后找不到 Trace | 确认 Server 或 SDK 进程使用的 Home，并在宿主日志中搜索 `TRACE_SAVE_ERROR`。 | 按 `threadId` 找会话 Trace 目录，再关联原生运行号。见[执行 Trace](../../development/architecture/execution-traces.md)。 |
 
-Linux 一键部署可用 `./deploy.sh logs` 同时跟随三个文件。独立启动的进程如果没有写出日志文件，先看启动终端。后端写文件失败时可以退回到 stderr。故障早于当前日志时，继续检查轮转文件。分享日志片段前，去除凭据、提示词和业务数据。[日志格式与保留策略](../../development/architecture/observability.md)
-
-需要查看后端 DEBUG 信息时，在启动 Server 的终端设置 `DATAAGENT_CONSOLE_LOG_LEVEL=DEBUG` 后重启，例如 `DATAAGENT_CONSOLE_LOG_LEVEL=DEBUG dataagent serve`。DEBUG 只输出到控制台，`backend.log` 和 `./deploy.sh logs` 仍显示 INFO 及以上。变量值无效时，启动错误会列出支持的级别。
-
-把下面的 Home 路径和请求号或轮次号换成实际值，再搜索当前与轮转后的后端日志：
-
-```bash
-home="/path/to/dataagent-home"
-id="your-request-or-run-id"
-grep -F -- "$id" "$home"/runtime/logs/backend.log*
-```
+跟随日志、按请求或轮次号搜索当前及轮转文件、展开异常堆栈的方法统一见[日志查看与定位](logs.md)。检查会话索引、输入输出绑定或 Checkpoint 时，见[会话记录与 SQLite](session-storage.md)。
 
 REST 诊断使用 `requestId`、`threadId`、`runId`。A2A 审计日志使用 `request_id`、`task_id`。客户端拿不到 ID 时，记录失败时间。
 

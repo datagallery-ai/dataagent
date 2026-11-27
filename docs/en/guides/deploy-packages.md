@@ -6,7 +6,7 @@ Install the wheel on the Server machine and the TUI package on the client machin
 
 ## Get the artifacts and check the version
 
-The public [GitCode release](https://gitcode.com/datagallery/dataagent/releases) currently offers the `v0.1.0` source archives. This guide covers `0.2.0`. Follow the steps below to build its Server wheel and TUI package from [DataAgent `main` on GitCode](https://gitcode.com/datagallery/dataagent). The public [PyPI release `0.1.0`](https://pypi.org/project/datagallery-dataagent/0.1.0/) uses the legacy runtime and configuration. For that release, follow the documentation in the [`v0.1.0` source tree](https://gitcode.com/datagallery/dataagent/tree/v0.1.0). See the [legacy migration comparison](../../development/archive/main-legacy-migration.md) when moving to the current runtime.
+The public [GitCode release](https://gitcode.com/datagallery/dataagent/releases) currently offers the `v0.1.0` source archives. This guide covers `0.2.0`. Follow the steps below to build its Server wheel and TUI package from [DataAgent `main` on GitCode](https://gitcode.com/datagallery/dataagent). The public [PyPI release `0.1.0`](https://pypi.org/project/datagallery-dataagent/0.1.0/) uses the legacy runtime and configuration. For that release, follow the documentation in the [`v0.1.0` source tree](https://gitcode.com/datagallery/dataagent/tree/v0.1.0). See the [legacy migration comparison](../development/archive/main-legacy-migration.md) when moving to the current runtime.
 
 For a fresh install, build the artifacts from source. On Linux, with Git, Node.js ≥22.12.0, npm, uv, and Make available, run:
 
@@ -19,14 +19,14 @@ make build PYTHON_VERSION=3.12
 sha256sum dist/server/*.whl dist/tui/*.tgz
 ```
 
-To reproduce a specific build, check out the recorded source commit before running the build commands. Record the Git commit, artifact filenames, and SHA-256 values together. For artifacts supplied by someone else, check the build commit and compare the files against the supplier's published SHA-256 values before installing. See [build and artifact verification](../../development/release.md#verify-artifacts).
+To reproduce a specific build, check out the recorded source commit before running the build commands. Record the Git commit, artifact filenames, and SHA-256 values together. For artifacts supplied by someone else, check the build commit and compare the files against the supplier's published SHA-256 values before installing. See [build and artifact verification](../development/release.md#verify-artifacts).
 
 | Artifact | Purpose | Requirements |
 | --- | --- | --- |
 | `datagallery_dataagent-0.2.0-py3-none-any.whl` | Install the Python Server, CLI, SDK and built-in plugins | Python 3.11 or 3.12, with uv or pip |
 | `datagallery-tui-0.2.0.tgz` | Install the terminal client for a running Server | Node.js ≥22.12.0 and npm |
 
-Replace the example filenames with the delivered filenames. Web uses a frontend built from source. Installation resolves each package's dependencies from an available index or prepared offline artifacts. See [Release](../../development/release.md) for build commands and [connect Web to an existing Server](web.md#connect-server).
+Replace the example filenames with the delivered filenames. Web uses a frontend built from source. Installation resolves each package's dependencies from an available index or prepared offline artifacts. See [Release](../development/release.md) for build commands and [connect Web to an existing Server](web.md#connect-server).
 
 ## 1. Install and start the Server
 

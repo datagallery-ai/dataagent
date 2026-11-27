@@ -19,9 +19,7 @@ from dataagent import LaunchOptions, create_agent, load_mcp_tools, prepare_runti
 async def main():
     runtime = prepare_runtime(LaunchOptions())
     mcp_tools = await load_mcp_tools(runtime)
-    async with create_agent(
-        runtime, checkpointer=InMemorySaver(), mcp_tools=mcp_tools
-    ) as agent:
+    async with create_agent(runtime, checkpointer=InMemorySaver(), mcp_tools=mcp_tools) as agent:
         result = await agent.ainvoke(
             {"messages": [("user", "用三句话说明你现在能做什么。")]},
             config={"configurable": {"thread_id": "sdk-demo"}},

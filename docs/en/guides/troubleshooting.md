@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with the symptom, then check the component and save the IDs for the failed request. In a split deployment, Server, Web, and TUI can run on different machines. Read each process's logs in its own DataAgent Home. Logs are under `<home>/runtime/logs/`. [Find the Home directory](../../development/architecture/home-layout.md)
+Start with the symptom, then check the component and save the IDs for the failed request. In a split deployment, Server, Web, and TUI can run on different machines. Read each process's logs in its own DataAgent Home under `runtime/logs/`. See [Home files](home-layout.md) for file purposes and [logs and diagnostics](logs.md) for lookup steps.
 
 | Symptom | First check | Log and identifiers |
 | --- | --- | --- |
@@ -8,19 +8,9 @@ Start with the symptom, then check the component and save the IDs for the failed
 | Workbench opens, but a turn fails | Check Server liveness and readiness, then inspect the response or the AG-UI `RUN_ERROR`. | `backend.log`. Save the error code, `X-Request-ID` if available, `threadId`, and `runId`. |
 | TUI cannot connect or the screen behaves unexpectedly | Check the TUI's target Server address and its `/ready` response. | `tui.log` in the TUI process's Home. If the Server responds with an error, match the time and run ID in the Server's `backend.log`. |
 | A2A request or Task fails | Read the HTTP status, JSON-RPC response, and Task status. | `backend.log`. Save the `X-Request-ID`, Task ID, and the error code and stage. |
-| A run completed but its trace is missing | Check the Server or SDK process's Home and look for `TRACE_SAVE_ERROR` in the host logs. | Use the `threadId` to find the trace directory and correlate the native run ID. See [execution traces](../../development/architecture/execution-traces.md). |
+| A run completed but its trace is missing | Check the Server or SDK process's Home and look for `TRACE_SAVE_ERROR` in the host logs. | Use the `threadId` to find the trace directory and correlate the native run ID. See [execution traces](../development/architecture/execution-traces.md). |
 
-For a shell on a managed Linux deployment, follow all three logs with `./deploy.sh logs`. For a standalone process, check the launch terminal if its log file is missing. The backend can fall back to stderr. Check rotated files when the error precedes the current log. Keep credentials, prompts, and business data out of shared excerpts. [Log format and retention](../../development/architecture/observability.md)
-
-To inspect backend DEBUG messages, set `DATAAGENT_CONSOLE_LOG_LEVEL=DEBUG` in the Server's launch environment and restart, for example `DATAAGENT_CONSOLE_LOG_LEVEL=DEBUG dataagent serve`. DEBUG appears on the console; `backend.log` and `./deploy.sh logs` retain INFO and higher. Invalid values produce a startup error listing the supported levels.
-
-Search the backend log and its rotated files with an actual request or run ID:
-
-```bash
-home="/path/to/dataagent-home"
-id="your-request-or-run-id"
-grep -F -- "$id" "$home"/runtime/logs/backend.log*
-```
+See [logs and diagnostics](logs.md) to follow logs, search current and rotated files by request or run ID, and read exception stacks. To inspect the session index, input/output bindings, or checkpoints, see [session records and SQLite](session-storage.md).
 
 REST diagnostics use `requestId`, `threadId`, and `runId`. A2A audit records use `request_id` and `task_id`. Include the failure time when the client has no ID.
 

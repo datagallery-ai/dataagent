@@ -1,8 +1,16 @@
-# Plugins
+<a name="plugins"></a>
 
-A plugin is a directory with `.plugin.yaml` at its root. Its directory name, manifest `id`, and entry in `plugins.enabled` must match.
+<a name="write-plugins"></a>
 
-Minimal manifest:
+# Write a plugin
+
+This page is for plugin authors: declare resources, dependencies, and business parameters, then verify changes during development. For installation, candidate directories, and enabling existing plugins, see [Use plugins](../../plugins.md).
+
+<a name="manifest"></a>
+
+## Organize the directory and minimal manifest
+
+A plugin is a directory with `.plugin.yaml` at its root. The directory name, manifest `id`, and ID in `plugins.enabled` must match. This minimal manifest registers one Python tool:
 
 ```yaml
 schema_version: 3
@@ -12,24 +20,23 @@ tools:
     entrypoint: tools/statistics.py:summarize_numbers
 ```
 
-See the [extension schema](../../../reference/extension-schema.md) and the runnable [common plugin](../../../../../examples/plugins/common/README.md).
+`tools/statistics.py` resolves relative to the plugin root; see [Write tools](tools.md) for the function. Resolved resource paths must remain inside that root. See the [plugin and extension configuration reference](../../../reference/extension-schema.md#plugin-manifest) for fields, tool scope, and schema versions. The complete [common example](../../../../../examples/plugins/common/README.md) combines tools, Skills, a subagent, and hooks; it is not included in the wheel or enabled by default.
 
-## Install and enable
+<a name="install-and-enable"></a>
 
-1. Copy it to `<home>/plugins/<id>/` for automatic discovery, or list the individual plugin directory in `plugins.paths`. Listing its parent does not scan all its children.
-2. Add its ID in `<home>/config.yaml`:
+<a name="load-and-verify"></a>
 
-```yaml
-plugins:
-  enabled:
-  - common
-```
+## Load and verify during development
 
-Paths supply candidates. The loader compiles the enabled IDs and their transitive dependencies. IDs must be unique. `user` and `cli` are reserved.
+Follow [Use plugins](../../plugins.md) to add your development directory as a candidate and enable its ID, then start Server or create an SDK Agent with the same product configuration. `plugins.paths` names the plugin's own directory; discovery alone does not enable it. Avoid two enabled sources with the same ID, such as a Home copy and a separate development directory.
 
-Candidates come from packaged `dataagent/plugins`, Home `plugins/`, and `plugins.paths`. A real directory is counted once. Two distinct directories with the same enabled ID cause startup to fail.
+The model sees the sample tool as `common__summarize_numbers`. Test with the default root Agent and an empty `dataagent.entry`; compiled direct entries do not load root tools. See [entry mode](subagents.md#entry-mode). Invoke it and verify the actual returned values, then inspect session outputs, [logs](../../logs.md), and [traces](../../trace-evaluation.md). See [Choose an extension](overview.md) for resource combinations.
 
-Manifest `requires` names dependencies. The host resolves them among those candidates and loads dependencies first, once per ID. Missing, duplicate, or cyclic dependencies fail at startup. The loader does not install from the network or add Python import paths across plugins.
+<a name="dependencies-and-parameters"></a>
+
+## Declare dependencies and parameter defaults
+
+Manifest `requires` declares local dependencies. The host resolves existing candidates and loads dependencies first, once per ID. Missing dependencies, duplicate sources, and cycles fail loading. It does not install from the network or add Python import paths across plugins.
 
 ```yaml
 schema_version: 3
@@ -39,14 +46,14 @@ requires:
 defaults_file: config.yaml
 ```
 
-A `defaults_file` can provide `plugins.config` defaults for the plugin and declared dependencies. Put overrides in the selected product file. See the [merge reference](../../../reference/configuration.md#configuration-merge) and [worked example](../../configuration.md#precedence).
+`params` declares defaults for the plugin's own business parameters. A `defaults_file` contains only `plugins.config` and can supply defaults for the plugin and its declared dependencies. Users override those values in their selected product YAML. See the [merge reference](../../../reference/configuration.md#configuration-merge) and [worked example](../../configuration.md#precedence).
 
-Tools and hooks use `runtime.context.get_plugin_config("de-agent")` for a copy of the effective configuration and `runtime.context.session.outputs` for the session output directory. Use `runtime.context.get_model(alias)` and `runtime.context.semantic_client` for host-managed clients.
+Tools and hooks obtain a copy of effective settings through `runtime.context.get_plugin_config("de-agent")` and access session outputs through `runtime.context.session.outputs`. Use host-managed `get_model(alias)` and `semantic_client` rather than rereading `.env` or recreating shared clients for the same configuration. See [Python API](../../../reference/python-api.md#agent-context) for types and ownership.
 
-See the [manifest fields](../../../reference/extension-schema.md#plugin-manifest) and [extension guides](overview.md) to add tools, Skills, subagents, hooks, or human-feedback rules.
+<a name="discovery-and-refresh"></a>
 
-## Discovery and refresh
+## Verify changes and refresh
 
-After editing an extension, send a new request to REST or its attached TUI. When preparing the next agent the server checks its fingerprint and attempts refresh if changed. In-flight turns keep their original graphs. Correct any failed refresh before retrying.
+Server checks local extension fingerprints when preparing the next turn and attempts refresh; in-flight turns keep their original graphs. After changing declarations or Python code, verify with a task that actually invokes the modified tool or hook. Correct a failed refresh before retrying.
 
-With an embedded Python SDK, rerun `prepare_runtime` and `create_agent`. Long-lived custom hosts can use the [dataagent.host refresh API](../../../reference/python-api.md#host-api). See the [extension lifecycle](../../../../development/architecture/extension-lifecycle.md) for compilation, caching, and settings requiring restart.
+SDK callers rerun `prepare_runtime` and `create_agent`; custom long-lived hosts use the [dataagent.host API](../../../reference/python-api.md#host-api). Model, Home, listener, and `dataagent.entry` changes require restart rather than extension refresh. See [extension lifecycle](../../../development/architecture/extension-lifecycle.md) for fingerprints, caches, and publication boundaries.

@@ -1,10 +1,20 @@
-# 语义服务客户端
+<a name="_1"></a>
 
-本文说明如何把 DataAgent 连接到已经运行的语义服务。服务由外部部署，本仓库只包含客户端。
+<a name="语义服务客户端"></a>
 
-客户端独立于插件注册。配置了 `semantic` 之后，REST 在进程生命周期里创建一个客户端，并放进每个 Agent 的 `AgentContext`。SDK 的 `create_agent` 在未传入客户端时自己创建，并在 `close()` 时关闭。
+# SemanticLayer 接入
+
+本文说明如何连接已经部署的 SemanticLayer、验证元数据查询，并在插件工具中使用连接。服务由外部部署，本仓库提供客户端。
+
+配置 `semantic` 后，Server 或 SDK 为工具提供共享客户端，工具通过 `runtime.context.semantic_client` 访问。客户端由创建它的宿主关闭。方法、参数与生命周期见 [Python API](../../../reference/python-api.md#semantic-client)。
+
+<a name="_2"></a>
+
+<a name="配置"></a>
 
 ## 配置
+
+先确认服务根地址、认证方式和已有业务库名，再将下面的连接段加入完整的产品 YAML。按服务要求填写认证和证书字段；模型和插件仍在各自配置段中设置。
 
 ```yaml
 semantic:
@@ -20,19 +30,89 @@ semantic:
     client_key: certs/client.key
 ```
 
-把 `base_url` 填成语义服务根地址。客户端会向 `/api/semantic/v1/...` 发请求。使用 HTTP Basic 时从环境提供用户名和密码。字段、默认值与路径规则见[语义服务配置](../../../reference/configuration.md#semantic)。
+把 `base_url` 填成语义服务根地址。客户端会向 `/api/semantic/v1/...` 发请求。使用 HTTP Basic 时，从环境提供用户名和密码。`semantic_scenario` 只在部署要求指定场景时填写。字段、默认值与路径规则见[语义服务配置](../../../reference/configuration.md#semantic)。
+
+<a name="tls"></a>
 
 ## TLS
 
-`verify_server` 默认 `false`。此时若也没有客户端证书和 `ciphers`，连接保持不校验服务端证书。
+1. 连接 HTTPS 服务时，将 `verify_server` 设为 `true`，验证服务端证书。配置默认值为 `false`，本页示例显式开启校验。
+2. 服务使用私有 CA 时，填写 `ca_file`；否则使用系统信任的 CA。
+3. 服务要求双向 TLS 时，同时填写 `client_cert` 和 `client_key`。证书文件路径按所选 YAML 的路径规则解析。
+4. 服务要求指定加密套件时填写 `ciphers`。完整字段约束见[配置参考](../../../reference/configuration.md#semantic)，客户端构造规则见 [Python API](../../../reference/python-api.md#semantic-client)。
 
-`verify_server` 为 `true` 时，使用默认 SSL 上下文；提供了 `ca_file` 则用该 CA。`client_cert` 和 `client_key` 必须成对。`ciphers` 非空时传给 `set_ciphers`。
+<a name="通过-tui-交互验证"></a>
+
+## 通过 TUI 交互验证
+
+仓库保留了和 `main_legacy` 语义服务测试 Agent 用途对应的
+[专用配置](../../../../../examples/semantic-service.yaml)及随附的
+[示例插件](../../../../../examples/plugins/semantic-service/.plugin.yaml)。
+使用当前产品配置和插件格式，通过自然语言调用现行客户端，查询 SemanticLayer 元数据；不需要启用 NL2SQL 或 de-agent。
+这些示例工具不执行 SQL，也不修改业务数据库。
+
+先完成[源码环境准备](../../deploy-source-manual.md#manual-dependencies)，在仓库根目录创建 `semantic.env`：
+
+```dotenv
+LLM_MODEL=your-model-name
+LLM_BASE_URL=https://your-model-service.example.com/v1
+LLM_API_KEY=replace-with-your-key
+SEMANTIC_BASE_URL=https://your-semantic-service.example.com
+SEMANTIC_DATABASE=your_database
+```
+
+`SEMANTIC_DATABASE` 是服务中已有的业务库名，不是本地数据库文件路径。
+`semantic` 配置连接、认证、超时和 TLS；`plugins.config.semantic-service.database` 指定业务表清单及自然语言召回使用的数据库。
+`models.primary` 供 Agent 理解问题、选择工具和解释结果。配置里的 `plugins.paths` 相对 YAML 文件所在目录解析，复制示例时需同时保留 `plugins/semantic-service/`。
+
+需要 HTTP Basic 时，在 YAML 中取消 `username`、`password` 的注释，并在环境文件中同时提供 `SEMANTIC_USERNAME`、`SEMANTIC_PASSWORD`。
+示例开启服务端证书校验；私有 CA 或双向 TLS 按上节配置证书，不要直接照搬旧版 `SEMANTIC_LAYER` 配置段。
+进程中非空的同名环境变量优先于 `--env-file`；指定 YAML 不会自动读取它旁边的 `.env`。完整规则见[配置操作](../../configuration.md#优先级)。
+
+从仓库根目录启动源码 TUI：
+
+```bash
+npm run build:tui
+npm run start:tui -- --config examples/semantic-service.yaml --env-file ./semantic.env
+```
+
+它会使用这份配置启动后端，不要同时传 `--runtime-url`。如已有服务占用配置端口，先停止该服务或在 YAML 中设置其他 `server.port`。
+若使用独立安装的 TUI，则先在源码仓中启动后端，再连接：
+
+```bash
+uv run dataagent serve --config examples/semantic-service.yaml --env-file ./semantic.env
+# 在另一个终端中执行：
+dataagent-cli --runtime-url http://127.0.0.1:8790
+```
+
+可依次提问：
+
+| 提问示例 | 工具与含义 |
+| --- | --- |
+| 列出语义层的检索表，再查看其中一张表的结构。 | `list_semantic_layer_tables`、`get_semantic_layer_table_schema`；查询语义服务自身的检索表 |
+| 列出配置的业务数据库中的表，查看某张表的字段。 | `list_database_tables`、`get_table_schema`；使用实际返回的 `db.table` 名称 |
+| 查询这两张业务表的关联关系。 | `get_join_relations`；使用已确认的完整表名 |
+| 在 `metric_instance` 中搜索“销售额”；在 `udf_function` 中搜索“日期”。 | `search_semantic_entities`；有关键词时全文检索，省略关键词时按类型分页枚举 |
+| 用自然语言查找“最近一个月订单金额”的语义依据。 | `semantic_retrieve`；将配置的库名作为 `db_name` 传入 |
+| 执行我提供的语义服务 DSL 查询。 | `search_semantic_dsl`；实体类型和属性须以服务实际定义为准 |
+
+注册后的完整工具名带 `semantic-service__` 前缀。检索表结构与业务表结构是两类不同接口；返回空结果表示本次没有匹配，不能据此认定服务不可达。
+指标和 UDF 的实体类型取决于服务部署。这份示例提供基础查询，没有恢复旧版指标检索中的多阶段召回、模型精筛等业务流程。
+
+TUI 中按 `Ctrl+O` 查看实际工具输入和输出。后端日志在服务端 Home 的 `runtime/logs/backend.log`，TUI 自身日志在客户端 Home 的 `runtime/logs/tui.log`。
+一轮图执行结束后，本地轨迹位于服务端 Home 的 `runtime/users/<user>/sessions/<thread>/traces/<native-root-run-id>.json`；文件名不是 AG-UI 的 `runId`。
+这些工具直接返回结果，不默认生成 CSV 等产物。具体查看方式见 [TUI 指南](../../tui.md)、[故障排查](../../troubleshooting.md)和[执行轨迹](../../../../development/architecture/execution-traces.md)。
+
+<a name="_3"></a>
+
+<a name="在工具里调用"></a>
 
 ## 在工具里调用
 
 ```python
 from langchain.tools import ToolRuntime
 from dataagent import AgentContext
+
 
 def lookup(query: str, runtime: ToolRuntime[AgentContext]) -> str:
     """Retrieve semantic metadata for a natural-language query."""
@@ -43,35 +123,4 @@ def lookup(query: str, runtime: ToolRuntime[AgentContext]) -> str:
     return str(payload)
 ```
 
-客户端是同步 `httpx.Client`。在异步工具里把调用放到线程，避免堵住事件循环。关闭时会等进行中的同步请求结束。
-
-主要方法：
-
-| 方法 | 路径后缀 |
-| --- | --- |
-| `semantic_retrieve` | `semantic/retrieve` |
-| `get_table_list` | `advanced-search/table-list` |
-| `get_table_columns_info` | `advanced-search/table-columns-info` |
-| `get_columns_sample_values` | `advanced-search/column-value-info` |
-| `semantic_search_columns` | `advanced-search/semantic-search-columns` |
-| `get_joinable_tables` | `advanced-search/joinable-tables` |
-| `get_table_relations_path` | `advanced-search/table-relations-path` |
-| `vector_search_table_desc` | `advanced-search/vector-search-table-desc` |
-| `vector_search_column_value` | `advanced-search/vector-search-column-value` |
-| `sql_few_shots` | `advanced-search/sql-few-shots` |
-| `search_fulltext` / `search_basic` / `search_dsl` | 对应 search 接口 |
-| `get_entity_by_guid` / `get_entity_by_unique_attribute` | 实体查询 |
-| `get_retrieval_table_schema` | 表结构 |
-| `search_entities(type_name, *, limit=200, offset=0)` | `search/basic`（GET），按类型分页列出实体 |
-| `list_retrieval_tables` | `retrieval/tables` |
-| `hybrid_table_columns(tables)` | `hybrid/table-columns`，批量取表的物理列 |
-
-配置了 `semantic_scenario`（或构造时传 `scenario=`）的客户端本身就在除 health 外的请求上带 `X-Semantic-Scenario` 头。`with_scenario(scenario)` 返回共用同一连接的客户端视图，用于在同一个客户端上临时换场景头。
-
-列标识使用 `db.table.column`。`get_columns_sample_values` 的 `sample_count` 范围是 0 到 100，只能按关键字传。
-
-参数约定：定位参数从大到小（库、表、关键词或查询）；条数一律是关键字参数 `limit`，线上仍发 `topK` 或 `limit`。`max_depth`、`sample_count` 也只能按关键字传。
-
-也可以 `SemanticServiceClient.from_settings(runtime.settings.semantic)` 自己建客户端。这样你拥有它的 `close()`。直接用 `SemanticServiceClient(base_url, ...)` 构造时默认校验服务端证书（`verify=True`）；`from_settings` 按配置的 `tls` 决定。
-
-Basic 凭据和它的 Base64 形式进入诊断脱敏列表。日志不应打出原始密钥。
+这是同步工具的最小示例。异步工具需把同步客户端调用放到线程中，完整实现可参考[示例插件](../../../../../examples/plugins/semantic-service/tools/semantic.py)。工具声明方式见[插件接入](plugins.md)。方法表、参数约束、场景视图和客户端所有权统一见 [SemanticLayer 客户端参考](../../../reference/python-api.md#semantic-client)。

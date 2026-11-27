@@ -1,33 +1,58 @@
-# 如何选择扩展
+<a name="_1"></a>
 
-先选最小的一种。声明字段在 [扩展声明](../../../reference/extension-schema.md)。
+<a name="extension-development-guide"></a>
 
-| 你要增加的东西 | 用 | 最小落点 |
+# 选择扩展开发方式
+
+本页面向新增或修改 Agent 能力的开发者。先确定交付的是说明、Python 函数、执行策略还是独立工作流，再选最小机制。使用已有 Skill、插件或服务连接时，直接阅读[使用 Skill](../../skills.md)、[使用插件](../../plugins.md)和[按需服务配置](../../configuration.md#optional-services)。
+
+<a name="choose-a-mechanism"></a>
+
+## 按开发任务选择机制
+
+| 要开发的能力 | 从这里开始 | 主要交付物 |
 | --- | --- | --- |
-| 一段模型按需阅读的操作说明 | [Skill](skills.md) | `<home>/skills/<name>/SKILL.md` |
-| 一个可调用的 Python 函数 | [插件里的工具](tools.md) | `plugins/<id>/.plugin.yaml` 的 `tools` |
-| 在模型或工具前后检查、改状态或拒绝 | [Hook](hooks.md) | Home 配置的 `dataagent.hooks`，或插件 `hooks` |
-| 一组说明、工具和 Hook，可单独开关 | [插件](plugins.md) | `<home>/plugins/<id>/` |
-| 一次有自己提示和工具范围的子任务 | [子代理](subagents.md) | 插件清单的 `subagents` 引用的 YAML |
-| 已有的外部工具服务 | [MCP](mcp.md) | `<home>/.mcp.yaml` 或已启用插件的 `.mcp.yaml` |
-| 在模型或工具执行期间请求人工反馈 | [人工交互](hitl.md) | 插件清单的 `hitl` 字段 |
-| 查询企业语义元数据 | [语义客户端](semantic-service.md) | 产品配置 `semantic`，在工具里用 `runtime.context.semantic_client` |
+| 模型按需读取的一组操作说明 | [编写 Skill](skills.md) | `SKILL.md` 与配套资源 |
+| 模型可调用的 Python 函数 | [工具](tools.md) | Python 实现与插件清单 `tools` 声明 |
+| 模型或工具前后的检查、状态更新或拒绝 | [Hook](hooks.md) | Python 处理器与事件声明 |
+| 可一起启停的一组提示、工具、Skill 和 Hook | [编写插件](plugins.md) | `.plugin.yaml` 与资源目录 |
+| 具有独立提示和工具范围的子任务，或已有执行图 | [子代理](subagents.md) | 标准子代理 YAML，或 compiled 工厂与声明 |
+| 暂停执行、请求人工反馈并根据回答恢复 | [人工交互与恢复](hitl.md) | HITL 处理器、策略和提示词 |
 
-## 组合方式
+字段与默认值统一见[插件与扩展配置参考](../../../reference/extension-schema.md)，Python 类型与接口见 [Python API](../../../reference/python-api.md)。应用调用已有 Agent 时，回到[应用集成](../index.md)；修改运行时实现则从[开发者文档](../../../../development/index.md)进入。
 
-- 独立 Skill 不需要插件。Home 的 `skills/` 会和已启用插件的 Skill 一起编译。
-- 工具、子代理和插件级 Hook 必须写在 `.plugin.yaml`。只把文件放进目录不会注册。
-- 根 Agent 的 Hook 不会自动套到子代理。子代理在自己的 YAML 里声明。
-- `plugins.enabled: []` 只是不启用插件。独立 Skill 和 Home Hook 仍然生效。
-- 内置工具由运行时提供。插件、MCP 和 A2A 工具的注册名见[扩展声明](../../../reference/extension-schema.md#extension-identifiers)。
+<a name="_2"></a>
 
-## 示例
+<a name="combine-extensions"></a>
+
+## 组合方式与边界
+
+- 独立 Skill 不需要插件，Home Skill 会和已启用插件的 Skill 一起编译。
+- 工具、子代理和插件级 Hook 通过 `.plugin.yaml` 声明；只放入源码不会注册。
+- 根 Agent 的 Hook 只作用于根；子代理在自己的 YAML 中声明 Hook。
+- `plugins.enabled: []` 只禁用插件，独立 Skill 和产品配置中的 Hook 仍可生效。
+- 声明一个工具名称不会赋予实现或访问权限。现有 MCP 服务通过连接配置提供工具，无需重写成 Python 插件函数。
+
+内置人工反馈场景见 [de-agent 人工反馈](de-agent-hitl.md)；它复用通用 HITL 处理器和恢复契约。
+
+<a name="_3"></a>
+
+<a name="examples"></a>
+
+## 开发示例
 
 | 示例 | 路径 |
 | --- | --- |
-| 带工具、Skill、子代理和 Hook 的插件 | [examples/plugins/common](../../../../../examples/plugins/common/README.md) |
-| 在工具里调用另一个模型 | [examples/plugins/llm-utils](../../../../../examples/plugins/llm-utils/README.md) |
-| 两个个人 Hook | [examples/hooks](../../../../../examples/hooks/check_input.py) |
-| 本地 stdio MCP | [examples/mcp](../../../../../examples/mcp/README.md) |
+| 工具、Skill、子代理和 Hook 的组合 | [common](../../../../../examples/plugins/common/README.md) |
+| 在工具里调用另一个已配置模型 | [llm-utils](../../../../../examples/plugins/llm-utils/README.md) |
+| 产品配置中的 Python Hook | [check_input.py](../../../../../examples/hooks/check_input.py)、[check_tool.py](../../../../../examples/hooks/check_tool.py) |
 
-安装和更新步骤见[插件指南](plugins.md)。
+这些示例用于理解声明与实现的对应关系。安装与启用使用[插件使用指南](../../plugins.md)，开发期变更验证使用[扩展生命周期](../../../../development/architecture/extension-lifecycle.md)。
+
+<a name="连接已有服务"></a>
+
+<a name="existing-capabilities"></a>
+
+## 使用现成能力的入口
+
+已有 MCP 服务的配置、发现和调用见 [MCP 接入](mcp.md)，已有语义服务的地址、认证和交互验证见 [SemanticLayer 接入](semantic-service.md)。这些是使用者的连接配置，不要求开发新的工具或 MCP 服务。完整的可运行业务路径见[场景案例](../../scenarios.md)。

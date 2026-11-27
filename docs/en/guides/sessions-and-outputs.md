@@ -1,10 +1,12 @@
 # Sessions and outputs
 
+This guide covers input bindings, output directories, and resuming sessions in everyday use. See [Home files](home-layout.md) for each file's purpose, and [session records and SQLite](session-storage.md) to inspect the session index, bindings, and checkpoints.
+
 A conversation has a session ID, `threadId` on HTTP or `thread_id` in the SDK. HTTP, TUI, and the SDK share the directory rules.
 
 ## Runtime state and outputs
 
-Home stores the session index, input and output bindings, checkpoints, logs, and traces under `runtime/`. The default output directory is `<home>/outputs/<user>/<thread>/`. You can view, copy, or archive outputs. DataAgent manages its runtime state. See [Home layout](../../development/architecture/home-layout.md) and [permissions and ownership](../../development/architecture/state-and-storage.md#permissions-and-ownership).
+Home stores the session index, input and output bindings, checkpoints, logs, and traces under `runtime/`. The default output directory is `<home>/outputs/<user>/<thread>/`. You can view, copy, or archive outputs. DataAgent manages its runtime state. See [Home layout](../development/architecture/home-layout.md) and [permissions and ownership](../development/architecture/state-and-storage.md#permissions-and-ownership).
 
 ## Sessions are identified by Home, user, and thread
 
@@ -51,7 +53,7 @@ Exclusivity applies within one Home. Hosts coordinate directories across Homes.
 
 ## Directory ownership
 
-Registration rejects identical paths, nested paths, and symbolic-link aliases that resolve to the same directory. The check also handles case differences on macOS and Windows. Outputs cannot overlap an input workspace. Inside Home, only `<home>/outputs` and its descendants can contain outputs. The check uses resolved paths. See [security boundaries](../../development/architecture/security-boundaries.md) for file and shell permissions.
+Registration rejects identical paths, nested paths, and symbolic-link aliases that resolve to the same directory. The check also handles case differences on macOS and Windows. Outputs cannot overlap an input workspace. Inside Home, only `<home>/outputs` and its descendants can contain outputs. The check uses resolved paths. See [security boundaries](../development/architecture/security-boundaries.md) for file and shell permissions.
 
 | Directory state | Explicit SDK `output_dir` | Derived or default directory |
 | --- | --- | --- |
@@ -60,7 +62,7 @@ Registration rejects identical paths, nested paths, and symbolic-link aliases th
 | Identical to or nested with another bound directory | Error | Error |
 | Nonempty, no owner recorded | Adopt and preserve files | Error |
 
-An empty `artifacts/` does not count as existing user content. See [state and storage](../../development/architecture/state-and-storage.md#session-binding) for registration and concurrency.
+An empty `artifacts/` does not count as existing user content. See [state and storage](../development/architecture/state-and-storage.md#session-binding) for registration and concurrency.
 
 <a name="common-errors"></a>
 

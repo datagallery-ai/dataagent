@@ -1,10 +1,16 @@
+<a name="quick-start"></a>
+
 # Quick start
 
 Start DataAgent on Linux and send your first question in the Web workbench. This path uses Git, npm, uv, and a reachable model service that provides an OpenAI-compatible API.
 
+For a first try, complete only these three steps: start the service, configure a model, and receive a reply. Configure Skills, MCP, plugins, and SemanticLayer when a later task needs them. Use [scenario examples](guides/scenarios.md) to verify a complete data-analysis task.
+
 For Windows or macOS, follow [manual source deployment](guides/deploy-source-manual.md#manual-prerequisites). For the Server wheel and TUI npm package, see [package deployment and version information](guides/deploy-packages.md#get-artifacts).
 
 For WSL 2, check the [resource recommendations](guides/deploy-source.md#wsl2-sizing) before deploying.
+
+<a name="1-deploy-on-linux"></a>
 
 ## 1. Deploy on Linux
 
@@ -15,6 +21,8 @@ cd dataagent
 ```
 
 Follow the prompts. On success, the script prints the workbench URL and leaves Web and Server running in the background. See [Linux one-click deployment](guides/deploy-source-linux.md) for prerequisites and lifecycle commands.
+
+<a name="2-configure-your-model"></a>
 
 ## 2. Configure your model
 
@@ -40,7 +48,23 @@ In three sentences, say what you can do right now.
 
 A streamed reply confirms the Web workbench can reach the Server and the model can respond. To try the same flow from a terminal, run `./deploy.sh tui` and follow the [TUI guide](guides/tui.md).
 
-Once the model responds, use the [SQLite tutorial](guides/sqlite-tutorial.md) to query sample orders and verify the resulting CSV.
+Once the model responds, use the [dedicated NL2SQL example](guides/sqlite-tutorial.md) to query sample orders and verify the resulting CSV. See the [scenario overview](guides/scenarios.md) to continue with parent/subagent analysis.
+
+<a name="next-capability"></a>
+
+## Add capabilities for your task
+
+| Next task | Read |
+| --- | --- |
+| Run sample queries or parent/subagent analysis | [Scenario examples](guides/scenarios.md) |
+| Install existing instructions | [Install and use Skills](guides/skills.md) |
+| Enable a built-in or existing plugin | [Install and enable plugins](guides/plugins.md) |
+| Connect an existing tool service | [MCP integration](guides/integrate/extensions/mcp.md) |
+| Change configuration files, models, or input directories | [Configuration essentials](guides/configuration.md) |
+
+Consult [configuration loading and merging](guides/configuration-merge.md) when you need to explain the final settings. Start at [Developer Docs](development/index.md) to write custom extensions.
+
+<a name="more-deployment-details"></a>
 
 ## More deployment details
 

@@ -1,6 +1,6 @@
 # Where data comes from
 
-Use a workspace to give DataAgent a local directory, or configure an extension for another kind of input.
+Distinguish where business data lives from the capability that accesses it. Use read-only workspaces for files and the relevant plugin or service settings for databases, remote tools, and semantic metadata. A first conversation only needs [model configuration](configuration.md); connect other inputs when a task requires them.
 
 <a id="plugins"></a>
 
@@ -8,13 +8,14 @@ Use a workspace to give DataAgent a local directory, or configure an extension f
 
 ## Supported inputs
 
-| Input | Configuration |
+| Data source | Configuration and verification |
 | --- | --- |
-| Local directory | `dataagent.input_workspaces` in the selected YAML |
-| Skill | `<home>/skills/<name>/SKILL.md` |
-| Plugin | `<home>/plugins/<id>/` or `plugins.paths`, then `plugins.enabled` |
-| MCP | `.mcp.yaml` in Home or at the root of an enabled plugin |
-| Semantic service | The `semantic` object in `config.yaml`. If omitted, no client is created |
+| Local files or directories | `dataagent.input_workspaces` in the selected YAML; ask the Agent to read a known file and check the content |
+| Business databases | Enable NL2SQL or another plugin and configure its connection in `plugins.config.<id>.database`; start with the [SQLite case](sqlite-tutorial.md) and verify the actual CSV |
+| Data or tools exposed by a remote service | Configure an existing service with [MCP](integrate/extensions/mcp.md); verify discovery and a call with a known result |
+| Semantic metadata such as tables, columns, joins, and business definitions | Root-level `semantic`; verify metadata queries through [SemanticLayer](integrate/extensions/semantic-service.md). This does not replace a business database connection |
+
+[Skills](skills.md) supply instructions and [plugins](plugins.md) organize callable capabilities; neither is a separate business data source. See [built-in plugins and parameters](../reference/builtin-plugins.md#engine-matrix) for implemented database connections, drivers, and prerequisites.
 
 Querying a database, warehouse, or spreadsheet requires an enabled plugin with the data declared in that plugin's own configuration. The control plane has no datasource registry or `GET /api/v1/datasource-types` endpoint. Web and TUI use the server configuration to access data.
 

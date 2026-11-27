@@ -119,4 +119,4 @@ Root text, tool, reasoning, and step events and adapter/tool `CUSTOM` events pas
 
 Subagent text, internal tools, and state do not enter the parent conversation stream. Errors are redacted. Fetch files through the [output endpoints](rest-api.md#outputs). `after_model` runs after model calls rather than per token.
 
-Subagent progress can arrive before the outer `TOOL_CALL_START`. Correlate by `parentToolCallId` rather than arrival order. Checkpoint restore does not replay historical progress. See the [implementation notes](../../development/reference/rest-api.md#client-progress) for client adapters.
+Subagent progress can arrive before the outer `TOOL_CALL_START`. Correlate by `parentToolCallId` rather than arrival order. Checkpoint restore does not replay historical progress. See the [implementation notes](../development/reference/rest-api.md#client-progress) for client adapters.

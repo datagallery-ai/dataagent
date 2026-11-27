@@ -1,8 +1,8 @@
 <a name="_1"></a>
 
-# 源码部署
+# 选择安装方式
 
-源码从 [DataAgent 的 GitCode 仓库](https://gitcode.com/datagallery/dataagent)获取。选择适合部署环境的一条路径。
+只想先跑起来，直接按[快速开始](../quick-start.md)完成模型配置和第一次提问。需要选择安装形态或适配现有环境时，使用下面的对照。源码从 [DataAgent 的 GitCode 仓库](https://gitcode.com/datagallery/dataagent)获取。
 
 | 环境 | 指南 |
 | --- | --- |
@@ -18,7 +18,7 @@
 
 ## 部署前准备
 
-准备 Git、Node.js 22.12.0 或更高版本、npm、uv，以及可从 Server 访问的 OpenAI 兼容模型服务。后端支持 Python 3.11 和 3.12。Linux 一键部署可在确认后通过系统包管理器安装缺失的 Node.js。具体做法见对应部署路径。
+源码部署准备 Git、Node.js 22.12.0 或更高版本、npm、uv，以及可从 Server 访问的 OpenAI 兼容模型服务。后端支持 Python 3.11 和 3.12。独立 Server wheel 不需要构建 Web/TUI 的 Node.js 环境；安装 TUI 才需要 Node.js，分别按[独立包部署](deploy-packages.md)准备。Linux 一键部署可在确认后通过系统包管理器安装缺失的 Node.js。
 
 DataAgent 本身通过源码或独立包部署。当前仓库未随 DataAgent 发布 Docker 或 Compose 部署定义。控制面没有注册登录。配置服务访问方式前请阅读[安全边界](../concepts/security.md)。
 

@@ -76,7 +76,7 @@ cd dataagent
 | 分析本地文件或查询数据库 | [本地输入目录](docs/zh/guides/inputs.md) · [NL2SQL 配置示例](examples/nl2sql-entry.yaml) |
 | 恢复对话或找回生成的文件 | [会话与产物](docs/zh/guides/sessions-and-outputs.md) |
 | 接入应用或扩展工具 | [REST 与 AG-UI](docs/zh/reference/rest-api.md) · [A2A](docs/zh/reference/a2a.md) · [Python SDK](docs/zh/guides/integrate/sdk.md) · [插件与 MCP](docs/zh/guides/integrate/extensions/overview.md) |
-| 配置模型、服务或排查问题 | [配置](docs/zh/reference/configuration-api.md) · [安全边界](docs/zh/concepts/security.md) · [故障排查](docs/zh/guides/troubleshooting.md) |
+| 配置模型、服务或排查问题 | [配置](docs/zh/guides/configuration.md) · [安全边界](docs/zh/concepts/security.md) · [故障排查](docs/zh/guides/troubleshooting.md) |
 | 开发 DataAgent 或从旧版迁移 | [开发者文档](docs/development/index.md) · [旧版 Python Runtime 与 CLI 迁移](docs/development/archive/main-legacy-migration.md) |
 
 Server 默认监听 `127.0.0.1`。需要从其他机器访问时，请参考[安全说明](docs/zh/concepts/security.md)。
