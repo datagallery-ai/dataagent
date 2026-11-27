@@ -56,7 +56,7 @@ export function createLogger({ file = "backend", component = file, env = process
     }
   };
   return {
-    path: destination, write,
+    path: destination, write, file, env,
     debug: (message, metadata) => write("DEBUG", message, metadata),
     info: (message, metadata) => write("INFO", message, metadata),
     warn: (message, metadata) => write("WARN", message, metadata),
@@ -73,14 +73,21 @@ export function captureOutput(logger, { stage = "run", level = "INFO", echo } = 
   let pending = "";
   const emit = line => {
     if (!line) return;
+    let echoLine = true;
     try {
       const record = JSON.parse(line);
       if (typeof record.message === "string" && typeof record.level === "string" && typeof record.component === "string") {
         const { message, level: severity, ...metadata } = record;
-        logger.write(severity, message, metadata);
+        const levels = { DEBUG: 10, INFO: 20, WARNING: 30, WARN: 30, ERROR: 40, CRITICAL: 50 };
+        const severityValue = levels[severity.toUpperCase()];
+        const consoleLevel = levels[(logger.env?.DATAAGENT_CONSOLE_LOG_LEVEL || "INFO").trim().toUpperCase()] ?? 20;
+        if (logger.file !== "backend" || severityValue === undefined || severityValue >= 20) {
+          logger.write(severity, message, metadata);
+        }
+        if (logger.file === "backend" && severityValue !== undefined) echoLine = severityValue >= consoleLevel;
       } else logger.write(level, line, { stage });
     } catch { logger.write(level, line, { stage }); }
-    if (echo) echo.write(redactLogText(line) + "\n");
+    if (echo && echoLine) echo.write(redactLogText(line) + "\n");
   };
   return {
     append(chunk) { pending += String(chunk); let end; while ((end = pending.indexOf("\n")) >= 0) { emit(pending.slice(0, end)); pending = pending.slice(end + 1); } },

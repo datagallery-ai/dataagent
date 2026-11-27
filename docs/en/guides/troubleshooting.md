@@ -12,6 +12,8 @@ Start with the symptom, then check the component and save the IDs for the failed
 
 For a shell on a managed Linux deployment, follow all three logs with `./deploy.sh logs`. For a standalone process, check the launch terminal if its log file is missing. The backend can fall back to stderr. Check rotated files when the error precedes the current log. Keep credentials, prompts, and business data out of shared excerpts. [Log format and retention](../../development/architecture/observability.md)
 
+To inspect backend DEBUG messages, set `DATAAGENT_CONSOLE_LOG_LEVEL=DEBUG` in the Server's launch environment and restart, for example `DATAAGENT_CONSOLE_LOG_LEVEL=DEBUG dataagent serve`. DEBUG appears on the console; `backend.log` and `./deploy.sh logs` retain INFO and higher. Invalid values produce a startup error listing the supported levels.
+
 Search the backend log and its rotated files with an actual request or run ID:
 
 ```bash

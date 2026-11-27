@@ -44,7 +44,7 @@ asyncio.run(main())
 
 SDK 使用宿主已有的 Python logging 配置。想沿用 DataAgent 服务的 JSON 日志，可在上面脚本的导入区加入 `from dataagent.host import configure_logging`，并在 `main()` 里紧接 `prepare_runtime(...)` 调用 `configure_logging(runtime)`。
 
-这会把根日志级别设为 INFO 并替换现有 handlers，默认日志文件为 `<Home>/runtime/logs/backend.log`。由宿主统一安排初始化，在调用边界按需用 `logger.exception(..., extra={"threadId": "sdk-demo"})` 记录堆栈并重新抛出。准备配置和运行的异常都由调用方处理。Trace 与产物使用各自的目录，详见[可观测性](../../../development/architecture/observability.md)和[宿主 API](../../reference/python-api.md#host-api)。
+这会替换根 logger 的现有 handlers，默认日志文件为 `<Home>/runtime/logs/backend.log`，记录 INFO 及以上级别。控制台级别由 `DATAAGENT_CONSOLE_LOG_LEVEL` 控制，默认 INFO；设为 DEBUG 时根 logger 也会接收 DEBUG。由宿主统一安排初始化，在调用边界按需用 `logger.exception(..., extra={"threadId": "sdk-demo"})` 记录堆栈并重新抛出。准备配置和运行的异常都由调用方处理。Trace 与产物使用各自的目录，详见[可观测性](../../../development/architecture/observability.md)和[宿主 API](../../reference/python-api.md#host-api)。
 
 `dataagent serve` 和 `serve-a2a` 在启动时初始化日志。SDK 的日志跟随准备出的 Home，启动器内部的 `DATAAGENT_LOG_CAPTURE` 由启动器管理。
 

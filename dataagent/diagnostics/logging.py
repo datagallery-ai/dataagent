@@ -75,6 +75,16 @@ def _file_handler(destination):
 
 
 def configure_logging(runtime=None):
+    level_name = os.environ.get("DATAAGENT_CONSOLE_LOG_LEVEL", "INFO").strip().upper()
+    levels = {
+        name: getattr(logging, name) for name in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+    }
+    if level_name not in levels:
+        raise ValueError(
+            "DATAAGENT_CONSOLE_LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR or CRITICAL"
+        )
+    console_level = levels[level_name]
+    captured = os.environ.get("DATAAGENT_LOG_CAPTURE") == "backend"
     register_log_secrets(value for key, value in os.environ.items() if is_secret_name(key))
     if runtime is not None:
         register_log_secrets(runtime.redaction_secrets)
@@ -85,16 +95,19 @@ def configure_logging(runtime=None):
     formatter = JsonFormatter()
     handlers = []
     file_failed = False
-    if os.environ.get("DATAAGENT_LOG_CAPTURE") != "backend":
+    if not captured:
         try:
-            handlers.append(_file_handler(str((state / "logs/backend.log").resolve())))
+            file_handler = _file_handler(str((state / "logs/backend.log").resolve()))
+            file_handler.setLevel(logging.INFO)
+            handlers.append(file_handler)
         except OSError:
             file_failed = True
     stderr = logging.StreamHandler(sys.stderr)
+    stderr.setLevel(min(logging.INFO, console_level) if captured else console_level)
     handlers.append(stderr)
     for handler in handlers:
         handler.setFormatter(formatter)
-    logging.basicConfig(level=logging.INFO, handlers=handlers, force=True)
+    logging.basicConfig(level=min(logging.INFO, console_level), handlers=handlers, force=True)
     if file_failed:
         logging.getLogger("dataagent.startup").warning(
             "Unable to initialize backend.log; using stderr",
