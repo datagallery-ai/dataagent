@@ -2,7 +2,7 @@
 
 通过现有插件机制提供两个主 Agent 工具：
 
-- `data-qa__get_ontology_description_tool`：读取配置数据库的表、列和关联，返回 `{database, tables, columns, joins}`。
+- `data-qa__get_ontology_description_tool`：读取配置数据库的表、列和关联，返回 `{tables, columns, joins}`。
 - `data-qa__request_human_feedback`：提交澄清或确认问题，使用 LangGraph `interrupt` 等待宿主恢复。
 
 插件通过 `system_prompt_file: prompts/routing.md` 自动加载问数流程提示词：先读取 schema，再制定并更新计划，SQL 任务委派给 NL2SQL 子 Agent，最后完整返回用户要求的信息。两个插件仍独立加载，使用这套问数流程时须在主配置中显式启用 `data-qa` 和 `nl2sql`。Bio Lab 评测也使用这份插件提示词。

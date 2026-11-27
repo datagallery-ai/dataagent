@@ -148,6 +148,49 @@ async def test_ontology_ignores_malformed_table_entries():
         assert list(result["columns"]) == names
         assert client.get_table_columns_info.call_count == len(names)
         assert client.get_joinable_tables.call_count == bool(names)
+    client.get_table_list.return_value = [
+        {"bio_lab.projects": {"table_description": "Projects"}},
+        {"bio_lab.metrics": {"table_description_enhanced": "Metrics"}},
+    ]
+    client.get_table_columns_info.side_effect = lambda name, limit: {
+        f"{name}.id": {
+            "column_short_description": "ID",
+            "column_description": "long",
+            "value_type": "text",
+        }
+    }
+
+    def candidate(target, expression):
+        return {
+            "src": "bio_lab.metrics.id",
+            "target_column": [target],
+            "expression": expression,
+            "rel_type": "JOIN",
+        }
+
+    first = candidate("bio_lab.projects.id", "bio_lab.metrics.id = bio_lab.projects.id")
+    client.get_joinable_tables.return_value = [
+        first,
+        first,
+        candidate("bio_lab.projects.scope", "metrics.scope = projects.scope"),
+        candidate("bio_lab.metrics.id", "self"),
+        candidate("elsewhere.projects.id", "outside"),
+    ]
+    result = await module.get_ontology_description_tool.coroutine(SimpleNamespace(context=context))
+    client.get_joinable_tables.assert_called_with(["bio_lab.metrics", "bio_lab.projects"])
+    assert result == {
+        "tables": [{"metrics": "Metrics"}, {"projects": "Projects"}],
+        "columns": {"metrics": {"metrics.id": "ID"}, "projects": {"projects.id": "ID"}},
+        "joins": [
+            {
+                "source": "metrics",
+                "relation": "metrics关联到projects",
+                "target": "projects",
+                "cardinality": "JOIN",
+                "description": "metrics.id = projects.id；metrics.scope = projects.scope",
+            }
+        ],
+    }
     client.get_table_list.return_value = {"tables": []}
     with pytest.raises(ToolException, match="table list"):
         await module.get_ontology_description_tool.coroutine(SimpleNamespace(context=context))

@@ -60,9 +60,8 @@ def test_schema_only_answer_requires_successful_schema(tmp_path):
     fixtures = replay.load_cases()
     answer = AIMessage(content="SA58 的生产厂家和采购价格字段不在 schema 中，无法查询。")
     schema = {
-        "database": "bio_lab",
         "tables": [{"antibodies": "抗体"}],
-        "columns": {"antibodies": {"id": {"type": "TEXT"}}},
+        "columns": {"antibodies": {"antibodies.id": "标识"}},
         "joins": [],
     }
     messages = exchange("data-qa__get_ontology_description_tool", schema) + [answer]
@@ -234,4 +233,23 @@ def test_creation_case_main_verdict(key, answer_matches, effect_matches, monkeyp
             expected = "failed"
         elif answer_matches:
             expected = "non_blocking_db_assertion_failed"
+    assert result["status"] == expected
+
+
+@pytest.mark.parametrize(
+    ("columns", "rows", "expected"),
+    [
+        (["id", "fit_info", "p_value"], [[1, "{}", None]], "passed"),
+        (["P_VALUE", "id"], [[None, 1]], "passed"),
+        (["id", "other"], [[1, None]], "failed"),
+        (["id", "other", "p_value"], [[1, None, None], [2, None, 0.1]], "failed"),
+        (["p_value", "p_value"], [[None, 0.1]], "failed"),
+        (["id"], [], "passed"),
+    ],
+)
+def test_tc23_matches_nulls_by_column_name(columns, rows, expected):
+    evidence = [
+        {"payload": {"sql": "SELECT p_value FROM measurements"}, "columns": columns, "rows": rows}
+    ]
+    result = replay.evaluate_case(replay.load_cases(), "TC23", "p_value", evidence, [])
     assert result["status"] == expected
