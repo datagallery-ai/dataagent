@@ -152,7 +152,6 @@ def collect_evidence(messages, db, *, replay_sql=True, evidence_requirement="sql
                     getattr(message, "status", None) == "error"
                     or not isinstance(payload, dict)
                     or payload.get("error")
-                    or not payload.get("database")
                     or not isinstance(payload.get("tables"), list)
                     or not payload["tables"]
                     or not isinstance(payload.get("columns"), dict)
@@ -279,13 +278,19 @@ def evaluate(answer, evidence, errors, rule):
             ):
                 continue
             rows = item["rows"]
-            index = sql_rule.get("null_column")
-            if (sql_rule.get("allow_empty_result", True) and not rows) or (
-                isinstance(index, int)
-                and rows
-                and all(len(row) > index and row[index] is None for row in rows)
-            ):
+            if not rows:
+                if sql_rule.get("allow_empty_result", True):
+                    sql_match = True
+                    break
+                continue
+            columns = [name.casefold() for name in item["columns"]]
+            target = sql_rule["null_column"].casefold()
+            if columns.count(target) != 1:
+                continue
+            index = columns.index(target)
+            if all(len(row) > index and row[index] is None for row in rows):
                 sql_match = True
+                break
     passed = not missing and not missing_groups and sql_match
     return {
         "status": "passed"

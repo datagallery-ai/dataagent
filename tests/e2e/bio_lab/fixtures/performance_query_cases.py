@@ -702,7 +702,7 @@ TC_EXPECTED_ANSWER_ASSERTIONS = {
         "soft_required_terms": ["p_value"],
         "sql_evidence": {
             "required_sql_terms": ["p_value"],
-            "null_column": 1,
+            "null_column": "p_value",
             "allow_empty_result": True,
         },
     },
