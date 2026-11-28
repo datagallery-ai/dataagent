@@ -130,3 +130,37 @@ uv run pytest tests/test_de_agent_live.py -q
 IR 与交付约束按任务类型配置：`plugins.config.de-agent.data_task_ir.semantic_check_policy` 为 `warn`（默认）或 `enforce`；`enable_ir_caliber_review: true` 开启生成 SQL 前的一次口径复核。`plugins.config.de-agent.delivery.require_sql_pair: true` 开启成对 SQL 交付检查；`task_wall_budget_seconds`、`max_model_calls` 非零时开启对应预算收口。预算使用会话输出目录的任务标记；交付检查最多补充一轮模型请求，不会无限阻止结束。这些强制交付选项默认关闭，命名、查重或解释类任务可保持关闭。
 
 metadata-recall 的模型槽位和温度在 `subagents/metadata-recall.yaml` 的 `model`、`temperature` 中声明；普通子 Agent 也支持这两个可选字段。它们不改变根 Agent 或其他子 Agent 的模型。修改内置声明后，现有持久化 runtime 需要刷新扩展才能接入新资源。
+
+
+## HITL 自动答复
+
+默认启用 HITL 并使用人工回答。运行参数只在主 `config.yaml` 的顶层 `hitl` 中配置；评测自动回答示例：
+
+```yaml
+hitl:
+  enabled: true
+  hitl_auto_resolve: true
+  hitl_task_index_path: /eval/tasks.json
+  hitl_budget: 8
+```
+
+主配置中 `enabled: false` 可统一关闭 HITL，索引相对路径以主配置文件所在目录为基准。插件 `.plugin.yaml` 的 `hitl` 仅声明 `instructions`、`answer_service` 和 `policies`，不再接受上述四个运行参数。多个插件的策略共用一个回答服务；auto 模式必须且只能有一个插件声明服务。
+
+`false` 对应 human，`true` 对应 auto；auto 覆盖 policy 和模型主动发起的所有 HITL，不使用策略白名单，也不回退等待人工。未填写预算时为 4 轮；预算包含程序化答复、模型答复和历史答案复用。预算耗尽后自动提供收敛答复，不代表业务确认；最终 IR 口径检视保留一次预算外机会。每个评测任务独立运行，预算与去重直接使用当前工作流状态中的回答历史。
+
+`tasks.json` 顶层为数组，`query` 与 `golden_sql_path` 必需，`task_id`、`name` 可选。匹配规则保持 main_legacy：精确、包含及关键词匹配；同分保留先出现的任务。SQL 相对路径基于索引文件所在目录解析。无需配置单题 SQL 路径或服务入口，也不实现旧注释中已失效的目录扫描方式。
+
+```json
+[
+  {
+    "task_id": "0",
+    "name": "用户事件统计",
+    "query": "统计每个用户的事件次数",
+    "golden_sql_path": "golden/q01.sql"
+  }
+]
+```
+
+自动答复规则和 Prompt 迁移自 `main_legacy@7b2abeff`，保留程序化优先、复合问题补答、模型兜底、假确认纠正和标识符防泄露。模型使用宿主的 primary 槽位及其网络超时。源表确认和拒绝台账写入当前会话输出目录，拒绝记录同时接入当前召回过滤。
+
+索引路径配置缺失或不存在会在装配时失败；没有匹配项、无法生成答案或普通服务异常则自动返回旧版降级答复。取消和图控制流异常正常传播。自动结果与模式选择通过 checkpoint 任务记录，恢复时复用；handler 只接收答案，人工和自动共用同一恢复逻辑。`hitl_answers` 记录来源、答复方式和原因，作为私有状态不向模型暴露 golden 路径或 SQL。

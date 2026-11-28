@@ -105,12 +105,12 @@
 
 ## 人工交互配置
 
-插件清单显式提供 `hitl` 时，`enabled` 默认 `true`，可用 `false` 禁用该插件的人工交互资源。设置为 `false` 时仍校验声明结构。
+插件清单显式提供 `hitl` 时声明交互能力。运行参数仅在主 `config.yaml` 的顶层 `hitl` 配置；默认启用并使用人工回答，`enabled: false` 全局禁用。插件不再接受运行参数。
 
 | 字段 | 类型与约束 |
 | --- | --- |
-| `enabled` | 布尔值，默认 `true` |
 | `instructions` | 相对插件根的非空 Markdown 文件路径，选填 |
+| `answer_service` | 相对插件根的 `file.py:ClassName`，选填；auto 模式下所有插件必须且只能声明一个服务 |
 | `policies` | 策略数组，默认 `[]` |
 
 每条策略使用该来源内唯一的 `id`，格式与插件 ID 一致。可填写 `version`（默认为字符串 `"1"`）、`at`（使用 [Hook 阶段](#agent-hooks)，默认 `before_tool`）、`handler`（相对插件根的 `file.py:ClassName`）、`params`（JSON 对象，默认 `{}`）。`matcher` 仅适用于 `before_tool` 和 `after_tool`，精确匹配注册后的工具名。处理器编写与恢复步骤见[人工交互与恢复](../guides/integrate/extensions/hitl.md)，Python 类型与方法契约见 [HITL API](python-api.md#hitl-api)。

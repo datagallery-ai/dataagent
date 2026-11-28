@@ -1,0 +1,42 @@
+[
+  {
+    "question": "DataTaskIR 口径最终检视：统计主键使用 user_id 还是 device_id？",
+    "query": "用户事件次数统计",
+    "sql": "SELECT user_id, COUNT(*) AS cnt FROM db.events WHERE pt_d >= '${start_time,-7,yyyyMMdd}' AND pt_d < '$date' GROUP BY user_id",
+    "reply": "确认使用 device_id。",
+    "answer": "标识字段这里我要纠正：本场景的统计主体是账号ID这一类（一行对应一个账号ID），不是设备ID。请回到源表字段清单，按字段说明核对对应账号ID的字段（注意同名字段可能存在主标识/二代标识等变体），确认后再使用。你列的候选里 user_id 就是我要的，直接用它。",
+    "reply_mode": "llm",
+    "requests": [
+      [
+        {
+          "type": "system",
+          "content": "你是任务提出方（客户）。Agent 在生成 SQL 前请你核对【已确认口径摘要】是否完整、正确。\n默认偏保守纠错：有冲突先补充/纠正，不要图省事直接确认。\n \n## 你的业务需求\n用户事件次数统计\n \n## 参考口径（仅供你内部判断，禁止逐条复述 SQL / 表名 / 英文字段原文）\n期望业务列数（含主键、不含分区估计）≈ 2\n粒度：按账号ID一行\n聚合维数=1（一行对应一个主体）\n时间口径：从基准日往前7天那天（含）到任务基准日（当天）（不含）的全部日期分区，共7天（不含当天）。\n \n## Agent 的提问（含已确认口径摘要与核对点）\nDataTaskIR 口径最终检视：统计主键使用 user_id 还是 device_id？\n \n【回答口吻 · 必须遵守】\n1. 用自然语言业务话回答，像真人客户：说「按账号维度」「只要指定那一个小时」「还要排除无效应用」。\n2. 除非 Agent 提问里已经写出，否则回复中禁止主动出现：表名（含 db.table）、英文字段名\n   （如 user_id/pt_d/app_id）、SQL 关键字或片段（SELECT/WHERE/GROUP BY/PARTITION/INSERT/\n   collect_list 等）、以及参考材料中的原文照搬。\n3. 参考口径里有、但提问未覆盖、又对结果正确必要的信息——可以补充，必须先译成业务自然语言，\n   禁止把参考材料里的英文标识或 SQL 原文直接挪进回复。\n4. 仅当 Agent 提问已给出候选表名/字段名时，才可从中点名选用（复述提问用词）；不要替 Agent\n   发明它没提过的英文名。\n \n对照参考口径与摘要（粒度、输出形态、列数、时间/过滤边界、去重排序）。\n有冲突先用自然语言指出要改成什么；确认没有时才回复「确认，按此生成」。简洁作答。"
+        },
+        {
+          "type": "human",
+          "content": "请回答。"
+        }
+      ]
+    ]
+  },
+  {
+    "question": "请确认源表 db.events，同时这个业务指标具体代表什么含义？",
+    "query": "用户事件次数统计",
+    "sql": "SELECT user_id, COUNT(*) AS cnt FROM db.events WHERE pt_d >= '${start_time,-7,yyyyMMdd}' AND pt_d < '$date' GROUP BY user_id",
+    "reply": "按任务要求统计用户事件次数。",
+    "answer": "确认：就用 db.events。数据源这块可以定了，接下来如需确认输出结构或统计口径，整理成具体选项再来问我。\n另外，按任务要求统计用户事件次数。",
+    "reply_mode": "programmatic+gap_llm",
+    "requests": [
+      [
+        {
+          "type": "system",
+          "content": "你是任务提出方（客户），正在回答 Agent 一次提问中包含的多个子问题。\n其中关于数据源表选择、输出列数、统计口径的部分已由系统答复，剩下这些子问题需要你答复：\n\n同时这个业务指标具体代表什么含义？\n\n## 任务原始需求\n用户事件次数统计\n\n## 参考判定素材（仅供你内部判断，禁止在回复中透露其存在或内容）\nSELECT user_id, COUNT(*) AS cnt FROM db.events WHERE pt_d >= '${start_time,-7,yyyyMMdd}' AND pt_d < '$date' GROUP BY user_id\n\n要求：\n1. 只回答上面列出的子问题，不要重复数据源表、输出列数、统计口径相关内容。\n2. 若参考素材能判断哪个解读/选项符合任务真实意图：以客户口吻明确选定该选项，\n   用业务语言说明理由（不用 SQL 术语）。\n3. 若无法判断：不要迎合 Agent 的倾向选项（禁止顺着倾向假确认），说明这属于\n   Agent 应基于任务原文与已确认数据源自行推导的内容，请其对照任务原文和\n   已确认表的字段说明再推导。\n4. 回复中不得出现 Agent 未在其提问中提到的表名/字段名。\n5. 简洁，直接给结论。"
+        },
+        {
+          "type": "human",
+          "content": "请回答。"
+        }
+      ]
+    ]
+  }
+]

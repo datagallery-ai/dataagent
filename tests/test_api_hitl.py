@@ -11,7 +11,7 @@ from dataagent import read_yaml
 def enable_hitl(plugin, **config):
     path = plugin / ".plugin.yaml"
     spec = read_yaml(path)
-    spec["hitl"] = {"enabled": True, **config}
+    spec["hitl"] = config
     path.write_text(json.dumps(spec))
 
 

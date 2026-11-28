@@ -23,6 +23,11 @@ models:
 plugins:
   enabled: []
   paths: []
+hitl:
+  enabled: true
+  hitl_auto_resolve: false
+  hitl_budget: 4
+  hitl_task_index_path: ""
 server:
   host: 127.0.0.1
   port: 8790

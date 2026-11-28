@@ -7,6 +7,8 @@ interrupts, answer collection and the original tool's execution.
 import asyncio
 import inspect
 import json
+from collections import OrderedDict
+from collections.abc import Collection
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import partial
@@ -27,11 +29,22 @@ from langgraph.channels.binop import BinaryOperatorAggregate
 from langgraph.channels.delta import DeltaChannel
 from langgraph.config import get_config
 from langgraph.func import task
-from langgraph.types import Command, interrupt
+from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
-from dataagent.config.declarations import HITLConfig, HITLPolicySpec, HITLStage
-from dataagent.extensions.loading import PythonLoader
+from dataagent.config.declarations import (
+    HITLConfig,
+    HITLPolicySpec,
+    HITLSettings,
+    HITLStage,
+    PluginSpec,
+)
+from dataagent.extensions.hitl_answers import (
+    collect_answer,
+    normalize_question,
+    task_query,
+)
+from dataagent.extensions.loading import PythonLoader, contained_path
 
 
 class _Model(BaseModel):
@@ -128,6 +141,7 @@ def _merge_history(current, updates):
 
 class HITLState(AgentState):
     hitl_history: NotRequired[Annotated[dict[str, Any], PrivateStateAttr, _merge_history]]
+    hitl_answers: NotRequired[Annotated[dict[str, Any], PrivateStateAttr, _merge_history]]
     hitl_replans: NotRequired[Annotated[dict[str, bool], PrivateStateAttr, _merge_history]]
 
 
@@ -255,7 +269,25 @@ class HITLMiddleware(AgentMiddleware):
 
     state_schema = HITLState
 
-    def __init__(self, policies: list[HITLPolicy], *, model_feedback=False):
+    def __init__(
+        self,
+        policies: list[HITLPolicy],
+        *,
+        model_feedback=False,
+        answer_service=None,
+        answer_mode="human",
+        answer_budget=4,
+    ):
+        if answer_mode not in {"human", "auto"}:
+            raise ValueError("HITL answer mode must be human or auto")
+        if type(answer_budget) is not int or answer_budget < 0:
+            raise ValueError("hitl_budget must be a nonnegative integer")
+        if answer_mode == "auto" and answer_service is None:
+            raise ValueError("auto HITL requires an answer service")
+        self.answer_mode = answer_mode
+        self.answer_budget = answer_budget
+        self.answer_service = answer_service
+        self._answer_batches = OrderedDict()
         self.model_feedback = model_feedback
         self.tools = []
         if model_feedback:
@@ -266,31 +298,28 @@ class HITLMiddleware(AgentMiddleware):
                 runtime: ToolRuntime,
                 reason: str = "",
                 options: list[str] | None = None,
-            ) -> ToolMessage:
+            ) -> Command:
                 """Ask the user a blocking clarification or confirmation and wait for their reply."""
                 if not question.strip():
                     raise ValueError("Feedback question must not be blank")
-                validation_error = None
-                while True:
-                    answer = interrupt(
-                        {
-                            "type": "human_feedback",
-                            "at": "model_request",
-                            "interaction_id": runtime.tool_call_id,
-                            "tool_call_id": runtime.tool_call_id,
-                            "message": question,
-                            "reason": reason,
-                            "options": options or [],
-                            "validation_error": validation_error,
-                        }
-                    )
-                    if isinstance(answer, str) and answer.strip():
-                        return ToolMessage(
-                            content=answer,
-                            name="request_human_feedback",
-                            tool_call_id=runtime.tool_call_id,
-                        )
-                    validation_error = "请输入非空文本回答。"
+                item = {
+                    "type": "human_feedback",
+                    "interaction_id": runtime.tool_call_id,
+                    "at": "model_request",
+                    "tool_call_id": runtime.tool_call_id,
+                    "message": question,
+                    "reason": reason,
+                    "options": options or [],
+                }
+                envelope = await self.collect_answer(item, runtime.state, runtime)
+                message = ToolMessage(
+                    content=envelope["answer"],
+                    name="request_human_feedback",
+                    tool_call_id=runtime.tool_call_id,
+                )
+                return Command(
+                    update={"messages": [message], "hitl_answers": {runtime.tool_call_id: envelope}}
+                )
 
             self.tools = [request_human_feedback]
         self.policies = {policy.id: policy for policy in policies}
@@ -309,10 +338,19 @@ class HITLMiddleware(AgentMiddleware):
         self.state_schema = TypedDict("ConfiguredHITLState", annotations)
 
     @classmethod
-    def from_config(cls, config: HITLConfig | dict, *, root: Path, namespace="main", loader=None):
-        """Compile a HITL section relative to its source, optionally sharing a plugin loader."""
+    def from_config(
+        cls,
+        config: HITLConfig | dict,
+        *,
+        root: Path,
+        namespace="main",
+        loader=None,
+        settings: HITLSettings | None = None,
+    ):
+        """Compile plugin capabilities with separate global runtime settings."""
         config = config if isinstance(config, HITLConfig) else HITLConfig.model_validate(config)
-        if not config.enabled:
+        settings = settings or HITLSettings()
+        if not settings.enabled:
             return cls([])
         loader = loader or PythonLoader()
         policies = []
@@ -321,7 +359,85 @@ class HITLMiddleware(AgentMiddleware):
             if not inspect.isclass(handler_type) or not issubclass(handler_type, HITLHandler):
                 raise TypeError("HITL handler must reference an HITLHandler subclass")
             policies.append(HITLPolicy(spec, handler_type(), namespace))
-        return cls(policies, model_feedback=True)
+        answer_options = {}
+        if settings.hitl_auto_resolve:
+            if not config.answer_service:
+                raise ValueError("auto HITL requires answer_service")
+            service_type = loader.load(root, config.answer_service)
+            service = service_type(settings.model_dump(mode="json"))
+            if not callable(getattr(service, "answer", None)):
+                raise TypeError("HITL answer service must provide answer(request, context)")
+            answer_options = dict(
+                answer_mode="auto", answer_service=service, answer_budget=settings.hitl_budget
+            )
+        return cls(policies, model_feedback=True, **answer_options)
+
+    async def collect_answer(self, item, state, runtime):
+        identity = item["interaction_id"]
+
+        async def freeze():
+            parts = [part for part in (item.get("reason", ""), item["message"]) if part]
+            if item.get("options"):
+                parts.append("候选选项：" + "、".join(item["options"]))
+            question = "\n".join(parts)
+            return {
+                "mode": self.answer_mode,
+                "budget": self.answer_budget,
+                "interrupt": item,
+                "question": question,
+                "question_norm": normalize_question(question),
+                "query": task_query(state),
+            }
+
+        # Messages are native objects: freeze JSON request data, borrow messages only
+        # for this attempt. The prepared request and automatic result are journaled.
+        @task(name="hitl_answer_request_" + sha256(identity.encode()).hexdigest()[:24])
+        async def prepare_answer():
+            data = await freeze()
+            return _json_data(data)
+
+        request = await _durable(prepare_answer)
+        request["messages"] = list(state.get("messages", []))
+        history = state.get("hitl_answers", {})
+        request["history"] = dict(history)
+        if identity in history:
+            return history[identity]
+
+        async def resolve():
+            return await collect_answer(
+                request,
+                mode=request["mode"],
+                budget=request["budget"],
+                service=self.answer_service,
+                history=history,
+                context=runtime.context,
+            )
+
+        if request["mode"] == "human":
+            return await resolve()
+        # Parallel tools read the same checkpoint snapshot. Serialize answer
+        # reservations within a task so they cannot each spend the last round.
+        key = get_config().get("configurable", {}).get("thread_id", "")
+        batch = self._answer_batches.setdefault(key, {"lock": asyncio.Lock(), "records": {}})
+        async with batch["lock"]:
+            history = {**batch["records"], **history}
+            if identity in history:
+                return history[identity]
+            request["history"] = dict(history)
+
+            @task(name="hitl_auto_answer_" + sha256(identity.encode()).hexdigest()[:24])
+            async def auto_answer():
+                return _json_data(await resolve())
+
+            envelope = await _durable(auto_answer)
+            batch["records"][identity] = envelope
+        self._answer_batches.move_to_end(key)
+        if len(self._answer_batches) > 128:
+            for oldest, cached in list(self._answer_batches.items()):
+                if oldest != key and not cached["lock"].locked():
+                    del self._answer_batches[oldest]
+                    break
+        return envelope
 
     def wrap_tool_call(self, request, handler):
         raise TypeError("HITLMiddleware requires ainvoke/astream")
@@ -407,25 +523,23 @@ class HITLMiddleware(AgentMiddleware):
             if item["tool_call"] != call:
                 raise ValueError("Pending HITL interaction does not match the original tool call")
             interaction = InteractionRequest.model_validate(item["interaction"])
-            validation_error = None
-            while True:
-                answer = interrupt(
-                    {
-                        "type": "human_feedback",
-                        "at": event,
-                        "interaction_id": item["interaction_id"],
-                        "policy_id": policy.id,
-                        "policy_version": item["policy_version"],
-                        "tool_call_id": call["id"] if call else None,
-                        "message": interaction.question,
-                        "options": interaction.options,
-                        "reason": item["decision"]["reason"],
-                        "validation_error": validation_error,
-                    }
-                )
-                if isinstance(answer, str) and answer.strip():
-                    break
-                validation_error = "请输入非空文本回答。"
+            envelope = await self.collect_answer(
+                {
+                    "type": "human_feedback",
+                    "at": event,
+                    "interaction_id": item["interaction_id"],
+                    "policy_id": policy.id,
+                    "policy_version": item["policy_version"],
+                    "tool_call_id": call["id"] if call else None,
+                    "message": interaction.question,
+                    "options": interaction.options,
+                    "reason": item["decision"]["reason"],
+                },
+                _preview(state, outcome.updates),
+                runtime,
+            )
+            answer = envelope["answer"]
+            outcome.updates.append({"hitl_answers": {item["interaction_id"]: envelope}})
 
             context = HITLContext(
                 _preview(state, outcome.updates),
@@ -450,7 +564,7 @@ class HITLMiddleware(AgentMiddleware):
                 **item,
                 "answer": answer,
                 "action": resume.action,
-                "source": "external",
+                **{key: value for key, value in envelope.items() if key != "answer"},
             }
             outcome.feedback.append(
                 HumanMessage(
@@ -610,3 +724,67 @@ class HITLMiddleware(AgentMiddleware):
             },
         ]
         return self._tool_command(request, updates, after.action, result)
+
+
+def collect_hitl(
+    root: Path,
+    spec: PluginSpec,
+    loader: PythonLoader,
+    sources: list[HITLMiddleware],
+    prompts: list[str],
+    *,
+    settings: HITLSettings | None = None,
+) -> None:
+    """Collect an enabled plugin's HITL policies, answer service and instructions."""
+    settings = settings or HITLSettings()
+    if "hitl" not in spec.model_fields_set or not settings.enabled:
+        return
+    config = spec.hitl
+    if config.instructions:
+        instructions = contained_path(root, config.instructions).read_text(encoding="utf-8")
+        if instructions.strip():
+            prompts.append(instructions)
+    # Plugins without a service still contribute policies to the shared middleware.
+    service_settings = (
+        settings
+        if config.answer_service
+        else settings.model_copy(update={"hitl_auto_resolve": False})
+    )
+    sources.append(
+        HITLMiddleware.from_config(
+            config,
+            root=root,
+            namespace=spec.id,
+            loader=loader,
+            settings=service_settings,
+        )
+    )
+
+
+def compile_hitl(
+    sources: list[HITLMiddleware],
+    *,
+    tool_names: Collection[str],
+    settings: HITLSettings | None = None,
+) -> list[HITLMiddleware]:
+    """Merge plugin HITL sources into one middleware with a single answer service."""
+    if not sources:
+        return []
+    if "request_human_feedback" in tool_names:
+        raise ValueError("request_human_feedback is reserved for HITL")
+    auto_services = [source for source in sources if source.answer_mode == "auto"]
+    if len(auto_services) > 1:
+        raise ValueError("Only one automatic HITL answer service may be enabled per Agent")
+    if settings is not None and settings.hitl_auto_resolve and not auto_services:
+        raise ValueError("auto HITL requires answer_service")
+    answer_options = (
+        dict(
+            answer_mode="auto",
+            answer_service=auto_services[0].answer_service,
+            answer_budget=auto_services[0].answer_budget,
+        )
+        if auto_services
+        else {}
+    )
+    policies = [policy for source in sources for policy in source.policies.values()]
+    return [HITLMiddleware(policies, model_feedback=True, **answer_options)]
