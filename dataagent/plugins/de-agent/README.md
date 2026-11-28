@@ -98,10 +98,12 @@ NL2SQL 上下文包含三个字段：`schema_str`（本次所选表的完整 sch
 ## 本版边界
 
 - 迁移元数据召回、表名/存在性检查、已有 INSERT 查询、DDL 反馈、SQL 生成与保存、交付检查、加列和特征工程 Skills。
-- 未引入 DataTaskIR、任务信封或新任务工具；未迁入旧版禁用的 golden-schema 实验入口。
+- 已支持可选 DataTaskIR 与原生 HITL 口径复核，相关业务开关默认关闭；任务仍通过原生 `task` 与插件工具执行，没有独立的新任务协议。未迁入旧版禁用的 golden-schema 实验入口。
 - 加列保留旧方式：读取已有 SQL 后由主 Agent 最小修改，不调用新建表 NL2SQL 流程。
 - 静态检查继承原 Suite 的 Hive/平台规范；`check_and_repair_sql` 负责程序检查和有界模型修复；DataOps 验证受配置开关控制。
 - 元数据错误返回可恢复的原生工具错误；不能将超时等同于“表不存在”。
+
+默认 NL2SQL 链只生成 SQL，不代表插件所有工具都不会执行 SQL。DataOps 工具与 checker 的 DataOps 阶段默认启用；只验证文件生成和静态检查时，在产品配置中设置 `plugins.config.de-agent.dataops.enabled: false`，并可显式设置 `sql_checkers.dataops_validation_enabled: false`。完整使用步骤见[de-agent 数据工程案例](../../../docs/zh/guides/de-agent-tutorial.md)。
 
 ## 验证
 

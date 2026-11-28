@@ -1,0 +1,36 @@
+# Dedicated SemanticLayer interaction example. Run from the repository root:
+# npm run start:tui -- --config examples/semantic-service.yaml --env-file /absolute/path/semantic.env
+# Keep this file together with plugins/semantic-service/ when copying it.
+schema_version: 4
+dataagent:
+  model: primary
+  limits:
+    timeout_seconds: 180
+    model_calls_per_agent: 30
+    tool_calls_per_agent: 30
+models:
+  primary:
+    provider: openai
+    name: $env{LLM_MODEL}
+    base_url: $env{LLM_BASE_URL}
+    api_key: $env{LLM_API_KEY}
+    temperature: 0
+plugins:
+  enabled:
+  - semantic-service
+  paths:
+  - plugins/semantic-service
+  config:
+    semantic-service:
+      # A database name already present in SemanticLayer, not a local database path.
+      database: $env{SEMANTIC_DATABASE}
+semantic:
+  base_url: $env{SEMANTIC_BASE_URL}
+  timeout_seconds: 30
+  tls:
+    verify_server: true
+  # If HTTP Basic is required, uncomment both fields and define both variables.
+  # username: $env{SEMANTIC_USERNAME}
+  # password: $env{SEMANTIC_PASSWORD}
+  # Set the service's scenario header only when required by that deployment.
+  # semantic_scenario: business_twin

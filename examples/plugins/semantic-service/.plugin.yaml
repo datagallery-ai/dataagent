@@ -1,0 +1,20 @@
+schema_version: 3
+id: semantic-service
+system_prompt_file: prompts/agent.md
+tools:
+  list_semantic_layer_tables:
+    entrypoint: tools/semantic.py:list_semantic_layer_tables
+  get_semantic_layer_table_schema:
+    entrypoint: tools/semantic.py:get_semantic_layer_table_schema
+  list_database_tables:
+    entrypoint: tools/semantic.py:list_database_tables
+  get_table_schema:
+    entrypoint: tools/semantic.py:get_table_schema
+  get_join_relations:
+    entrypoint: tools/semantic.py:get_join_relations
+  semantic_retrieve:
+    entrypoint: tools/semantic.py:semantic_retrieve
+  search_semantic_entities:
+    entrypoint: tools/semantic.py:search_semantic_entities
+  search_semantic_dsl:
+    entrypoint: tools/semantic.py:search_semantic_dsl

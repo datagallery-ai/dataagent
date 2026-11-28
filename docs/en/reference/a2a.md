@@ -191,7 +191,7 @@ If approval `action_requests[].args` contains such numbers, the entire argument 
 - Cancellation returns after session settlement. Canceling a waiting Task marks the session interrupted and keeps the checkpoint for inspection. A canceled or terminal Task cannot resume. Use a new context for fresh work.
 - The default in-memory TaskStore loses waiting Tasks on restart even though checkpoints persist. Use a new context to run again. The default outbound client sends text only.
 
-See the [developer verification procedure](../../development/testing.md#a2a-testing) for testing both server modes, polling, repeated pauses, approvals, and cancellation.
+See the [developer verification procedure](../development/testing.md#a2a-testing) for testing both server modes, polling, repeated pauses, approvals, and cancellation.
 
 <a name="inbound-and-subagents"></a>
 
@@ -199,7 +199,7 @@ See the [developer verification procedure](../../development/testing.md#a2a-test
 
 The root receives inbound requests and can delegate to enabled local compiled subagents such as nl2sql through `task`. This requires neither another A2A server nor `a2a.remote_agents`. Leaving `dataagent.entry` unset exercises root delegation. Selecting nl2sql as the entry bypasses the root.
 
-Task completion means agent execution finished. An ordinary nl2sql business failure can return a tool result with `error` and still be explained by a completed root Task. Check the delegation, actual result, and outputs. See [test coverage](../../development/testing.md#a2a-nl2sql).
+Task completion means agent execution finished. An ordinary nl2sql business failure can return a tool result with `error` and still be explained by a completed root Task. Check the delegation, actual result, and outputs. See [test coverage](../development/testing.md#a2a-nl2sql).
 
 <a name="outbound"></a>
 

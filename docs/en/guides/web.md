@@ -31,7 +31,7 @@ The browser calls same-origin `/api/v1/*` routes. The Next.js server proxies tho
 
 ## Access through a reverse proxy
 
-When serving Web through a reverse proxy, domain name, or wildcard listen address, set `DATAAGENT_WEB_ORIGIN` in the Web process environment to the origin visible to browsers, for example `https://data.example.com`. The Web server uses it to validate browser error reports and writes accepted reports to `web.log`. See [logs and diagnostics](../../development/architecture/observability.md) for reporting limits and validation rules.
+When serving Web through a reverse proxy, domain name, or wildcard listen address, set `DATAAGENT_WEB_ORIGIN` in the Web process environment to the origin visible to browsers, for example `https://data.example.com`. The Web server uses it to validate browser error reports and writes accepted reports to `web.log`. See [logs and diagnostics](../development/architecture/observability.md) for reporting limits and validation rules.
 
 ## Ask
 

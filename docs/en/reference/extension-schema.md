@@ -1,6 +1,10 @@
-# Extension schema
+<a name="extension-schema"></a>
 
-Product settings, plugins, and subagents share these declarations. Models live in `dataagent.config.declarations`. Unknown fields are rejected.
+# Plugin and extension configuration reference
+
+This page lists declaration fields, defaults, and constraints for plugin manifests, Skills, Hooks, subagents, and human interaction. Models live in `dataagent.config.declarations`. Unknown fields fail loading.
+
+See the [extension development guide](../guides/integrate/extensions/overview.md) to write and enable resources, [configuration fields](configuration.md) for product settings, and [Python API](python-api.md) for objects and method signatures.
 
 <a name="extension-identifiers"></a>
 
@@ -83,7 +87,7 @@ Native FilesystemMiddleware uses `filesystem_tools` independently of plugin `too
 
 When `hitl` is present, `enabled` defaults to `true`. Setting it false disables the plugin's HITL resources but still validates the structure. `instructions` is an optional relative path to nonempty Markdown. `policies` defaults to `[]`.
 
-Each policy has a source-unique `id` using the plugin pattern. Optional fields are `version` (default string `"1"`), `at` (one of the [hook phases](#agent-hooks), default `before_tool`), plugin-relative `handler: file.py:ClassName`, and JSON `params` (default `{}`). `matcher` is only for before/after-tool and matches the exact registered name. See [HITL guide](../guides/integrate/extensions/hitl.md).
+Each policy has a source-unique `id` using the plugin pattern. Optional fields are `version` (default string `"1"`), `at` (one of the [hook phases](#agent-hooks), default `before_tool`), plugin-relative `handler: file.py:ClassName`, and JSON `params` (default `{}`). `matcher` is only for before/after-tool and matches the exact registered name. See [human interaction and recovery](../guides/integrate/extensions/hitl.md) for implementation steps and [HITL API](python-api.md#hitl-api) for Python types and method contracts.
 
 <a name="skill-metadata"></a>
 

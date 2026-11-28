@@ -9,6 +9,7 @@
 ```python
 from langchain_core.tools import ToolException
 
+
 def summarize_numbers(numbers: list[float]) -> dict[str, float | int]:
     """Return count, sum, mean, minimum and maximum for a list of numbers."""
     if not numbers:
@@ -44,6 +45,7 @@ tools:
 ```python
 from langchain.tools import ToolRuntime
 from dataagent import AgentContext
+
 
 async def summarize(text: str, runtime: ToolRuntime[AgentContext]) -> str:
     """Summarize text with the configured fast model."""

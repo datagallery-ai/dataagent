@@ -23,7 +23,19 @@ Supply the description inline or in a file and use a plugin-relative `system_pro
 
 `tools: []` attaches no declared tools. Standard subagents inherit the parent model. Set `model` to a configured alias and `temperature` to override sampling for that subagent. They have their own system prompt with filesystem guidance.
 
-## Compiled subagents
+## Execution limits
+
+`dataagent.limits` applies independently to each invocation of the root and each standard subagent. Compiled subagents manage their own budgets. `model_calls_per_agent` and `tool_calls_per_agent` default to 128. Model calls count loop iterations rather than HTTP retries or an entire subtree. The next turn resets the counters. Todo middleware belongs to the root.
+
+If no plugin declares `general-purpose`, the built-in subagent uses parent tools and Skills and receives no other subagent's hooks. Declare that name explicitly to configure its hooks. Standard limits still apply.
+
+AG-UI uses `subagent_visibility="attributed"` so subagent steps appear under the root run rather than becoming user turns. A2A returns a Task and supports waiting or polling for results.
+
+## Advanced usage
+
+Start with a standard declaration, inheritance, and execution limits. Use the advanced sections when reusing an existing graph or selecting a compiled graph as the entire run entry.
+
+### Compiled subagents
 
 `kind: compiled` points to a Python graph factory, such as [nl2sql](../../../../../dataagent/plugins/nl2sql/subagents/nl2sql.yaml). The compiled graph owns its prompt, model, and tools. See the [schema](../../../reference/extension-schema.md#subagent-declaration).
 
@@ -36,19 +48,11 @@ The signature is `factory(params, services)`. `params` contains `plugins.config.
 
 Return a LangChain Runnable or `{"runnable": Runnable, "description": "..."}`. The optional description appends runtime details for the parent, such as a bound data source. Omit credentials, hostnames, and connection paths. Extra keys or other return types fail compilation.
 
-## Execution limits
-
-`dataagent.limits` applies independently to each invocation of the root and each standard subagent. Compiled subagents manage their own budgets. `model_calls_per_agent` and `tool_calls_per_agent` default to 128. Model calls count loop iterations rather than HTTP retries or an entire subtree. The next turn resets the counters. Todo middleware belongs to the root.
-
-If no plugin declares `general-purpose`, the built-in subagent uses parent tools and Skills and receives no other subagent's hooks. Declare that name explicitly to configure its hooks. Standard limits still apply.
-
-AG-UI uses `subagent_visibility="attributed"` so subagent steps appear under the root run rather than becoming user turns. A2A returns a Task and supports waiting or polling for results.
-
 <a name="entry-mode"></a>
 
-## Entry mode
+### Entry mode
 
-Set `dataagent.entry` to a compiled subagent's name to wrap its Runnable as the entry graph. The Runnable reads `messages` from state and returns messages for the checkpoint. It manages its internal execution. See [graph execution](../../../../development/architecture/execution.md).
+Set `dataagent.entry` to a compiled subagent's name to wrap its Runnable as the entry graph. The Runnable reads `messages` from state and returns messages for the checkpoint. It manages its internal execution. See [graph execution](../../../development/architecture/execution.md).
 
 ```yaml
 dataagent:

@@ -1,23 +1,17 @@
-# 上下文
+<a name="_1"></a>
+
+# 上下文与提示
 
 对话状态保存在 LangGraph 的消息列表里。以下是默认 Deep Agents 图的上下文规则。编译型入口运行插件自己的图。
 
-## 摘要
+<a id="摘要"></a>
+<a id="工具结果和长消息"></a>
 
-core 总会加上摘要中间件。阈值由 `compute_summarization_defaults` 决定：
+## 压缩与文件卸载
 
-- 模型 profile 含整数 `max_input_tokens` 时，占用比例到 0.85 触发，保留约 0.10
-- 否则在约 170000 token 触发，保留 6 条消息；工具参数截断另有 20 条消息的阈值
+默认图通过文件系统和摘要中间件控制模型输入的大小。长工具结果和长用户文本可以先写入会话产物文件，消息中保留预览及读取路径。历史工具参数按窗口裁剪，较早的对话在达到阈值时概括为摘要。模型请求使用摘要与近期消息，私有摘要事件随图状态保存。
 
-摘要使用图上的模型。`model_calls_per_agent` 统计 Agent 的模型循环，一次模型请求里的 HTTP 重试另计在 `max_retries`。
-
-## 工具结果和长消息
-
-文件系统中间件默认在工具结果约 20000 token 时把正文写到产物目录，消息里留下头尾预览和 `read_file` 提示。用户消息约 50000 token 时同样卸载。
-
-卸载文件位于会话的 `outputs/artifacts/`。`/outputs` 跳过 `artifacts/large_tool_results` 和 `artifacts/conversation_history`。
-
-预览按行截断，单行大约 1000 字符，长文本保留头 5 行和尾 5 行。非文本块留在消息里。
+触发阈值、保留规则、输入预算、溢出恢复和文件位置集中见[上下文压缩机制](context-compression.md)。
 
 ## Skill 与提示
 

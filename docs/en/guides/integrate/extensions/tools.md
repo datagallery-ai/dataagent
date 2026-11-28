@@ -9,6 +9,7 @@ Declare a Python function or an existing LangChain `BaseTool` in the plugin mani
 ```python
 from langchain_core.tools import ToolException
 
+
 def summarize_numbers(numbers: list[float]) -> dict[str, float | int]:
     """Return count, sum, mean, minimum and maximum for a list of numbers."""
     if not numbers:
@@ -45,6 +46,7 @@ Use `ToolRuntime` for other configured models. Read model configuration through 
 from langchain.tools import ToolRuntime
 from dataagent import AgentContext
 
+
 async def summarize(text: str, runtime: ToolRuntime[AgentContext]) -> str:
     """Summarize text with the configured fast model."""
     model = runtime.context.get_model("fast")
@@ -55,10 +57,10 @@ async def summarize(text: str, runtime: ToolRuntime[AgentContext]) -> str:
 
 When configured, `runtime.context.semantic_client` is the host- or SDK-owned `SemanticServiceClient`. Otherwise it is `None`. See [semantic service](semantic-service.md) and the [llm-utils example](../../../../../examples/plugins/llm-utils/README.md).
 
-Pass `runtime.config` to carry the call context. Direct model calls inside ordinary tools run separately from the Agent loop and are not exported as independent model spans. See [trace data boundaries](../../../../development/architecture/execution-traces.md#trace-data-boundaries).
+Pass `runtime.config` to carry the call context. Direct model calls inside ordinary tools run separately from the Agent loop and are not exported as independent model spans. See [trace data boundaries](../../../development/architecture/execution-traces.md#trace-data-boundaries).
 
 ## Execution limits
 
 Root and standard subagents each enforce their [tool-call limits](../../../reference/configuration.md#dataagent). Counts reset for a new turn.
 
-A `ToolException` becomes a correctable `Invalid tool input...` tool message. Other exceptions follow native tool error handling. File and shell tools access paths allowed by the host process. The session directory organizes files. See [security boundaries](../../../../development/architecture/security-boundaries.md) for access rules.
+A `ToolException` becomes a correctable `Invalid tool input...` tool message. Other exceptions follow native tool error handling. File and shell tools access paths allowed by the host process. The session directory organizes files. See [security boundaries](../../../development/architecture/security-boundaries.md) for access rules.

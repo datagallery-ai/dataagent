@@ -1,6 +1,6 @@
 # Human feedback in de-agent
 
-Use de-agent's human feedback to clarify business definitions, review them before SQL generation, and confirm a delivery. This page describes the built-in policies. To implement a policy for another plugin, see [HITLHandler and HITLMiddleware](hitl.md).
+Use de-agent's human feedback to clarify business definitions, review them before SQL generation, and confirm a delivery. This is a scenario example of [human interaction and recovery](hitl.md), covering built-in policies and their business configuration. Start with the general guide when implementing interaction for another plugin.
 
 <a name="enable-de-agent-hitl"></a>
 

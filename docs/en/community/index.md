@@ -18,7 +18,7 @@ Search for existing reports first. Note whether you can reproduce the issue on `
 
 ## Contributing
 
-For changes to docs, code, connectors, or tests, follow the [repository contribution guide](../../../CONTRIBUTING.md). See the [developer docs](../../development/index.md) for setting up the checkout and choosing tests.
+For changes to docs, code, connectors, or tests, follow the [repository contribution guide](../../../CONTRIBUTING.md). See the [developer docs](../development/index.md) for setting up the checkout and choosing tests.
 
 <a name="sharing-materials"></a>
 

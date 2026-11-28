@@ -1,8 +1,8 @@
 <a name="deploy-from-source"></a>
 
-# Deploy from source
+# Choose an installation path
 
-Get the source from the [DataAgent repository on GitCode](https://gitcode.com/datagallery/dataagent). Choose a path for your environment.
+For the shortest path to a reply, follow [Quick start](../quick-start.md). Use this comparison when selecting an installation type or adapting an existing environment. Get the source from the [DataAgent repository on GitCode](https://gitcode.com/datagallery/dataagent).
 
 | Environment | Guide |
 | --- | --- |
@@ -17,7 +17,7 @@ Get the source from the [DataAgent repository on GitCode](https://gitcode.com/da
 
 ## Before you deploy
 
-Prepare Git, Node.js 22.12.0 or newer, npm, uv, and an OpenAI-compatible model service that the Server can reach. The backend supports Python 3.11 and 3.12. On Linux, the one-click script can install missing Node.js through a system package manager after confirmation. Follow the prerequisites in the guide for your chosen path.
+Source deployment needs Git, Node.js 22.12.0 or newer, npm, uv, and an OpenAI-compatible model service reachable by the Server. The backend supports Python 3.11 and 3.12. A standalone Server wheel does not need Node.js to build Web/TUI; installing the TUI does need Node.js. Follow the separate prerequisites in [package deployment](deploy-packages.md). On Linux, the one-click script can install missing Node.js through a system package manager after confirmation.
 
 DataAgent is deployed from source or packages. The repository currently ships no Docker or Compose deployment definition for DataAgent itself. The control plane has no registration or login. Read the [security boundaries](../concepts/security.md) before configuring access.
 

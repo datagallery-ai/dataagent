@@ -1,56 +1,66 @@
-# Skill
+<a name="skill"></a>
 
-Skill 是一个目录，里面有 `SKILL.md`。模型先看到名称和描述，需要时再读取正文。
+<a name="write-skills"></a>
 
-## 最小文件
+# 编写 Skill
 
-目录名和 frontmatter 的 `name` 保持一致：
+本页面向 Skill 作者，说明怎样组织 `SKILL.md`、声明来源和控制子代理的使用范围。安装已有 Skill、确认是否加载和日常更新，见[使用 Skill](../../skills.md)。
+
+<a name="_1"></a>
+
+<a name="minimal-file"></a>
+
+## 编写最小文件
+
+Skill 是一个包含 `SKILL.md` 的目录。模型先看到名称和描述，需要时再读取正文。目录名与 frontmatter 的 `name` 保持一致，例如 `concise-analysis/SKILL.md`：
 
 ```markdown
 ---
-name: number-summary
-description: Compute and explain descriptive statistics for an explicit list of numbers.
+name: concise-analysis
+description: Explain supplied analysis results with their units, evidence, and limitations.
 ---
 
-# Number summary
+# Explain an analysis result
 
-1. Extract the numeric list.
-2. Call `common__summarize_numbers`.
+1. State the question, scope, and units of the supplied data.
+2. Cite the actual results provided in the conversation or files.
+3. Explain the main finding and identify missing evidence.
+4. Do not invent values or claim that unperformed queries have run.
 ```
 
-示例：[number-summary](../../../../../examples/plugins/common/skills/number-summary/SKILL.md)。
+这个示例只提供写作流程，不依赖额外工具。Skill 正文中提到一个工具不会自动注册该工具。仓库中的 [number-summary](../../../../../examples/plugins/common/skills/number-summary/SKILL.md) 是组合示例：它调用 `common__summarize_numbers`，因此必须同时安装并启用包含该工具的 `common` 插件；不能只复制这份 Skill 就预期工具可用。
 
-按 Deep Agents 的 `SKILL.md` 格式编写正文和 YAML frontmatter。命名、描述与可选字段见 [Skill 元数据](../../../reference/extension-schema.md#skill-metadata)。
+文件格式、必需字段和大小限制见 [Skill 元数据](../../../reference/extension-schema.md#skill-metadata)。
 
-## 放在哪里
+<a name="_2"></a>
 
-| 位置 | 发现方式 |
+<a name="discovery"></a>
+
+## 声明 Skill 来源
+
+| 来源 | 作者需要声明的内容 |
 | --- | --- |
-| `<home>/skills/<name>/SKILL.md` | 自动发现。来源标签是 `User` |
-| 已启用插件清单的 `skills` 数组 | 每项是插件根下的目录。来源标签是插件 ID |
-| `--config` 旁边的 `skills/` | 不会自动发现 |
+| 独立 Skill | `<home>/skills/<name>/SKILL.md`；来源标签为 `User` |
+| 插件 Skill | 在插件 `.plugin.yaml` 的 `skills` 中声明插件根内的目录；来源标签为插件 ID |
+| 显式产品 YAML 旁的 `skills/` | 不会自动发现；不要把它作为交付约定 |
 
-Home Skill 和插件 Skill 一起编译。两个来源指向同一真实文件时可以接受。同名却指向不同文件时，编译失败。
-
-插件清单示例：
+插件清单片段：
 
 ```yaml
 skills:
 - skills
 ```
 
-这表示扫描插件下的 `skills/`，其中每个子目录一份 `SKILL.md`。
+它扫描插件根下的 `skills/`，每个子目录包含一份 `SKILL.md`。Home 和已启用插件的 Skill 一起编译；同一个真实文件可被多个来源引用，同名却对应不同文件时编译失败。安装和启用步骤统一见[使用 Skill](../../skills.md)和[使用插件](../../plugins.md)。
 
-## 作用域
+<a name="_3"></a>
 
-根 Agent 使用编译后的全部 Skill 来源。
+<a name="scope"></a>
 
-子代理：
+## 设置作用域并验证
 
-- 省略 `skills`：继承根 Agent 已编译的来源
-- 写出路径列表：只使用这些来源，路径相对插件根
-- `skills: []`：不加载 Skill
+根 Agent 使用编译后的全部 Skill 来源。子代理省略 `skills` 时继承根已编译的来源；写出路径列表时只使用这些插件相对路径，`skills: []` 表示不加载 Skill。框架提供的默认 `general-purpose` 继承父级来源；插件声明同名子代理后使用插件自己的配置。
 
-框架提供的默认 `general-purpose` 继承父级 Skill。插件声明同名子代理后，使用插件自己的配置。
+使用默认根 Agent，让模型处理一个符合 `description` 的任务，检查它是否读取了这份 `SKILL.md`，再核对实际结果；只看到文件已被发现不等于本轮一定采用了其中的说明。确认正文涉及的工具已经注册且在当前 Agent 的工具范围内。`dataagent.entry` 指向编译型入口时不会装入根 Skill，边界见[入口模式](subagents.md#entry-mode)。
 
-扩展刷新后，Skill 元数据按新的修订号重新扫描。正文不写入 Checkpoint。
+扩展刷新后按新修订号扫描 Skill 元数据，正文按需从文件读取。Checkpoint 不负责保存 Skill 源文件的版本；模型已经读取的内容可能出现在会话消息中。开发时的刷新与重启边界见[扩展生命周期](../../../../development/architecture/extension-lifecycle.md)。

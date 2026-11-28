@@ -1,4 +1,7 @@
-# HTTP 接口
+<a name="http-接口"></a>
+<a name="http"></a>
+
+# HTTP 实现与测试
 
 控制面的现行 HTTP 契约见 [REST API 参考](../../zh/reference/rest-api.md)或 [REST API reference](../../en/reference/rest-api.md)。
 
@@ -9,8 +12,11 @@
 | <a id="post-apiv1runsrunidcancel"></a>取消运行 | [取消运行](../../zh/reference/rest-api.md#cancel-run) |
 | <a id="post-apiv1runs"></a>对话请求、人工反馈与事件 | [AG-UI 参考](../../zh/reference/events.md) |
 | <a id="get-apiv1sessionsthreadidoutputs"></a><a id="get-apiv1sessionsthreadidoutputspreview"></a>文件列表与预览 | [列出文件](../../zh/reference/rest-api.md#list-outputs)、[预览文本](../../zh/reference/rest-api.md#preview-output) |
-| <a id="_1"></a>错误处理 | [HTTP 错误](../../zh/reference/rest-api.md#http-errors) |
+| <a name="http-errors"></a>错误处理 | [HTTP 错误](../../zh/reference/rest-api.md#http-errors) |
 | <a id="a2a"></a>A2A 发现和任务 | [A2A 参考](../../zh/reference/a2a.md) |
+
+<a name="_1"></a>
+<a name="implementation-and-tests"></a>
 
 ## 实现和验证入口
 

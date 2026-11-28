@@ -1,8 +1,16 @@
-# 插件
+<a name="_1"></a>
 
-插件是一个目录，根上有 `.plugin.yaml`。目录名、清单 `id` 和 `plugins.enabled` 里的 ID 必须相同。
+<a name="write-plugins"></a>
 
-最小清单：
+# 编写插件
+
+本页面向插件作者，说明怎样声明资源、依赖和业务参数，以及开发时如何验证变更。安装已有插件、选择候选目录和启停插件，见[使用插件](../../plugins.md)。
+
+<a name="manifest"></a>
+
+## 组织目录与最小清单
+
+插件是一个目录，根上有 `.plugin.yaml`。目录名、清单 `id` 与 `plugins.enabled` 中的 ID 必须一致。下面的最小清单注册一个 Python 工具：
 
 ```yaml
 schema_version: 3
@@ -12,29 +20,23 @@ tools:
     entrypoint: tools/statistics.py:summarize_numbers
 ```
 
-完整字段见 [扩展声明](../../../reference/extension-schema.md)。可运行的完整插件见 [examples/plugins/common](../../../../../examples/plugins/common/README.md)。
+`tools/statistics.py` 相对于插件根解析，函数编写方法见[工具指南](tools.md)。资源路径解析后必须仍在插件根内。清单的完整字段、工具作用域和版本约束见[插件与扩展配置参考](../../../reference/extension-schema.md#plugin-manifest)。包含工具、Skill、子代理和 Hook 的完整开发示例见 [common](../../../../../examples/plugins/common/README.md)；它不随 wheel 分发，也不默认启用。
 
-## 放入并启用
+<a name="_2"></a>
 
-任选一种位置：
+<a name="load-and-verify"></a>
 
-1. 复制到 `<home>/plugins/<id>/`。Home 会自动发现，不必写 `plugins.paths`。
-2. 在 `plugins.paths` 写该插件自己的目录。写父目录不会把下面每个插件都算进来。
+## 开发时加载与验证
 
-然后在 `<home>/config.yaml`：
+按[使用插件](../../plugins.md)将开发目录加入候选并启用其 ID，再使用同一份产品配置启动 Server 或创建 SDK Agent。`plugins.paths` 指向插件自身目录，放入候选并不等于启用。不要同时启用 Home 副本与开发目录中两个同 ID 的来源。
 
-```yaml
-plugins:
-  enabled:
-  - common
-```
+调用最小工具时，模型看到的注册名是 `common__summarize_numbers`。使用 `dataagent.entry` 为空的默认根 Agent 试用；编译型直接入口不装入根工具，见[入口模式](subagents.md#entry-mode)。确认工具实际返回预期值，再检查当前会话产物、[日志](../../logs.md)和[轨迹](../../trace-evaluation.md)。需要查看插件资源怎样组合时，从[如何选择扩展](overview.md)进入。
 
-`paths` 只增加候选。`enabled` 里的 ID 及其传递依赖会编译。ID 不能重复。保留 ID 是 `user` 和 `cli`。
+<a name="dependencies-and-parameters"></a>
 
-候选目录来自包内 `dataagent/plugins`、Home `plugins/` 和 `plugins.paths`。同一个真实目录只计一次。同一个启用 ID 对应两个不同目录时，启动失败，不会静默覆盖。
+## 声明依赖与参数默认值
 
-清单 `requires` 声明加载依赖。宿主在已有候选目录中查找它们，按依赖优先顺序加载，每个 ID 只加载一次。
-依赖缺失、重复来源或循环依赖会在启动时失败。不会联网安装，也不建立跨插件 Python import 路径。
+清单 `requires` 声明本地依赖。宿主从已有候选中查找，按依赖优先顺序加载，每个 ID 只加载一次。依赖缺失、重复来源或循环依赖会使加载失败；不会联网安装，也不建立跨插件 Python import 路径。
 
 ```yaml
 schema_version: 3
@@ -44,18 +46,16 @@ requires:
 defaults_file: config.yaml
 ```
 
+`params` 可声明当前插件的业务参数默认值；`defaults_file` 是只包含 `plugins.config` 的 YAML 片段，可为当前插件及其已声明依赖提供默认参数。使用者在所选产品 YAML 的 `plugins.config` 中覆盖。字段规则见[配置合并参考](../../../reference/configuration.md#configuration-merge)，完整算例见[配置操作](../../configuration.md#优先级)。
 
-`defaults_file` 可给当前插件和已声明的依赖插件提供 `plugins.config` 默认参数。把部署覆盖值放在选中的产品配置中。字段规则见[配置合并参考](../../../reference/configuration.md#configuration-merge)，覆盖示例见[配置操作](../../configuration.md#优先级)。
+工具和 Hook 通过 `runtime.context.get_plugin_config("de-agent")` 获取最终配置的独立副本，通过 `runtime.context.session.outputs` 访问会话产物目录。模型与语义客户端使用宿主管理的 `get_model(alias)`、`semantic_client`，不要在插件中重新读取 `.env` 或自行创建同配置的共享客户端。类型与资源所有权见 [Python API](../../../reference/python-api.md#agent-context)。
 
-工具和 Hook 通过 `runtime.context.get_plugin_config("de-agent")` 读取最终配置的独立副本，
-通过 `runtime.context.session.outputs` 访问当前会话产物目录。模型和语义客户端仍使用
-`runtime.context.get_model(alias)` 和 `runtime.context.semantic_client`。
-这些接口由宿主提供。插件作者通过清单声明资源和处理器。
+<a name="_3"></a>
 
-要添加工具、Skill、子代理、Hook 或人工交互策略，请使用[插件清单字段表](../../../reference/extension-schema.md#plugin-manifest)和对应的[扩展指南](overview.md)。
+<a name="discovery-and-refresh"></a>
 
-## 发现与刷新
+## 验证修改与刷新
 
-修改扩展后，可以直接向 REST 服务或连接它的 TUI 发起下一轮请求。服务在下一轮创建或取得 Agent 时检查指纹，并在变更后尝试刷新。已经开始的轮次继续用原来的图；刷新失败时先修正文件，再发起新请求。
+Server 在下一轮准备 Agent 时检查本地扩展指纹并尝试刷新，已开始的轮次继续使用原图。声明或 Python 实现修改后，用一个明确触发相应工具或 Hook 的任务验证实际行为；刷新失败先修正文件，再重新请求。
 
-直接使用 Python SDK 时，重新执行 `prepare_runtime` 和 `create_agent`。自建长驻宿主可用 [`dataagent.host`](../../../reference/python-api.md#host-api) 的刷新接口。编译时机、缓存和需要重启的设置见[扩展生命周期](../../../../development/architecture/extension-lifecycle.md)。
+SDK 调用方重新执行 `prepare_runtime`、`create_agent`；自建长驻宿主使用 [`dataagent.host`](../../../reference/python-api.md#host-api) 的刷新接口。修改模型、Home、监听地址或 `dataagent.entry` 需要重启，不能仅靠下一轮扩展刷新。指纹、缓存和发布边界见[扩展生命周期](../../../../development/architecture/extension-lifecycle.md)。

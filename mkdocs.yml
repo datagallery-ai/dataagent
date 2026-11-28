@@ -1,8 +1,8 @@
 site_name: DataAgent
 site_description: Governed data-agent workbench for enterprise data tasks.
-site_url: https://datagallery-lab.github.io/datafoundry/
-repo_name: datagallery-lab/datafoundry
-repo_url: https://github.com/datagallery-lab/datafoundry
+site_url: https://datagallery.cn/docs/
+repo_name: datagallery/dataagent
+repo_url: https://gitcode.com/datagallery/dataagent
 edit_uri: edit/main/docs/
 
 exclude_docs: |
@@ -14,6 +14,8 @@ exclude_docs: |
 not_in_nav: |
   /index.md
   development/*.md
+  development/**/*.md
+  en/development/python-project.md
   en/reference/supported-datasources.md
   en/reference/configuration-api.md
   en/community/contact-us.md
@@ -40,7 +42,6 @@ theme:
     - content.code.copy
     - navigation.footer
     - navigation.indexes
-    - navigation.sections
     - navigation.tabs
     - navigation.top
     - search.highlight
@@ -54,9 +55,79 @@ extra_javascript:
 
 extra:
   source_tree_url: !ENV [DATAAGENT_DOCS_SOURCE_TREE_URL, "https://gitcode.com/datagallery/dataagent/blob/main"]
+  navigation:
+    default_expanded_depth: 1
+  navigation_labels:
+    zh:
+      Use and Integration: 使用与集成
+      Developer Docs: 开发者文档
+      Overview: 了解 DataAgent
+      Install and start: 安装与启动
+      Choose an installation path: 选择安装方式
+      Configure capabilities: 配置与能力接入
+      Configuration essentials: 配置入门与模型
+      Configuration loading and merging: 配置加载与合并
+      Install and use Skills: Skill 安装与使用
+      Install and enable plugins: 插件安装、启用与配置
+      Built-in plugin parameters: 内置插件与参数
+      Write plugins: 编写插件
+      Write Skills: 编写 Skill
+      Develop tools: 开发工具
+      Write Hooks: 编写 Hook
+      Develop subagents: 开发子代理
+      Implement human interaction: 实现人工交互与恢复
+      de-agent policy example: de-agent 交互策略示例
+      HTTP and AG-UI integration: HTTP / AG-UI 接入
+      HTTP and protocol adapters: HTTP 与协议适配
+      Developer guide: 开发者导读
+      Development setup: 开发环境
+      Testing: 测试
+      Bootstrap: 启动
+      Execution: 执行
+      Context management: 上下文与提示
+      Context compression: 上下文压缩机制
+      Extension lifecycle: 扩展生命周期
+      Home layout: 路径解析与会话绑定
+      State and storage: 状态与存储
+      Observability: 可观测性
+      Execution traces: 执行轨迹与 OTLP 文件格式
+      Security boundaries: 安全边界实现
+      Core maintenance: Core 维护
+      Build and release: 构建与发布
+      Legacy migration: main_legacy 迁移对照
+      de-agent SQL delivery: de-agent SQL 交付
+      Scenario examples: 场景案例
+      Scenario overview: 案例概览与选择
+      Dedicated NL2SQL queries: NL2SQL 专用查询
+      Parent and subagent analysis: 主子代理数据分析
+      Deploy and configure: 部署与配置
+      Source deployment: 源码部署
+      Choose a source deployment path: 部署方式选择
+      Work with DataAgent: 日常使用
+      Operations: 运维与排障
+      Home files: Home 目录与文件
+      Logs and diagnostics: 日志查看与定位
+      Session records and SQLite: 会话记录与 SQLite
+      Trace files and evaluation: 轨迹文件与评测对接
+      OTLP live export: 轨迹实时导出（OTLP）
+      Integrate and extend: 集成与扩展
+      Application integration: 应用接入
+      Basic configuration: 基础配置
+      Optional service configuration: 可选服务配置
+      Extension development: 扩展开发
+      Human interaction: 人工交互（HITL）
+      Interaction and recovery: 接入与恢复
+      de-agent feedback example: de-agent 场景
+      SemanticLayer integration: SemanticLayer 接入
+      API and configuration reference: API 与配置参考
+      Protocol reference: 协议参考
+      Plugin and extension configuration: 插件与扩展配置参考
+      Community: 社区
+      Architecture: 架构
+      HTTP implementation and testing: HTTP 实现与测试
   social:
     - icon: fontawesome/brands/github
-      link: https://github.com/datagallery-lab/datafoundry
+      link: https://gitcode.com/datagallery/dataagent
   alternate:
     - name: English
       link: en/
@@ -79,74 +150,88 @@ markdown_extensions:
 nav:
   - Use and Integration:
       - en/index.md
+      - Quick start: en/quick-start.md
       - Overview:
           - Product overview: en/concepts/overview.md
           - Capabilities: en/concepts/capabilities.md
           - Architecture overview: en/concepts/architecture.md
           - Security: en/concepts/security.md
-      - Quick start: en/quick-start.md
-      - SQLite tutorial: en/guides/sqlite-tutorial.md
-      - Deploy and configure:
+      - Scenario examples:
+          - Scenario overview: en/guides/scenarios.md
+          - Dedicated NL2SQL queries: en/guides/sqlite-tutorial.md
+          - Parent and subagent analysis: en/guides/nl2sql-parent.md
+          - de-agent SQL delivery: en/guides/de-agent-tutorial.md
+      - Install and start:
+          - Choose an installation path: en/guides/deploy-source.md
           - Source deployment:
-              - Choose a source deployment path: en/guides/deploy-source.md
               - Managed Linux deployment: en/guides/deploy-source-linux.md
               - Manual source deployment: en/guides/deploy-source-manual.md
           - Package deployment: en/guides/deploy-packages.md
           - Custom mirrors: en/guides/deploy-mirrors.md
-          - Configuration: en/guides/configuration.md
+      - Configure capabilities:
+          - Configuration essentials: en/guides/configuration.md
+          - Data inputs: en/guides/inputs.md
+          - Install and use Skills: en/guides/skills.md
+          - Install and enable plugins: en/guides/plugins.md
+          - MCP integration: en/guides/integrate/extensions/mcp.md
+          - SemanticLayer integration: en/guides/integrate/extensions/semantic-service.md
+          - Configuration loading and merging: en/guides/configuration-merge.md
       - Work with DataAgent:
           - Web workbench: en/guides/web.md
           - TUI: en/guides/tui.md
-          - Data inputs: en/guides/inputs.md
           - Sessions and outputs: en/guides/sessions-and-outputs.md
       - Operations:
+          - Home files: en/guides/home-layout.md
+          - Logs and diagnostics: en/guides/logs.md
           - Troubleshooting: en/guides/troubleshooting.md
-          - Trace export: en/guides/trace-export.md
-          - Trace evaluation: en/guides/trace-evaluation.md
-      - Integrate and extend:
+          - Session records and SQLite: en/guides/session-storage.md
+          - Trace files and evaluation: en/guides/trace-evaluation.md
+          - OTLP live export: en/guides/trace-export.md
+      - Application integration:
           - en/guides/integrate/index.md
-          - AG-UI integration: en/reference/agent-runtime.md
-          - A2A integration: en/guides/integrate/a2a.md
           - Python SDK: en/guides/integrate/sdk.md
-          - Extension guides:
-              - Choose an extension: en/guides/integrate/extensions/overview.md
-              - Plugins: en/guides/integrate/extensions/plugins.md
-              - Skills: en/guides/integrate/extensions/skills.md
-              - Tools: en/guides/integrate/extensions/tools.md
-              - Hooks: en/guides/integrate/extensions/hooks.md
-              - Subagents: en/guides/integrate/extensions/subagents.md
-              - MCP integration: en/guides/integrate/extensions/mcp.md
-              - Semantic service: en/guides/integrate/extensions/semantic-service.md
-              - Human feedback: en/guides/integrate/extensions/hitl.md
-              - de-agent human feedback: en/guides/integrate/extensions/de-agent-hitl.md
-      - Reference:
-          - REST API: en/reference/rest-api.md
-          - AG-UI protocol: en/reference/events.md
-          - A2A protocol: en/reference/a2a.md
+          - HTTP and AG-UI integration: en/reference/agent-runtime.md
+          - A2A integration: en/guides/integrate/a2a.md
+      - API and configuration reference:
+          - Protocol reference:
+              - REST API: en/reference/rest-api.md
+              - AG-UI protocol: en/reference/events.md
+              - A2A protocol: en/reference/a2a.md
+          - Python API: en/reference/python-api.md
           - Configuration fields: en/reference/configuration.md
           - CLI and environment: en/reference/cli-and-environment.md
-          - Python API: en/reference/python-api.md
-          - Extension schema: en/reference/extension-schema.md
+          - Plugin and extension configuration: en/reference/extension-schema.md
+          - Built-in plugin parameters: en/reference/builtin-plugins.md
           - MCP configuration: en/reference/mcp-configuration.md
       - Community:
           - en/community/index.md
           - Submit a scenario: en/community/scenario-cases.md
   - Developer Docs:
-      - development/index.md
-      - Development setup: development/setup.md
-      - Testing: development/testing.md
+      - Developer guide: en/development/index.md
+      - Extension development:
+          - Choose an extension: en/guides/integrate/extensions/overview.md
+          - Write plugins: en/guides/integrate/extensions/plugins.md
+          - Write Skills: en/guides/integrate/extensions/skills.md
+          - Develop tools: en/guides/integrate/extensions/tools.md
+          - Write Hooks: en/guides/integrate/extensions/hooks.md
+          - Develop subagents: en/guides/integrate/extensions/subagents.md
+          - Implement human interaction: en/guides/integrate/extensions/hitl.md
+          - de-agent policy example: en/guides/integrate/extensions/de-agent-hitl.md
+      - Development setup: en/development/setup.md
+      - Testing: en/development/testing.md
       - Architecture:
-          - Architecture overview: development/architecture/overview.md
-          - Bootstrap: development/architecture/bootstrap.md
-          - Execution: development/architecture/execution.md
-          - Context management: development/architecture/context-management.md
-          - Extension lifecycle: development/architecture/extension-lifecycle.md
-          - Home layout: development/architecture/home-layout.md
-          - State and storage: development/architecture/state-and-storage.md
-          - Observability: development/architecture/observability.md
-          - Execution traces: development/architecture/execution-traces.md
-          - Security boundaries: development/architecture/security-boundaries.md
-          - HTTP implementation: development/reference/rest-api.md
-      - Core maintenance: development/core-maintenance.md
-      - Build and release: development/release.md
-      - Legacy migration: development/archive/main-legacy-migration.md
+          - Architecture overview: en/development/architecture/overview.md
+          - HTTP and protocol adapters: en/development/reference/rest-api.md
+          - Bootstrap: en/development/architecture/bootstrap.md
+          - Execution: en/development/architecture/execution.md
+          - Context management: en/development/architecture/context-management.md
+          - Context compression: en/development/architecture/context-compression.md
+          - Extension lifecycle: en/development/architecture/extension-lifecycle.md
+          - Home layout: en/development/architecture/home-layout.md
+          - State and storage: en/development/architecture/state-and-storage.md
+          - Observability: en/development/architecture/observability.md
+          - Execution traces: en/development/architecture/execution-traces.md
+          - Security boundaries: en/development/architecture/security-boundaries.md
+      - Core maintenance: en/development/core-maintenance.md
+      - Build and release: en/development/release.md
+      - Legacy migration: en/development/archive/main-legacy-migration.md

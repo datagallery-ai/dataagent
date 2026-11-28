@@ -19,9 +19,7 @@ from dataagent import LaunchOptions, create_agent, load_mcp_tools, prepare_runti
 async def main():
     runtime = prepare_runtime(LaunchOptions())
     mcp_tools = await load_mcp_tools(runtime)
-    async with create_agent(
-        runtime, checkpointer=InMemorySaver(), mcp_tools=mcp_tools
-    ) as agent:
+    async with create_agent(runtime, checkpointer=InMemorySaver(), mcp_tools=mcp_tools) as agent:
         result = await agent.ainvoke(
             {"messages": [("user", "Explain what you can do in three sentences.")]},
             config={"configurable": {"thread_id": "sdk-demo"}},
@@ -44,7 +42,7 @@ To see a root agent delegate to nl2sql, enable and configure that plugin, leave 
 
 The SDK uses the host's Python logging configuration. To use DataAgent's JSON logging, import `configure_logging` from `dataagent.host` and call `configure_logging(runtime)` immediately after `prepare_runtime(...)`.
 
-This replaces the root handlers and writes INFO and higher to `<Home>/runtime/logs/backend.log` by default. `DATAAGENT_CONSOLE_LOG_LEVEL` controls the console level and defaults to INFO. When set to DEBUG, the root logger also receives DEBUG records. The host controls initialization and may log an exception at the call boundary with `logger.exception(..., extra={"threadId": "sdk-demo"})` before re-raising. The caller handles configuration and execution failures. See [observability](../../../development/architecture/observability.md) and the [host API](../../reference/python-api.md#host-api) for trace and output locations.
+This replaces the root handlers and writes INFO and higher to `<Home>/runtime/logs/backend.log` by default. `DATAAGENT_CONSOLE_LOG_LEVEL` controls the console level and defaults to INFO. When set to DEBUG, the root logger also receives DEBUG records. The host controls initialization and may log an exception at the call boundary with `logger.exception(..., extra={"threadId": "sdk-demo"})` before re-raising. The caller handles configuration and execution failures. See [observability](../../development/architecture/observability.md) and the [host API](../../reference/python-api.md#host-api) for trace and output locations.
 
 `dataagent serve` and `serve-a2a` initialize logging at startup. SDK logging follows the selected Home. The launcher manages `DATAAGENT_LOG_CAPTURE`.
 

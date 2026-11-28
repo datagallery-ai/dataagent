@@ -1,6 +1,6 @@
 # de-agent 人工反馈
 
-de-agent 可以在澄清业务口径、生成 SQL 前复核口径以及确认交付时请求人工反馈。本页介绍内置策略。要为其他插件实现策略，参见 [HITLHandler 与 HITLMiddleware](hitl.md)。
+de-agent 可以在澄清业务口径、生成 SQL 前复核口径以及确认交付时请求人工反馈。本页是[人工交互与恢复](hitl.md)的场景示例，介绍内置策略及其业务配置。为其他插件实现交互时，先阅读通用指南。
 
 <a name="enable-de-agent-hitl"></a>
 

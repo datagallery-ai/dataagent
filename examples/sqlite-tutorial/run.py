@@ -33,7 +33,8 @@ QUESTION = (
 )
 
 
-async def main(env_file: Path | None) -> None:
+def prepare_case(env_file: Path | None, *, config_name: str, thread_id: str):
+    """Prepare shared sample data and an isolated Home for either documented case."""
     directory = Path(mkdtemp(prefix="dataagent-sqlite-")).resolve()
     database = directory / "orders.sqlite"
     schema = directory / "orders-schema.md"
@@ -47,12 +48,44 @@ async def main(env_file: Path | None) -> None:
         DATAAGENT_TUTORIAL_SQLITE=str(database),
         DATAAGENT_TUTORIAL_SCHEMA=str(schema),
     )
+    config = Path(__file__).with_name(config_name)
+    print(f"Home: {directory / 'home'}")
+    print(f"Database: {database}")
+    print(f"Schema: {schema}")
+    print(f"Config: {config}")
+    print(f"Thread: {thread_id}")
     runtime = prepare_runtime(
         LaunchOptions(
-            config=Path(__file__).with_name("config.example.yaml"),
+            config=config,
             env_file=env_file,
             init_home=True,
         )
+    )
+    session = runtime.paths.for_session(thread_id)
+    print(f"Outputs: {session.outputs}")
+    print(f"Traces: {session.traces}")
+    return runtime, session
+
+
+def verify_result_file(result_file: Path) -> None:
+    """Read the actual NL2SQL output and compare its rows with the sample totals."""
+    meta_file = result_file.with_suffix(".meta.json")
+    metadata = json.loads(meta_file.read_text(encoding="utf-8"))
+    with result_file.open(encoding="utf-8", newline="") as file:
+        rows = list(csv.reader(file))
+    if rows != EXPECTED_CSV:
+        raise SystemExit(f"Unexpected result in {result_file}: {rows}")
+
+    print(f"SQL: {metadata['sql']}")
+    print(f"CSV: {result_file}")
+    print(f"Metadata: {meta_file}")
+    print(result_file.read_text(encoding="utf-8").rstrip())
+    print("Verified: 3 region totals")
+
+
+async def main(env_file: Path | None) -> None:
+    runtime, _ = prepare_case(
+        env_file, config_name="config.example.yaml", thread_id="sqlite-tutorial"
     )
     async with create_agent(runtime) as agent:
         result = await agent.ainvoke(
@@ -62,17 +95,7 @@ async def main(env_file: Path | None) -> None:
     answer = json.loads(result["messages"][-1].content)
     if answer.get("error") or answer.get("result_file_error") or not answer.get("result_file"):
         raise SystemExit(f"DataAgent did not return a CSV: {answer}")
-
-    result_file = Path(answer["result_file"])
-    with result_file.open(encoding="utf-8", newline="") as file:
-        rows = list(csv.reader(file))
-    if rows != EXPECTED_CSV:
-        raise SystemExit(f"Unexpected result in {result_file}: {rows}")
-
-    print(f"SQL: {answer['sql']}")
-    print(f"CSV: {result_file}")
-    print(result_file.read_text(encoding="utf-8").rstrip())
-    print("Verified: 3 region totals")
+    verify_result_file(Path(answer["result_file"]))
 
 
 if __name__ == "__main__":

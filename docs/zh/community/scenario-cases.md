@@ -1,6 +1,6 @@
 # 提交案例
 
-想先跑通一个完整案例，可以从 [SQLite 分析教程](../guides/sqlite-tutorial.md) 开始，查询样例订单并验证生成的 CSV。
+使用现有案例，请从[案例概览与选择](../guides/scenarios.md)开始，按任务选择 [NL2SQL 专用查询](../guides/sqlite-tutorial.md)或[主子代理数据分析](../guides/nl2sql-parent.md)。本页说明如何向社区提交新案例。
 
 场景案例记录某种用法。当前控制面没有内置的数据源注册或只读 SQL 网关；案例若依赖这些能力，需要说明对应插件，而不是把它写成控制面接口。
 

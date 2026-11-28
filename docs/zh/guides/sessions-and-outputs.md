@@ -1,5 +1,7 @@
 # 会话与产物
 
+本文说明日常使用中的输入绑定、产物目录和会话恢复。查阅 Home 内各个文件的用途，见 [Home 目录与文件](home-layout.md)；需要通过 SQLite 检查会话索引、绑定和 Checkpoint，见[会话记录与 SQLite](session-storage.md)。
+
 一次对话对应一个会话，用 `threadId`（SDK 中是 `thread_id`）标识。本文说明会话保存在哪里、产物写到哪里，以及两者之间的规则。SDK、HTTP 和 TUI 使用同一套规则。
 
 ## 两类目录
