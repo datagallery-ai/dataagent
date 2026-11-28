@@ -12,6 +12,7 @@ from langchain_core.runnables import RunnableLambda
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
+from dataagent.config.declarations import HITLSettings
 from dataagent.config.strict_yaml import read_yaml
 from dataagent.core.graph import create_deep_agent
 from dataagent.extensions.hitl import HITLContext, HITLMiddleware
@@ -209,11 +210,11 @@ async def test_ir_guard_is_controlled_by_policy_registration(
     }
     mw = HITLMiddleware.from_config(
         {
-            "enabled": enabled,
             "policies": [policy] if include_policy else [],
         },
         root=ROOT,
         namespace="de-agent",
+        settings=HITLSettings(enabled=enabled),
     )
     # Use the handler whose IR service was replaced by this test's offline fixture.
     mw.policies = {key: replace(value, handler=cls()) for key, value in mw.policies.items()}

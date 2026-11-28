@@ -51,6 +51,8 @@ def prepare_recall(request, *, params):
 def _original_query(messages):
     for message in reversed(messages):
         if isinstance(message, HumanMessage):
+            if str(message.id or "").startswith(("hitl_feedback_", "delivery_")):
+                continue
             return message.text.strip()
         if isinstance(message, dict) and message.get("role", message.get("type")) in {
             "user",

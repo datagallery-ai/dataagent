@@ -283,6 +283,11 @@ def _load_layer(
     # Validate without filling defaults: omitted fields must not override lower layers.
     validate_against(_partial(Settings), data, path)
     plugins = data.get("plugins", {})
+    hitl = data.get("hitl")
+    if isinstance(hitl, dict) and hitl.get("hitl_task_index_path"):
+        hitl["hitl_task_index_path"] = str(
+            absolute(hitl["hitl_task_index_path"], path.parent, expand_home=True).resolve()
+        )
     semantic = data.get("semantic")
     if isinstance(semantic, dict):
         tls = semantic.get("tls", {})

@@ -59,7 +59,6 @@ Save this complete manifest as `.plugin.yaml`:
 schema_version: 3
 id: clarification
 hitl:
-  enabled: true
   policies:
   - id: choose_key
     version: '1'
@@ -102,7 +101,7 @@ print(pending.value["message"])
 result = await agent.ainvoke(Command(resume={pending.id: "user_id"}), config)
 ```
 
-Answers must be nonblank text. Blank or structured answers pause again with `validation_error`. Options are suggestions, not automatic enum validation; the handler owns stricter domain checks. For parallel interrupts, submit each answer under its interrupt ID rather than guessing from display order. Use async `ainvoke` or `astream`. There is currently no automatic answer or interaction timeout.
+Answers must be nonblank text. Blank or structured answers pause again with `validation_error`. Options are suggestions, not automatic enum validation; the handler owns stricter domain checks. For parallel interrupts, submit each answer under its interrupt ID rather than guessing from display order. Use async `ainvoke` or `astream`. Human mode collects answers through interrupts. Evaluation runs can enable automatic answers in the main `config.yaml` HITL settings; interaction timeouts are not supported.
 
 Existing clients do not need the SDK script: answer the prompt in TUI and use `/resume <threadId>` to reopen a session. Protocol clients submit answers and interrupt IDs using [AG-UI human interaction](../../../reference/events.md#hitl) or [A2A human interaction](../../../reference/a2a.md#a2a-hitl).
 

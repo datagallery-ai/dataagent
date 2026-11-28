@@ -344,6 +344,10 @@ def test_de_agent_manifest_params_reach_runtime(tmp_path):
     runtime = _runtime(tmp_path, ["de-agent"])
     context = AgentContext(runtime)
     assert context.get_plugin_config("de-agent") == {**public, **manifest["params"]}
+    assert (
+        not {"enabled", "hitl_auto_resolve", "hitl_task_index_path", "hitl_budget"}
+        & manifest["hitl"].keys()
+    )
     assert context.get_plugin_config("de-agent")["history_sql"] == {
         "enabled": False,
         "corpus_path": None,

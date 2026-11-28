@@ -32,7 +32,7 @@ plugins:
 | `text_question_guard` | 模型文本的最后一条非空行包含符合识别规则的中文提问。取完整回复的前 2,000 个字符作为问题。 | `text_question_max_fires` 每轮用户输入默认最多 `2` 次 |
 | `human_feedback_guard` | 模型准备结束时，每轮用户输入询问一次最终确认。 | `conditions` 默认为 `[]`，可填字符串或确认项列表 |
 
-声明策略即启用对应的 guard。删除某一条策略可关闭它，在插件清单中设 `hitl.enabled: false` 可关闭 de-agent 的人工反馈。这两个策略会把回答交给模型重新规划。接受回答时更新计数。中间件生成的反馈仍属于当前用户轮次。IR 收集器按稳定 ID 收集原始回答并去重。
+声明策略即启用对应的 guard。删除某一条策略可关闭它，在主 `config.yaml` 中设 `hitl.enabled: false` 可全局关闭 HITL。这两个策略会把回答交给模型重新规划。接受回答时更新计数。中间件生成的反馈仍属于当前用户轮次。IR 收集器按稳定 ID 收集原始回答并去重。
 
 <a name="ir-policies"></a>
 
@@ -62,7 +62,7 @@ IR 提问策略将原始回答保存到任务级 `ir_clarification`，后续由�
 
 用清单中的策略声明接管旧 `enable_human_feedback` 和 `enable_ir_hitl` 对应的行为。将原来放在 `plugins.config.de-agent.hitl` 或旧 IR HITL 字段中的自定义上限移到相应策略的 `params`。`data_task_ir.enabled`、`data_task_ir.model` 和 `data_task_ir.enable_ir_caliber_review` 等业务设置继续放在产品 YAML。
 
-最终确认清单放进对应策略的 `conditions`。原 `human_feedback_conditions` 或 Initial/Mid/Final 阶段中面向模型的说明，放进 `hitl.instructions` 指向的 Markdown。当前由 Web、TUI 或原集成入口提交回答。旧 `hitl_auto_resolve` 没有对应开关。
+最终确认清单放进对应策略的 `conditions`。原 `human_feedback_conditions` 或 Initial/Mid/Final 阶段中面向模型的说明，放进 `hitl.instructions` 指向的 Markdown。当前由 Web、TUI 或原集成入口提交回答。评测自动回答在主配置的 `hitl.hitl_auto_resolve` 开启；服务声明保留在插件中。
 
 <a name="verify-de-agent-hitl"></a>
 

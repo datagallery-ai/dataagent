@@ -1,0 +1,104 @@
+{
+  "source": "main_legacy@7b2abeff",
+  "cases": [
+    {
+      "method": "classify_hitl_action",
+      "args": [
+        "请确认源表 db.events"
+      ],
+      "expected": "TABLE_CONFIRM"
+    },
+    {
+      "method": "classify_hitl_action",
+      "args": [
+        "输出列数是否符合预期"
+      ],
+      "expected": "OUTPUT_SCHEMA_PREVIEW"
+    },
+    {
+      "method": "classify_hitl_action",
+      "args": [
+        "user_id 还是 device_id？"
+      ],
+      "expected": "AMBIGUITY_CLARIFY"
+    },
+    {
+      "method": "classify_hitl_action",
+      "args": [
+        "你能替我处理吗？"
+      ],
+      "expected": "UNA"
+    },
+    {
+      "method": "classify_hitl_action",
+      "args": [
+        "【口径最终检视】请确认"
+      ],
+      "expected": "AMBIGUITY_CLARIFY"
+    },
+    {
+      "method": "_answer_table_confirm_programmatic",
+      "args": [
+        "SELECT user_id, COUNT(*) AS cnt FROM db.events WHERE pt_d >= '${start_time,-7,yyyyMMdd}' AND pt_d < '$date' GROUP BY user_id",
+        "是否使用源表 db.events？"
+      ],
+      "expected": "确认：就用 db.events。数据源这块可以定了，接下来如需确认输出结构或统计口径，整理成具体选项再来问我。"
+    },
+    {
+      "method": "_answer_table_confirm_programmatic",
+      "args": [
+        "SELECT user_id, COUNT(*) AS cnt FROM db.events WHERE pt_d >= '${start_time,-7,yyyyMMdd}' AND pt_d < '$date' GROUP BY user_id",
+        "是否使用源表 db.wrong？"
+      ],
+      "expected": "db.wrong 从我任务的需求看不是我想要的数据来源。请你基于元数据再检索一下（换用需求里的业务词重新检索，不要原样重复刚才的候选），给我 2-3 个候选数据源选项（说明各自记录的数据和适用场景），我来选。"
+    },
+    {
+      "method": "_answer_table_confirm_programmatic",
+      "args": [
+        "SELECT user_id, COUNT(*) AS cnt FROM db.events WHERE pt_d >= '${start_time,-7,yyyyMMdd}' AND pt_d < '$date' GROUP BY user_id",
+        "请确认数据来源"
+      ],
+      "expected": "数据源选择这个事我需要你先做功课：请基于元数据检索后，给我 2-3 个候选数据源选项（说明每张表记录的是什么数据、适用场景），我来从中确认符合我需求的。"
+    },
+    {
+      "method": "_answer_output_schema_programmatic",
+      "args": [
+        "SELECT user_id, COUNT(*) AS cnt FROM db.events WHERE pt_d >= '${start_time,-7,yyyyMMdd}' AND pt_d < '$date' GROUP BY user_id",
+        "输出计划是5列，是否符合预期？"
+      ],
+      "expected": "输出列数需要修正：期望输出 2 列，你计划输出 5 列，请按任务要求的输出结构（2 列）调整。"
+    },
+    {
+      "method": "_answer_output_schema_programmatic",
+      "args": [
+        "SELECT user_id, COUNT(*) AS cnt FROM db.events WHERE pt_d >= '${start_time,-7,yyyyMMdd}' AND pt_d < '$date' GROUP BY user_id",
+        "输出计划是2列，是否符合预期？"
+      ],
+      "expected": "输出应为按 账号ID 聚合后的汇总结果（单 key 单行），期望输出 2 列。不是逐明细的宽表，请确认你的输出粒度与此一致。"
+    },
+    {
+      "method": "_answer_ambiguity_clarify_programmatic",
+      "args": [
+        "SELECT user_id, COUNT(*) AS cnt FROM db.events WHERE pt_d >= '${start_time,-7,yyyyMMdd}' AND pt_d < '$date' GROUP BY user_id",
+        "用户标识使用 user_id 还是 device_id？"
+      ],
+      "expected": "确认：用户标识使用 user_id。 请按以上口径继续。"
+    },
+    {
+      "method": "_answer_ambiguity_clarify_programmatic",
+      "args": [
+        "SELECT user_id, COUNT(*) AS cnt FROM db.events WHERE pt_d >= '${start_time,-7,yyyyMMdd}' AND pt_d < '$date' GROUP BY user_id",
+        "时间窗口是否包含当天？"
+      ],
+      "expected": "时间口径：从基准日往前7天那天（含）到任务基准日（当天）（不含）的全部日期分区，共7天（不含当天）。 请按以上口径继续。"
+    },
+    {
+      "method": "_answer_ambiguity_clarify_programmatic",
+      "args": [
+        "SELECT user_id, COUNT(*) AS cnt FROM db.events WHERE pt_d >= '${start_time,-7,yyyyMMdd}' AND pt_d < '$date' GROUP BY user_id",
+        "标识用 user_id 还是 device_id，时间窗口包含当天吗？"
+      ],
+      "expected": "确认：用户标识使用 user_id。时间口径：从基准日往前7天那天（含）到任务基准日（当天）（不含）的全部日期分区，共7天（不含当天）。 请按以上口径继续。"
+    }
+  ]
+}

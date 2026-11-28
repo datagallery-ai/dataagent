@@ -85,7 +85,7 @@ Native FilesystemMiddleware uses `filesystem_tools` independently of plugin `too
 
 ## Human feedback configuration
 
-When `hitl` is present, `enabled` defaults to `true`. Setting it false disables the plugin's HITL resources but still validates the structure. `instructions` is an optional relative path to nonempty Markdown. `policies` defaults to `[]`.
+A plugin declares HITL capabilities through `hitl`: optional plugin-relative `instructions` and `answer_service: file.py:ClassName`, plus `policies` (default `[]`). Runtime settings belong only to the main `config.yaml` top-level `hitl` section. HITL defaults to enabled with human answers; `enabled: false` disables it globally. Auto mode requires exactly one declared service across plugins.
 
 Each policy has a source-unique `id` using the plugin pattern. Optional fields are `version` (default string `"1"`), `at` (one of the [hook phases](#agent-hooks), default `before_tool`), plugin-relative `handler: file.py:ClassName`, and JSON `params` (default `{}`). `matcher` is only for before/after-tool and matches the exact registered name. See [human interaction and recovery](../guides/integrate/extensions/hitl.md) for implementation steps and [HITL API](python-api.md#hitl-api) for Python types and method contracts.
 

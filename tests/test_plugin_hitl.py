@@ -8,7 +8,7 @@ from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from dataagent.config.declarations import PluginSpec
+from dataagent.config.declarations import HITLSettings, PluginSpec
 from dataagent.core.graph import create_deep_agent
 from dataagent.extensions.compiler import compile_extensions
 from dataagent.extensions.hitl import HITLMiddleware
@@ -83,7 +83,6 @@ def test_disabled_hitl_skips_files_and_python_imports(tmp_path):
         {
             "id": "off",
             "hitl": {
-                "enabled": False,
                 "instructions": "missing.md",
                 "policies": [
                     {
@@ -94,17 +93,26 @@ def test_disabled_hitl_skips_files_and_python_imports(tmp_path):
             },
         }
     )
-    result = compile_extensions([(tmp_path, spec)])
+    result = compile_extensions([(tmp_path, spec)], hitl_settings=HITLSettings(enabled=False))
     assert not any(isinstance(m, HITLMiddleware) for m in result["middleware"])
     assert not result["system_prompt"]
 
 
-@pytest.mark.parametrize("path", ["missing.md", "../outside.md", "empty.md"])
-def test_enabled_instructions_reject_missing_escaping_or_empty_files(tmp_path, path):
-    (tmp_path / "empty.md").write_text("  ")
+@pytest.mark.parametrize("path", ["missing.md", "../outside.md"])
+def test_enabled_instructions_reject_missing_or_escaping_files(tmp_path, path):
     spec = PluginSpec.model_validate({"id": "sample", "hitl": {"instructions": path}})
     with pytest.raises((ValueError, FileNotFoundError)):
         compile_extensions([(tmp_path, spec)])
+
+
+@pytest.mark.parametrize("content", ["", "  \n"])
+def test_blank_instructions_are_ignored_without_disabling_hitl(tmp_path, content):
+    (tmp_path / "empty.md").write_text(content)
+    spec = PluginSpec.model_validate({"id": "sample", "hitl": {"instructions": "empty.md"}})
+    compiled = compile_extensions([(tmp_path, spec)])
+    assert compiled["system_prompt"] == ""
+    middleware = next(m for m in compiled["middleware"] if isinstance(m, HITLMiddleware))
+    assert [tool.name for tool in middleware.tools] == ["request_human_feedback"]
 
 
 async def test_model_feedback_waits_before_parallel_work_and_returns_raw_reply(tmp_path):
@@ -114,7 +122,6 @@ async def test_model_feedback_waits_before_parallel_work_and_returns_raw_reply(t
             {
                 "id": name,
                 "hitl": {
-                    "enabled": True,
                     "instructions": "hitl.md",
                 },
             }

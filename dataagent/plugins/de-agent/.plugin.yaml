@@ -85,8 +85,8 @@ hooks:
   - entrypoint: hooks/delivery.py:deadline
   - entrypoint: hooks/ir.py:prepare_context
 hitl:
-  enabled: true
   instructions: prompts/hitl.md
+  answer_service: hitl/golden_answer.py:GoldenSQLAnswerService
   policies:
   - id: text_question_guard
     version: '1'
