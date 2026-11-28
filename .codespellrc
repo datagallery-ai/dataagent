@@ -1,0 +1,9 @@
+[codespell]
+# Exclude specific files or directories (supports wildcards, comma-separated)
+skip = .git,thirdparty,node_modules,.lock,*.json
+
+# Path to whitelist words
+ignore-words = .codespell.allow
+
+# Quiet level: Bitmask to suppress non-error messages
+quiet-level = 39
