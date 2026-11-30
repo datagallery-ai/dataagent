@@ -30,4 +30,4 @@
 
 ## MCP
 
-随附的 [`.mcp.yaml`](.mcp.yaml) 声明空的服务集合。添加名为 `analytics` 的服务后，它的 `query` 工具会注册为 `mcp__common__analytics__query`。配置与刷新规则见 [MCP 接入指南](../../../docs/zh/guides/integrate/extensions/mcp.md)。
+随附的 [`.mcp.yaml`](.mcp.yaml) 声明空的服务集合。添加名为 `analytics` 的服务后，它的 `query` 工具会注册为 `mcp__common__analytics__query`。配置与刷新规则见 [MCP 接入指南](../../../docs/zh/data-analysis/1.2-mcp.md)。

@@ -109,12 +109,25 @@ def on_files(files, config, **kwargs):
     def output_for(path):
         return File(path, config["docs_dir"], config["site_dir"], config["use_directory_urls"])
 
+    published_paths = config["extra"].get("published_page_paths", {})
+    # The two repository index files link to the guide that owns their public URL.
+    if "index.md" in published_paths.values():
+        for language in ("en", "zh"):
+            if entry := files.get_file_from_path(f"{language}/index.md"):
+                files.remove(entry)
+
     for file in list(files.documentation_pages()):
         source = file.src_uri
-        if published := mapped_path(source, PUBLISHED_PATHS, PUBLISHED_PREFIXES):
+        language, _, relative_path = source.partition("/")
+        if language in ("en", "zh"):
+            relative_path = published_paths.get(relative_path, relative_path)
+            source = f"{language}/{relative_path}"
+            if language == "zh" and relative_path.startswith("development/"):
+                source = relative_path
+        published = mapped_path(source, PUBLISHED_PATHS, PUBLISHED_PREFIXES) or source
+        if published != file.src_uri:
             file.dest_uri = output_for(published).dest_uri
-        if source.startswith("zh/"):
-            relative_path = source.removeprefix("zh/")
+        if language == "zh":
             if legacy := mapped_path(relative_path, LEGACY_PATHS, LEGACY_PREFIXES):
                 old = output_for(legacy)
                 target = get_relative_url(file.url, old.url)
