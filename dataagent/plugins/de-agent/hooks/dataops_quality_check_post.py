@@ -10,7 +10,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""Run the legacy non-blocking quality trial when the root Agent finishes a turn."""
+"""Compatibility-only hook: not registered by the bundled plugin.
+
+Run the legacy non-blocking quality trial when the root Agent finishes a turn."""
 
 import logging
 import re

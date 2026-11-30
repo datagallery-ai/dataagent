@@ -12,8 +12,8 @@ from typing import Annotated, Any, NotRequired
 from langchain.agents.middleware.types import PrivateStateAttr
 from langchain_core.messages import AIMessage
 from utils.data_task_ir import core
-from utils.data_task_ir.render import humanize_ir_hitl_text
-from utils.data_task_ir.runtime import ir_enabled, ir_state
+from utils.data_task_ir.render import collect_ir_hitl_questions, format_ir_hitl_pending_action
+from utils.data_task_ir.runtime import ir_hitl_enabled, ir_state
 from utils.feedback import record_feedback
 
 from dataagent import (
@@ -30,19 +30,7 @@ class IRQuestionState(HITLState):
 
 
 def pending_questions(fields, blocking_fields):
-    return [
-        {
-            "field_id": f["field_id"],
-            "title": f.get("title") or f["field_id"],
-            "question": f["question"].strip(),
-            "unresolved": f["unresolved"],
-        }
-        for f in fields
-        if f.get("field_id") in blocking_fields
-        and f.get("unresolved")
-        and isinstance(f.get("question"), str)
-        and f["question"].strip()
-    ]
+    return collect_ir_hitl_questions(fields, blocking_fields=blocking_fields, max_items=0)
 
 
 def asking_state(state, task_id):
@@ -77,7 +65,7 @@ class IRQuestionGuard(HITLHandler):
 
     async def trigger_policy(self, context, *, params):
         host = context.runtime.context
-        if not ir_enabled(host):
+        if not ir_hitl_enabled(host):
             return TriggerDecision(triggered=False)
         call = context.tool_call
 
@@ -120,7 +108,7 @@ class IRQuestionGuard(HITLHandler):
         # A refreshed field still unresolved after an explicit reply is not asked
         # again. Preserve the legacy confirmed-only escape hatch.
         original = queue
-        queue = [q for q in queue if not counters["fields"].get(q["field_id"])]
+        queue = [q for q in queue if not counters["fields"].get(q["field_id"])][:1]
         fingerprint = hashlib.sha256(
             json.dumps(queue, sort_keys=True, ensure_ascii=False).encode()
         ).hexdigest()
@@ -129,7 +117,8 @@ class IRQuestionGuard(HITLHandler):
             or counters["fingerprints"].get(fingerprint, 0) >= cap["fingerprint"]
             or any(counters["fields"].get(q["field_id"], 0) >= cap["field"] for q in queue)
         )
-        cache["ir_hitl_best_effort"] = bool(original and (exhausted or len(queue) < len(original)))
+        cache["ir_hitl_best_effort"] = bool(original and (exhausted or not queue))
+        cache["ir_hitl_pending"] = bool(queue and not exhausted)
         if not queue or exhausted:
             return TriggerDecision(triggered=False)
         return TriggerDecision(
@@ -144,11 +133,9 @@ class IRQuestionGuard(HITLHandler):
         )
 
     def interaction_builder(self, context, *, params):
-        lines = ["【DataTaskIR 待澄清口径】请确认具体方案，不要仅回答‘自主判断’："]
-        for item in context.decision.payload["queue"]:
-            lines.append(humanize_ir_hitl_text(f"【{item['title']}】{item['question']}"))
-            lines.append("未决点：" + "；".join(map(str, item["unresolved"][:3])))
-        return InteractionRequest(question="\n".join(lines)[:2000])
+        return InteractionRequest(
+            question=format_ir_hitl_pending_action(context.decision.payload["queue"])
+        )
 
     def resume_handler(self, context, *, params):
         record_feedback(context.runtime.context, context.answer)

@@ -337,6 +337,8 @@ def test_de_agent_manifest_params_reach_runtime(tmp_path):
         "data_task_ir",
         "delivery",
         "dataops",
+        "trial_compute_table",
+        "dataops_validate_data",
         "sql_checkers",
         "history_sql",
     }
@@ -362,6 +364,8 @@ def test_de_agent_manifest_params_reach_runtime(tmp_path):
         {
             "de-agent": {
                 "dataops": {"timeout_s": 45},
+                "trial_compute_table": {"quality_check": {"sample_size": 1000}},
+                "dataops_validate_data": {"quality_check": {"sample_size": 2000}},
                 "history_sql": {"enabled": True},
             }
         },
@@ -370,3 +374,32 @@ def test_de_agent_manifest_params_reach_runtime(tmp_path):
     assert params["history_sql"] == {"enabled": True, "corpus_path": None}
     assert params["dataops"]["timeout_s"] == 45
     assert params["dataops"]["poll_interval_ms"] == 30000
+
+    assert params["trial_compute_table"]["quality_check"]["sample_size"] == 1000
+    assert params["dataops_validate_data"]["quality_check"]["sample_size"] == 2000
+    for name in ("trial_compute_table", "dataops_validate_data"):
+        assert params[name]["quality_check"]["thresholds"]["pk_duplicate_rate_threshold"] == 0
+
+
+@pytest.mark.parametrize(
+    "section",
+    [None, {"enabled": False}, {"enabled": True}, {"enabled": True, "hitl_auto_resolve": True}],
+)
+def test_context_exposes_selected_plugin_hitl_snapshot(tmp_path, section):
+    plugin = _plugin(tmp_path / "home", "a")
+    manifest = {"id": "a"}
+    if section is not None:
+        manifest["hitl"] = section
+    (plugin / ".plugin.yaml").write_text(json.dumps(manifest))
+    runtime = _runtime(tmp_path, ["a"])
+    context = AgentContext(runtime)
+    hitl = context.get_plugin_hitl_config("a")
+    assert hitl.enabled is (section is not None and section.get("enabled", True))
+    assert hitl.hitl_auto_resolve is bool(section and section.get("hitl_auto_resolve", False))
+    hitl.policies.clear()
+    (plugin / ".plugin.yaml").write_text(
+        json.dumps({"id": "a", "hitl": {"enabled": not hitl.enabled}})
+    )
+    assert context.get_plugin_hitl_config("a").enabled is hitl.enabled
+    with pytest.raises(ValueError, match="not enabled"):
+        context.get_plugin_hitl_config("missing")

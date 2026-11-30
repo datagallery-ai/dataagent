@@ -338,7 +338,10 @@ def test_snapshot_conflict_and_corruption_are_not_silently_overwritten(h):
 
 def test_session_context_copies_share_clients_but_not_plugin_state(tmp_path):
     runtime = SimpleNamespace(
-        settings=SimpleNamespace(plugins=SimpleNamespace(enabled=("de-agent",)))
+        settings=SimpleNamespace(
+            plugins=SimpleNamespace(enabled=("de-agent",), paths=(PLUGIN, PLUGIN.parent / "nl2sql"))
+        ),
+        extensions=SimpleNamespace(plugin_roots=()),
     )
     first = AgentContext(
         runtime, session=SimpleNamespace(root=tmp_path / "a", outputs=tmp_path / "oa")
@@ -840,3 +843,79 @@ asyncio.run(main())
     assert restored["task_id"] == task
     assert restored["queries"] == ["近7天下载次数", "改成30天，其他不变"]
     assert restored["evidence"] == 1
+
+
+@pytest.mark.asyncio
+async def test_caliber_supplement_reaches_extraction_and_snapshot_once(h):
+    state = await h.turn("下载次数")
+    await h.consume(state)
+    task = snapshot(h)["task_id"]
+    guard = h.loader.load(PLUGIN, "hitl/caliber_review.py:CaliberReview")()
+    reply = guard.resume_handler(
+        SimpleNamespace(
+            runtime=SimpleNamespace(context=h.context),
+            decision=SimpleNamespace(
+                payload={"task": task, "query_index": len(snapshot(h)["queries"])}
+            ),
+            answer="仅统计有效事件",
+        ),
+        params={},
+    )
+    state.update(reply.state_update)
+    state["ir_caliber_feedback"]["other-task"] = {
+        "id": "other:review",
+        "content": "错误任务反馈",
+        "query_index": 1,
+    }
+    await h.consume(state)
+    await h.consume(state)
+    assert [item["content"] for item in snapshot(h)["feedback"]] == ["仅统计有效事件"]
+    assert "仅统计有效事件" in h.fill.await_args.kwargs["user_query"]
+    assert "错误任务反馈" not in h.fill.await_args.kwargs["user_query"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "review",
+    [None, [], {"id": "broken"}, {"id": "x", "content": "supplement", "query_index": None}],
+)
+async def test_malformed_caliber_feedback_does_not_drop_other_replies(h, review):
+    state = await h.turn("下载次数")
+    await h.consume(state)
+    task = snapshot(h)["task_id"]
+    state["ir_caliber_feedback"] = None if review is None else {task: review}
+    state["messages"].append(
+        ToolMessage(content="排除刷量", name="request_human_feedback", tool_call_id="valid-reply")
+    )
+    h.session.collect_feedback(h.context, state)
+    assert [item["content"] for item in snapshot(h)["feedback"]] == ["排除刷量"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expired", [False, True])
+async def test_expansion_pool_respects_turn_ttl_and_registers_reused_evidence(h, expired):
+    h.options["data_task_ir"].update(multi_turn=False, evidence_ttl_seconds=60)
+    h.context.semantic_client = SimpleNamespace(
+        semantic_retrieve=Mock(
+            side_effect=[
+                {"dataAccessPlan": {"tables": [{"db": "db", "table": table}]}}
+                for table in ("orders", "extra_total")
+            ]
+        )
+    )
+    await h.turn("查订单")
+    h.recall("查订单")
+    extra = h.recall("扩池")
+    raw_path = Path(extra["evidence_path"])
+    record = json.loads(raw_path.read_text())
+    record["recorded_at_ns"] = time_ns() - (70 if expired else 10) * 1_000_000_000
+    raw_path.write_text(json.dumps(record))
+    await h.turn("查订单")
+    turn = h.states["data_task_ir"]["turn"]
+    recall = h.loader.load(PLUGIN, "utils/recall.py:recall_candidates")
+    result = recall(h.context, "查订单", "schema", turn=turn)
+    names = [item["table"] for item in result["tables"]]
+    assert ("db.extra_total" in names) is not expired
+    assert ("扩池" in turn["retrieval_uses"]) is not expired
+    assert "查订单" in turn["retrieval_uses"]
+    assert h.context.semantic_client.semantic_retrieve.call_count == 2

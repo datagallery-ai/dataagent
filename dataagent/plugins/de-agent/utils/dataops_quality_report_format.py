@@ -133,119 +133,113 @@ def render_fixed_report(
 
 
 def _render_overview(
-    quality: dict[str, Any],
-    *,
-    scope: str,
-    mode: str,
-    result: dict[str, Any],
+    quality: dict[str, Any], *, scope: str, mode: str, result: dict[str, Any]
 ) -> str:
     """① 校验概况 —— 一眼看清「这次查了什么、查没查完」。"""
     sample_size = quality.get("sample_size")
     primary_key = quality.get("primary_key_columns") or []
-    correctness_checks = [str(c) for c in (quality.get("correctness_checks") or [])]
+    correctness_checks = [str(c) for c in quality.get("correctness_checks") or []]
     quality_checks = [
-        str(c) for c in (quality.get("checks") or []) if str(c) not in correctness_checks
+        str(c) for c in quality.get("checks") or [] if str(c) not in correctness_checks
     ]
     direct = bool(quality.get("direct"))
-
-    error_count, warning_count = _count_violations(quality)
-
+    (error_count, warning_count) = _count_violations(quality)
     rows: list[tuple[str, str]] = [
         ("校验对象", scope or "（未指定）"),
         ("校验方式", "直连真实表" if direct or mode == "direct" else "试算临时表"),
         ("采样行数", str(sample_size) if sample_size is not None else "未采样（全表）"),
         (
             "主键列",
-            " + ".join(str(c) for c in primary_key)
+            " + ".join((str(c) for c in primary_key))
             if primary_key
             else "未提供（相关校验项已跳过）",
         ),
         ("质量校验项", "、".join(quality_checks) if quality_checks else "无"),
         ("正确性校验项", "、".join(correctness_checks) if correctness_checks else "无"),
-        (
-            "违规统计",
-            f"{error_count} 处 error 级、{warning_count} 处 warning 级",
-        ),
+        ("违规统计", f"{error_count} 处 error 级、{warning_count} 处 warning 级"),
     ]
     partition = quality.get("partition_date")
     if partition:
         rows.append(("分区日期", str(partition)))
-
+    field_source = quality.get("field_source")
+    if field_source:
+        rows.append(("字段来源", _FIELD_SOURCE_LABELS.get(str(field_source), str(field_source))))
     lines = ["| 项 | 值 |", "|---|---|"]
-    lines.extend(f"| {label} | {value} |" for label, value in rows)
+    lines.extend((f"| {label} | {value} |" for (label, value) in rows))
     return "\n".join(lines)
 
 
 def _render_check_status(
-    quality: dict[str, Any],
-    *,
-    scope: str,
-    mode: str,
-    result: dict[str, Any],
+    quality: dict[str, Any], *, scope: str, mode: str, result: dict[str, Any]
 ) -> str:
     """② 校验项执行情况 —— **每一个**校验项一行状态。
 
     不允许用「小节消失」表达「没查」—— 完成 / 未完成 / 已跳过，各带原因，
     全都在这张表里。
+
+    每一行还带上**这一项实际查出来的值**（取值示例）—— 状态说明「查没查」，
+    取值示例说明「查出来的是什么」，两者缺一不可。
     """
-    completed = [str(c) for c in (quality.get("completed_checks") or [])]
-    failed = [c for c in (quality.get("failed_checks") or []) if isinstance(c, dict)]
-    skipped = [c for c in (quality.get("skipped_checks") or []) if isinstance(c, dict)]
-
-    # 全部校验项（配置里启用的）—— 状态表要覆盖全集，不能只列跑过的。
+    completed = [str(c) for c in quality.get("completed_checks") or []]
+    failed = [c for c in quality.get("failed_checks") or [] if isinstance(c, dict)]
+    skipped = [c for c in quality.get("skipped_checks") or [] if isinstance(c, dict)]
+    examples = quality.get("check_examples") or {}
     known = set(completed)
-    known.update(str(item.get("name")) for item in failed)
-    known.update(str(item.get("name")) for item in skipped)
-
-    lines = ["| 校验项 | 状态 | 说明 |", "|---|---|---|"]
+    known.update((str(item.get("name")) for item in failed))
+    known.update((str(item.get("name")) for item in skipped))
+    lines = ["| 校验项 | 状态 | 实际查出来的值 | 说明 |", "|---|---|---|---|"]
     seen: set[str] = set()
     for name in sorted(known):
         seen.add(name)
         label = _CHECK_LABELS.get(name, name)
+        sample = _check_example_summary(examples, name)
         if name in completed:
-            lines.append(f"| {label}（`{name}`） | ✅ 完成 | |")
+            lines.append(f"| {label}（`{name}`） | ✅ 完成 | {sample} | |")
             continue
         failure = next((item for item in failed if str(item.get("name")) == name), None)
         if failure is not None:
             lines.append(
-                f"| {label}（`{name}`） | ❌ 未完成 | {failure.get('reason') or failure.get('status') or '未知原因'} |"
+                f"| {label}（`{name}`） | ❌ 未完成 | {sample} | {failure.get('reason') or failure.get('status') or '未知原因'} |"
             )
             continue
         skip = next((item for item in skipped if str(item.get("name")) == name), None)
         if skip is not None:
             lines.append(
-                f"| {label}（`{name}`） | ⚪ 已跳过 | {skip.get('reason') or '信息不足'} |"
+                f"| {label}（`{name}`） | ⚪ 已跳过 | {sample} | {skip.get('reason') or '信息不足'} |"
             )
             continue
-        lines.append(f"| {label}（`{name}`） | ❔ 未执行 | |")
-
-    # 配置里启用、但这一轮压根没进任何名单的校验项 —— 也要有一行。
+        lines.append(f"| {label}（`{name}`） | ❔ 未执行 | {sample} | |")
     for name in quality.get("correctness_checks") or []:
         name = str(name)
         if name in seen:
             continue
         label = _CHECK_LABELS.get(name, name)
-        lines.append(f"| {label}（`{name}`） | ❔ 未执行 | |")
-
+        sample = _check_example_summary(examples, name)
+        lines.append(f"| {label}（`{name}`） | ❔ 未执行 | {sample} | |")
     return "\n".join(lines)
 
 
 def _render_field_metrics(
-    quality: dict[str, Any],
-    *,
-    scope: str,
-    mode: str,
-    result: dict[str, Any],
+    quality: dict[str, Any], *, scope: str, mode: str, result: dict[str, Any]
 ) -> str:
     """③ 字段级指标。"""
     details = quality.get("details") or {}
     if not details:
         return "（无字段级指标）"
+    examples = quality.get("check_examples") or {}
+    field_examples = {}
+    if isinstance(examples, dict):
+        null_item = examples.get("null_rate")
+        if isinstance(null_item, dict):
+            fields = null_item.get("fields")
+            if isinstance(fields, dict):
+                field_examples = fields
     return render_metrics_table(
         details,
         quality.get("warnings") or [],
         quality.get("failed_metrics") or {},
         empty_table=bool(quality.get("empty_table")),
+        field_examples=field_examples,
     )
 
 
@@ -667,4 +661,106 @@ _SECTION_RENDERERS = {
     "流程型校验明细": _render_flow_notes,
     "自修正结果": _render_self_correct,
     "交付结论": _render_conclusion,
+}
+
+
+def _check_example_summary(examples: Any, name: str) -> str:
+    """取某个校验项的取值摘要（状态表里那一列）。"""
+    if not isinstance(examples, dict):
+        return "—"
+    item = examples.get(name)
+    if not isinstance(item, dict):
+        return "—"
+    summary = str(item.get("summary") or "").strip()
+    if not summary:
+        return "—"
+    return summary.replace("|", "\\|")
+
+
+def render_check_examples(quality: dict[str, Any] | None) -> str:
+    """渲染「每一项校验实际查出来的值」这一小节的内容。
+
+    试算链路的 post-hook 与直连链路的 ``dataops_validate_data`` 共用这个
+    渲染器 —— 两边都要给出同样的证据。
+
+    Args:
+        quality: ``quality_check`` 段。
+
+    Returns:
+        Markdown 文本；没有取值示例时返回一句占位说明。
+    """
+    quality = quality if isinstance(quality, dict) else {}
+    examples = quality.get("check_examples") or {}
+    if not isinstance(examples, dict) or not examples:
+        return "（本轮未产出各校验项的取值示例 —— 校验未执行或抽样未返回数据）"
+    lines: list[str] = []
+    for name, item in examples.items():
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or name)
+        summary = str(item.get("summary") or "").strip()
+        lines.append(f"**{label}**（`{name}`）")
+        if summary:
+            lines.append(f"- 实际查出来的值：{summary}")
+        fields = item.get("fields")
+        if isinstance(fields, dict) and fields:
+            lines.append("")
+            lines.append("| 字段 | 实际取值示例 |")
+            lines.append("|---|---|")
+            for field, text in fields.items():
+                lines.append(f"| `{field}` | {_escape_cell(text)} |")
+        rows = item.get("rows")
+        if isinstance(rows, list) and rows:
+            lines.append("")
+            lines.append("抽样到的实际数据：")
+            for row in rows:
+                cells = row.get("cells") if isinstance(row, dict) else None
+                if not isinstance(cells, dict):
+                    continue
+                pairs = "，".join((f"{key}={_cell_text(value)}" for (key, value) in cells.items()))
+                index = row.get("row_index") if isinstance(row, dict) else None
+                lines.append(f"- 第 {index} 行：{pairs}")
+        groups = str(item.get("groups") or "").strip()
+        if groups:
+            lines.append("")
+            lines.append("重复主键明细：" if name == "pk_duplicate_rate" else "逐行比对明细：")
+            lines.extend((f"- {line}" for line in groups.splitlines()))
+        sql = str(item.get("sql") or "").strip()
+        if sql:
+            lines.append("")
+            lines.append("该校验项实际提交的 SQL：")
+            lines.append("```sql")
+            lines.append(sql)
+            lines.append("```")
+        lines.append("")
+    return "\n".join(lines).strip() or "（本轮未产出各校验项的取值示例）"
+
+
+def _escape_cell(text: Any) -> str:
+    """把文本压成表格单元格（换行变空格、竖线转义）。"""
+    value = str(text or "").replace("\r\n", " ").replace("\n", " ").replace("|", "\\|")
+    return value.strip() or "—"
+
+
+def _render_check_examples(
+    quality: dict[str, Any], *, scope: str, mode: str, result: dict[str, Any]
+) -> str:
+    """⑥ 各校验项数据示例 —— **每一项**校验实际查出来的值。
+
+    「数据示例」小节给的是**整行**原始数据，用户得自己从行里找「哪个值算出了
+    非空率 0.9500」。这一节把每一项校验的取值**逐项**摊开：
+
+    - 字段级校验（非空率 / 单一值比率 / 异常值占比 / 负值）→ 逐字段的取值；
+    - 主键重复率 → 具体哪几组主键重复、各出现几行；
+    - 数据行数 → 实测行数；
+    - 流程型校验 → 抽了几行（明细在「流程型校验明细」小节）。
+    """
+    return render_check_examples(quality)
+
+
+_FIELD_SOURCE_LABELS = {
+    "user_fields": "用户显式指定的字段",
+    "ddl": "用户提供的建表 DDL",
+    "semantic": "元数据（semantic-service）",
+    "insert_projection": "交付物 SELECT 投影",
 }

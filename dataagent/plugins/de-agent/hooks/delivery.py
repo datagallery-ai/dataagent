@@ -1,11 +1,15 @@
 """Native model hooks for bounded SQL delivery and paired artifacts."""
 
+import re
 import time
 
+import sqlglot
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
+from sqlglot import exp
 from utils.data_task_ir.session_store import atomic_json
 from utils.evidence import output_file
+from utils.feedback import confirmed_tables, sync_selection, tables_match
 
 
 def _scope(state):
@@ -66,43 +70,141 @@ def deadline(state, runtime, *, params):
     }
 
 
-def require_pair(state, runtime, *, params):
-    options = runtime.context.get_plugin_config("de-agent").get("delivery", {})
-    if options.get("require_sql_pair", False) is not True:
+def selection_feedback(state, runtime, *, params):
+
+    sync_selection(runtime.context, state)
+
+
+def _missing_sources(context, paths):
+    """Keep native confirmed-table decisions and AST source extraction."""
+
+    confirmed = confirmed_tables(context)
+    if not confirmed:
+        return []
+    sources = []
+    for path in paths:
+        try:
+            for tree in sqlglot.parse(output_file(context, str(path)).read_text(), dialect="hive"):
+                if tree is None:
+                    continue
+                ctes = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
+                target = (
+                    tree.this if isinstance(tree, (exp.Insert, exp.Create, exp.Alter)) else None
+                )
+                if isinstance(target, exp.Schema):
+                    target = target.this
+                for table in tree.find_all(exp.Table):
+                    if table is not target and (table.db or table.name.lower() not in ctes):
+                        sources.append(
+                            ".".join(filter(None, [table.catalog, table.db, table.name]))
+                        )
+        except (OSError, ValueError, RecursionError, sqlglot.errors.SqlglotError):
+            continue  # Syntax failures remain owned by the SQL checker.
+    return [t for t in confirmed if not any(tables_match(t, source) for source in sources)]
+
+
+_CREATE_PREFIX_RE = re.compile(r"^(create_|alter_)", re.IGNORECASE)
+_INSERT_PREFIX_RE = re.compile(r"^(modified_insert_|insert_)", re.IGNORECASE)
+# Retain legacy multi-statement tolerance, including quoted identifiers.
+_IDENTIFIER = r"`?[a-zA-Z_][\w]*`?(?:\.`?[a-zA-Z_][\w]*`?)*"
+_CREATE_TABLE_RE = re.compile(
+    r"create\s+(?:external\s+)?table\s+(?:if\s+not\s+exists\s+)?(" + _IDENTIFIER + r")",
+    re.IGNORECASE,
+)
+_INSERT_TARGET_RE = re.compile(
+    r"insert\s+(?:into|overwrite)\s+(?:table\s+)?(" + _IDENTIFIER + r")", re.IGNORECASE
+)
+_SQL_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
+_SQL_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+
+
+def _substantive(path):
+    try:
+        content = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    stripped = _SQL_BLOCK_COMMENT_RE.sub(" ", _SQL_LINE_COMMENT_RE.sub(" ", content))
+    return bool(re.sub(r"[\s;]", "", stripped))
+
+
+def _targets(path, pattern):
+    try:
+        content = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return set()
+    return {m.group(1).split(".")[-1].strip("`").lower() for m in pattern.finditer(content)}
+
+
+def _missing_inserts(files):
+    creates = [p for p in files if _CREATE_PREFIX_RE.match(p.name)]
+    inserts = [p for p in files if _INSERT_PREFIX_RE.match(p.name)]
+    targets = set().union(*(_targets(p, _INSERT_TARGET_RE) for p in inserts))
+    missing = []
+    for path in creates:
+        created = _targets(path, _CREATE_TABLE_RE)
+        if created:
+            matched = bool(created & targets)
+        else:
+            stem = _CREATE_PREFIX_RE.sub("", path.stem, count=1)
+            matched = any(_INSERT_PREFIX_RE.sub("", p.stem, count=1) == stem for p in inserts)
+        if not matched:
+            missing.append(path.name)
+    return missing
+
+
+def delivery_guard(state, runtime, *, params):
+    """Legacy L3/L4 delivery checks, only for unattended HITL, at most twice."""
+    context = runtime.context
+    hitl = context.get_plugin_hitl_config("de-agent")
+    if not (hitl.enabled and hitl.hitl_auto_resolve):
         return None
     messages = state.get("messages", [])
     last = messages[-1] if messages else None
     if not isinstance(last, AIMessage) or last.tool_calls:
         return None
-    outputs = runtime.context.session.outputs
-    ddl = [
-        p
-        for p in outputs.rglob("create_*.sql")
-        if output_file(runtime.context, str(p)).is_file() and p.read_text().strip()
-    ]
-    dml = [
-        p
-        for p in outputs.rglob("insert_*.sql")
-        if output_file(runtime.context, str(p)).is_file() and p.read_text().strip()
-    ]
-    if ddl and dml:
+    sync_selection(context, state)
+    # Persist across follow-up turns / context reconstruction, as in the legacy
+    # workspace ledger. Deadline reminders keep their separate turn-scoped ledger.
+    path = context.session.outputs / ".runtime" / "delivery-guard.json"
+    import json
+
+    try:
+        fires = int(json.loads(path.read_text()).get("fires", 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        fires = 0
+    if fires >= 2:
         return None
-    path, saved = _ledger(runtime.context, state)
-    if saved.get("pair_retry"):
+    files = [
+        output_file(context, str(p))
+        for p in sorted(context.session.outputs.rglob("*.sql"))
+        if p.is_file() and (_CREATE_PREFIX_RE.match(p.name) or _INSERT_PREFIX_RE.match(p.name))
+    ]
+    substantive = [p for p in files if _substantive(p)]
+    hollow = [p.name for p in files if p not in substantive]
+    missing = _missing_inserts(substantive)
+    sources = _missing_sources(context, substantive)
+    issues = []
+    if not files:
+        issues.append("尚未发现交付 SQL，请补齐 create_*.sql / insert_*.sql。")
+    if hollow:
+        issues.append("以下 SQL 为空或仅含注释：" + "、".join(hollow))
+    if missing:
+        issues.append("以下建表/加列脚本缺少对应写入 SQL：" + "、".join(missing))
+    if sources:
+        issues.append("用户已确认但交付 SQL 未引用的源表：" + "、".join(sources[:8]))
+    if not issues:
         return None
-    saved["pair_retry"] = True
-    atomic_json(path, saved)
+    fires += 1
+    atomic_json(path, {"fires": fires})
+    reminder = "交付检查：\n" + "\n".join(issues)
+    reminder += (
+        "\n停止重复检索和扩池，依据用户已确认需求及现有证据直接补齐或修复 SQL；"
+        "不得使用已拒绝的表。未决项写入交付说明，不得补造确认。"
+        "若确认表已撤回或仅作对照，请说明并更新选择，禁止静默替换。"
+    )
+    if fires == 2:
+        reminder += "\n这是最后一次自动拦截，此后将放行结束任务。"
     return Command(
         goto="model",
-        update={
-            "messages": [
-                HumanMessage(
-                    id="delivery_pair_" + saved["scope"],
-                    content=(
-                        "交付检查：尚缺非空 create_*.sql 或 insert_*.sql。请依据已确认需求补齐成对 SQL 后再结束；"
-                        "若任务仅要求命名、查重或解释，则说明不适用，不能虚构 SQL。"
-                    ),
-                )
-            ]
-        },
+        update={"messages": [HumanMessage(id=f"delivery_guard_{fires}", content=reminder)]},
     )

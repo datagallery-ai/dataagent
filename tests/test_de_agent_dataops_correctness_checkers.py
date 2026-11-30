@@ -646,7 +646,9 @@ class _StubContext:
 
     def get_plugin_config(self, name):
         return {
-            "dataops": {"quality_check": self.tool_config.get("quality_check", self.tool_config)}
+            "trial_compute_table": {
+                "quality_check": self.tool_config.get("quality_check", self.tool_config)
+            }
         }
 
     def get_resource_metadata(self):  # pragma: no cover - 未使用

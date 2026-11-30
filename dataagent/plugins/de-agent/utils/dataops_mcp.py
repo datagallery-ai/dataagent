@@ -26,6 +26,7 @@ from dataagent import AgentContext, collect_model_stream
 
 # Bound by the public tool for this invocation, isolated across concurrent sessions.
 settings = ContextVar("dataops_settings", default=None)
+_tool_scope = ContextVar("dataops_tool_scope", default=None)
 
 
 async def call_mcp(
@@ -179,14 +180,42 @@ class IntegrationClient:
 
 
 def dataops_options(context: AgentContext | None) -> dict:
-    return context.get_plugin_config("de-agent").get("dataops", {}) if context is not None else {}
+    """Combine shared transport with only the current caller's business settings."""
+    if context is None:
+        return {}
+    plugin = context.get_plugin_config("de-agent")
+    common = dict(plugin.get("dataops", {}))
+    # The former merged business block is no longer a fallback for either tool.
+    for key in ("quality_check", "enable_thinking", "model"):
+        common.pop(key, None)
+    scope = _tool_scope.get()
+    name = scope[1] if scope is not None and scope[0] is context else "trial_compute_table"
+    business = plugin.get(name, {})
+    if not isinstance(business, dict):
+        business = {}
+    return {
+        **common,
+        **{
+            key: business[key]
+            for key in ("model", "enable_thinking", "quality_check")
+            if key in business
+        },
+    }
 
 
 @contextmanager
-def dataops_settings(context: AgentContext):
-    """Scope transport/environment overrides while passing the native context unchanged."""
-    token = settings.set(dataops_options(context))
+def dataops_settings(context: AgentContext, tool_name: str | None = None):
+    """Keep caller configuration across internal trials/rechecks, isolated per task."""
+    current = _tool_scope.get()
+    selected = tool_name or (
+        current[1] if current is not None and current[0] is context else "trial_compute_table"
+    )
+    scope_token = _tool_scope.set((context, selected))
     try:
-        yield context
+        token = settings.set(dataops_options(context))
+        try:
+            yield context
+        finally:
+            settings.reset(token)
     finally:
-        settings.reset(token)
+        _tool_scope.reset(scope_token)

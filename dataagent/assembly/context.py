@@ -30,6 +30,8 @@ from dataagent.bootstrap import PreparedRuntime
 from dataagent.bootstrap.config_files import expand_env, validate_against
 from dataagent.bootstrap.environment import selected_env_path
 from dataagent.bootstrap.paths import SessionPaths
+from dataagent.config.declarations import HITLConfig
+from dataagent.config.plugins import resolve_plugins
 from dataagent.config.settings import ModelSettings
 from dataagent.semantic_client import SemanticServiceClient
 
@@ -89,6 +91,7 @@ class AgentContext(BaseModel):
     _lock: AbstractContextManager = PrivateAttr(default_factory=Lock)
     _semantic_client: SemanticServiceClient | None = PrivateAttr(default=None)
     _plugin_states: dict[str, dict[str, Any]] = PrivateAttr(default_factory=dict)
+    _plugin_hitl: dict[str, HITLConfig] = PrivateAttr(default_factory=dict)
 
     def __init__(
         self,
@@ -101,6 +104,12 @@ class AgentContext(BaseModel):
         """Retain startup model settings and an optional externally owned semantic client."""
         super().__init__()
         self._runtime = runtime
+        self._plugin_hitl = {
+            spec.id: spec.hitl if "hitl" in spec.model_fields_set else HITLConfig(enabled=False)
+            for _, spec in resolve_plugins(
+                runtime.settings.plugins, runtime.extensions.plugin_roots
+            )
+        }
         self._session = session or runtime.paths.for_session("sdk")
         self._semantic_client = semantic_client
         if model is not None:
@@ -142,6 +151,12 @@ class AgentContext(BaseModel):
         if plugin_id not in self._runtime.settings.plugins.enabled:
             raise ValueError(f"Plugin {plugin_id!r} is not enabled")
         return deepcopy(self._runtime.settings.plugins.config.get(plugin_id, {}))
+
+    def get_plugin_hitl_config(self, plugin_id: str) -> HITLConfig:
+        """Return an isolated snapshot of the selected plugin's HITL declaration."""
+        if plugin_id not in self._plugin_hitl:
+            raise ValueError(f"Plugin {plugin_id!r} is not enabled")
+        return self._plugin_hitl[plugin_id].model_copy(deep=True)
 
     def get_plugin_state(self, plugin_id: str) -> dict[str, Any]:
         """Return private, in-memory state owned by this Agent context, never checkpointed.

@@ -25,5 +25,10 @@ def ir_enabled(context: AgentContext) -> bool:
     return ir_options(context).get("enabled", False) is True
 
 
+def ir_hitl_enabled(context: AgentContext) -> bool:
+    """Gate IR clarification and caliber review without disabling extraction."""
+    return ir_enabled(context) and ir_options(context).get("enable_ir_hitl", True) is True
+
+
 def ir_state(context: AgentContext) -> dict[str, Any]:
     return context.get_plugin_state("de-agent").setdefault("data_task_ir", {})

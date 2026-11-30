@@ -21,7 +21,7 @@ from langchain.agents import AgentState
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import PrivateStateAttr, hook_config
 from langchain.tools import ToolRuntime
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables.config import patch_config, set_config_context
 from langchain_core.tools import tool
 from langgraph._internal._constants import CONFIG_KEY_CALL, CONFIG_KEY_READ
@@ -389,7 +389,7 @@ class HITLMiddleware(AgentMiddleware):
             return history[identity]
 
         async def resolve():
-            return await collect_answer(
+            answer = await collect_answer(
                 request,
                 mode=request["mode"],
                 budget=request["budget"],
@@ -397,6 +397,7 @@ class HITLMiddleware(AgentMiddleware):
                 history=history,
                 context=runtime.context,
             )
+            return {**answer, "question": request["question"], "query": request["query"]}
 
         if request["mode"] == "human":
             return await resolve()
@@ -617,6 +618,28 @@ class HITLMiddleware(AgentMiddleware):
     @hook_config(can_jump_to=["end"])
     async def abefore_model(self, state, runtime):
         return await self._state_event("before_model", state, runtime)
+
+    async def awrap_model_call(self, request, handler):
+        state = request.state
+        if self.answer_mode != "auto" or not state.get("hitl_answers"):
+            return await handler(request)
+        remaining = max(0, self.answer_budget - len(state["hitl_answers"]))
+        guidance = (
+            "优先澄清源表与关键口径，再核对交付。"
+            if remaining >= 3
+            else "合并非冲突问题，优先解决源表及主键。"
+            if remaining == 2
+            else "只询问最后一个阻塞点，避免重复确认。"
+            if remaining == 1
+            else "自动回答预算已耗尽，基于已有证据交付并说明缺口；最终口径复核仍可预留一次。"
+        )
+        # Extensions cannot depend on core middleware helpers. Preserve native
+        # content blocks here, including provider metadata such as cache_control.
+        blocks = list(request.system_message.content_blocks) if request.system_message else []
+        text = f"HITL 剩余自动回答预算：{remaining}。{guidance}"
+        blocks.append({"type": "text", "text": ("\n\n" if blocks else "") + text})
+        updated = SystemMessage(content_blocks=blocks)
+        return await handler(request.override(system_message=updated))
 
     @hook_config(can_jump_to=["model", "end"])
     async def aafter_model(self, state, runtime):

@@ -82,7 +82,9 @@ async def test_dataops_returns_path_error_without_execution(
     from contextlib import nullcontext
 
     tool = PythonLoader().load(PLUGIN, f"tools/dataops.py:{name}")
-    monkeypatch.setitem(tool.__globals__, "dataops_settings", nullcontext)
+    monkeypatch.setitem(
+        tool.__globals__, "dataops_settings", lambda context, tool_name: nullcontext(context)
+    )
     monkeypatch.setitem(tool.__globals__, "dataops_options", lambda context: {"enabled": True})
     context = SimpleNamespace(session=SimpleNamespace(outputs=tmp_path / "outputs"))
     result = await tool(SimpleNamespace(context=context), **{argument: str(tmp_path / "bad.sql")})

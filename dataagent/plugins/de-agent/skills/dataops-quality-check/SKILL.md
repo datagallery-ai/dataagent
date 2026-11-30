@@ -11,10 +11,10 @@ description: |
     + **数据正确性四规则**:主键重复率必须为 0 / 计数型字段必须 ≥ 0 /
     常识违规检测 / 抽样回源比对;校验出错自动**自修正**。
     前两者是可扩展校验器里的条目,新增第五种校验只需注册一个 QualityChecker。
-  实现:`actions/tools/local_tool/dataops-quality-check.py`(校验器注册表 +
+  实现:`utils/dataops_quality_check.py`(校验器注册表 +
     SQL 生成 + 结果解析),流程型校验在 `dataops_common_sense.py` /
     `dataops_source_reconciliation.py`,自修正在 `dataops_self_correct.py`。
-  NOT for: 字段是否存在/取值范围探查(那是 dataops_probe 的活);
+  NOT for: 字段是否存在/取值范围探查(那是 dataops-probe 的活);
     SQL 语法/规范校验(那是 check_and_repair_sql 的活);
     **只想对真实目标表做体检、不建表不插入**(那是 dataops_validate_data 的活)。
 ---
@@ -107,7 +107,7 @@ LIMIT 10000
   **真实行为**,加 LIMIT 会掩盖数据量/性能问题 —— 它保持原样。
 - `sample_size <= 0`(不采样,全量扫描)时**不截断** —— 此时校验读的就是全量数据。
 
-要放开/收紧截断量,调 `tools.yaml` 里 `trial_compute_table.config.quality_check.sample_size`
+要放开/收紧截断量,调 实例 YAML 的 `plugins.config.de-agent.trial_compute_table.quality_check.sample_size`
 (截断量自动跟随它,两者必须一致,否则「采样量 > 写入量」会让校验看到的样本不完整)。
 
 ## 校验项
@@ -179,8 +179,8 @@ LIMIT 10000
 | 位置 | 作用 |
 |---|---|
 | `dataops_validate_tool.expand_ctes_static` | 静态摊平 CTE(提交前 + 回源 SQL) |
-| `dataops-quality-check._execute_check_sql_prod` / `_execute_check_sql_integration` | **提交前**摊平 —— 只改提交给 DataOps 的那份 |
-| `dataops-quality-check.extract_insert_source_tables` | 排除 CTE 别名(解析层看到的是原文) |
+| `dataops_quality_check._execute_check_sql_prod` / `_execute_check_sql_integration` | **提交前**摊平 —— 只改提交给 DataOps 的那份 |
+| `dataops_quality_check.extract_insert_source_tables` | 排除 CTE 别名(解析层看到的是原文) |
 | `dataops_source_reconciliation` | 回源 SQL 摊平后再执行;prompt 明确禁止 CTE |
 
 **展开失败时保持原 SQL** —— `expand_ctes_static` 保证不产出半成品 SQL(解析失败、
@@ -499,14 +499,15 @@ error 级违规
 
 ## 配置键速查
 
-全部挂在 `tools.yaml` 的 `quality_check` 段下(`trial_compute_table` 与
-`dataops_validate_data` 各有一份)。优先级:
-`tool_config` > `dataops` resource metadata > 环境变量 > 默认值。
+分别配置在实例 YAML 的 `plugins.config.de-agent.trial_compute_table.quality_check`
+与 `plugins.config.de-agent.dataops_validate_data.quality_check`；完整默认值列在
+`.plugin.yaml` 各自工具段。实例覆盖 > 插件默认值 > 代码兜底；不再读取旧 resource metadata。
+内部试算和修正复检沿用调用方配置；MCP/环境基础参数继续共用 `dataops`。
 
 | 配置键 | 默认值 | 作用 |
 |---|---|---|
 | `checks` | `null_rate` / `single_value_ratio` / `outlier_ratio` / `row_count` | 生效的**质量指标**校验项 |
-| `correctness_checks` | 四条正确性规则全开 | 生效的**正确性**校验项(独立于 `checks`);写 `[]` 全关 |
+| `correctness_checks` | `[pk_duplicate_rate, negative_count]` | 两项统计正确性校验，独立于 `checks`；`[]` 仅关闭这两项，不关闭 common_sense / source_reconciliation。 |
 | `thresholds.pk_duplicate_rate_threshold` | `0.0` | 主键重复率上限(必须为 0) |
 | `thresholds.negative_count_threshold` | `0.0` | 计数型字段负值占比上限(必须为 0) |
 | `primary_key_columns` | 空 | 显式主键列;不写时从 `DataTaskIR.identity.components` / `output_features[].aggregation.grain` 取 |
@@ -538,7 +539,7 @@ error 级违规
 | 结论落盘 | 不落盘 | **落盘** `.runtime/data_quality_<hash>.json` |
 | 适用 | 「这条 SQL 跑不跑得通 + 数据对不对」 | 「完整的数据校验闭环」 |
 
-两条链路共用同一套校验器（`dataops-quality-check._BUILTIN_CHECKERS`）和同一个
+两条链路共用同一套校验器（`dataops_quality_check._BUILTIN_CHECKERS`）和同一个
 Markdown 表格渲染器（`render_metrics_table`），所以产出的表格形状完全一致。
 
 ## 返回值解读
@@ -626,7 +627,7 @@ Markdown 表格渲染器（`render_metrics_table`），所以产出的表格形�
 4. **必须在临时表 DROP 之前校验**。`run_quality_check` 依赖临时表存在;
    试算链路保证了这一顺序(先校验、后 DROP)。
 5. **采样而非全表**。默认 `LIMIT 10000` 行,不代表全量分布;极端倾斜数据请调大
-   `tools.yaml` 里 `trial_compute_table.config.quality_check.sample_size`。
+   实例 YAML 的 `plugins.config.de-agent.trial_compute_table.quality_check.sample_size`。
    调大采样量的同时,试算的写入量上限也会跟着调大(见上文「试算写入量会被截断」)。
 6. **DDL 不做数据校验**。`CREATE TABLE` 没有数据可查,只试算执行。
 7. **校验结论 MUST 落盘**。`dataops_validate_data` 会把完整结论写到
@@ -641,9 +642,9 @@ Markdown 表格渲染器（`render_metrics_table`），所以产出的表格形�
 
 ## 扩展:新增第 N 种校验
 
-在 `actions/tools/local_tool/dataops-quality-check.py` 的 `_BUILTIN_CHECKERS`
-追加一个 `QualityChecker`,并在 `tools.yaml` 的
-`trial_compute_table.config.quality_check.checks` 里按名称启用。**编排层无需改动**。
+在 `utils/dataops_quality_check.py` 的 `_BUILTIN_CHECKERS`
+追加一个 `QualityChecker`,并在实例 YAML 的
+`plugins.config.de-agent.trial_compute_table.quality_check.checks` 里按名称启用。**编排层无需改动**。
 
 一个 checker 需要描述四件事:
 
@@ -669,7 +670,7 @@ Markdown 表格渲染器（`render_metrics_table`），所以产出的表格形�
 形状不变);需要多步骤流程的(抽样 → 模型 → 执行 → 比对),实现成
 `FlowChecker` 并加进 `dataops_flow_checkers.build_flow_checkers()`。
 
-配置优先级:`tool_config` (tools.yaml) > `dataops` resource metadata > 环境变量 > 默认值。
+配置优先级：实例 YAML > `.plugin.yaml` 工具默认值 > 代码兜底；公共 MCP 参数仍支持原有环境变量回退。
 
 ## 思考模式开关
 
@@ -677,19 +678,22 @@ Markdown 表格渲染器（`render_metrics_table`），所以产出的表格形�
 **默认关闭思考模式** —— 这些都是「短提示 + 结构化输出」的任务,思考链只
 拉长响应、放大 token 消耗,还可能把 `<think>` 片段混进 JSON 正文。
 
-开关**按工具配置**控制(不做全局控制),在 `tools.yaml` 的对应条目里加
-`config.enable_thinking`:
+开关**按工具配置**控制(不做全局控制)，在实例 YAML 分别设置：
 
 ```yaml
-- name: "trial_compute_table"
+plugins:
   config:
-    enable_thinking: false    # 默认就是关闭的
+    de-agent:
+      trial_compute_table:
+        enable_thinking: false
+      dataops_validate_data:
+        enable_thinking: false
 ```
 
 改一个工具的配置不会影响其它链路,更不会影响主 Agent 的 planner。
 
 ## 相关文档
 
-- 试算/探查工具: `dataops_probe` skill(字段存在性/取值范围探查,本 skill 不覆盖)
+- 试算/探查工具: `dataops-probe` skill(字段存在性/取值范围探查,本 skill 不覆盖)
 - 独立数据验证: `dataops_validate_data` skill(只查真实目标表,不建表不插入)
 - SQL 规范校验: `check_and_repair_sql` 工具(程序规则检查与有界修复,本 skill 不覆盖)
