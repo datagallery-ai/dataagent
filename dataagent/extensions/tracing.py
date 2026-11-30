@@ -9,6 +9,7 @@ model calls remain visible, as do tool results, errors and total duration.
 
 import logging
 import os
+from datetime import UTC
 from pathlib import Path
 
 from langchain_core.tracers.langchain import LangChainTracer
@@ -83,6 +84,12 @@ class _LocalOTELClient(Client):
         super().create_run(*args, **self._with_identity(kwargs["id"], kwargs))
 
     def update_run(self, run_id, **kwargs):
+        start_time, end_time = kwargs.get("start_time"), kwargs.get("end_time")
+        if start_time is not None and end_time is not None:
+            # Like the OTLP converter, astimezone interprets naive values as local.
+            start_utc = start_time.astimezone(UTC)
+            end_utc = end_time.astimezone(UTC)
+            kwargs["end_time"] = max(start_utc, end_utc)
         super().update_run(run_id, **self._with_identity(run_id, kwargs))
 
     def _with_identity(self, run_id, kwargs):

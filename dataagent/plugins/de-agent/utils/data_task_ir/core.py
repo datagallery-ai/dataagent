@@ -21,7 +21,7 @@ import logging
 import re
 import time
 from copy import deepcopy
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from dataagent import AgentContext
@@ -577,18 +577,23 @@ async def _update_ir_locked(context: AgentContext, state: dict) -> None:
     if cache.get("ir_turn_suppressed"):
         return
     managed = ir_session.current(context)
-    evidence = collect_evidence(context, state or {})
-    tool_evidence_parts = list(managed["inherited_evidence"]) if managed else []
-    tool_evidence_parts.extend(
-        json.dumps(record, ensure_ascii=False, sort_keys=True, default=str) for record in evidence
-    )
     latest = {}
-    for part in tool_evidence_parts:
-        item = json.loads(part)
-        latest[_input_digest([item["tool"], item["params"]])] = part
-    tool_evidence_parts = list(latest.values())
+    if managed and managed["inherited_evidence"]:
+        observed = datetime.fromisoformat(managed["initial_snapshot"]["evidence_observed_at"])
+        for part in managed["inherited_evidence"]:
+            item = json.loads(part)
+            latest[_input_digest([item["tool"], item["params"]])] = (part, observed)
+    for item in collect_evidence(context, state or {}):
+        stamp = item.pop("recorded_at_ns", None)
+        observed = datetime.fromtimestamp(stamp / 1_000_000_000, UTC) if stamp is not None else None
+        part = json.dumps(item, ensure_ascii=False, sort_keys=True, default=str)
+        latest[_input_digest([item["tool"], item["params"]])] = (part, observed)
+    tool_evidence_parts = [part for part, _ in latest.values()]
     if managed:
-        ir_session.record_evidence(context, tool_evidence_parts)
+        oldest = min(
+            (observed for _, observed in latest.values() if observed is not None), default=None
+        )
+        ir_session.record_evidence(context, tool_evidence_parts, oldest)
     tool_evidence = "\n\n---\n\n".join(tool_evidence_parts)
     inputs = input_state(state or {})
     if not managed and cache.get("turn"):
