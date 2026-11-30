@@ -38,7 +38,7 @@ make test
 npm run smoke:dataagent-package
 ```
 
-先按[测试指南](testing.md)完成 Ruff 检查与格式检查。测试层级和凭据使用也由该页说明。[制品 smoke](../../scripts/smoke-dataagent-package.mjs) 使用已构建的 Web，并在仓库外安装本次 Server wheel 和 TUI tgz。它检查 CLI、内置资源、SDK、HTTP 和 A2A，并通过本地模型替身验证 Web 代理、TUI 连接与流式结果。
+先按[测试](testing.md)完成 Ruff 检查与格式检查。测试层级和凭据使用也由该页说明。[制品 smoke](../../scripts/smoke-dataagent-package.mjs) 使用已构建的 Web，并在仓库外安装本次 Server wheel 和 TUI tgz。它检查 CLI、内置资源、SDK、HTTP 和 A2A，并通过本地模型替身验证 Web 代理、TUI 连接与流式结果。
 
 | 场景 | 预期 |
 | --- | --- |
@@ -47,12 +47,12 @@ npm run smoke:dataagent-package
 | Server 缺少模型配置 | `/healthz` 返回 200，`/ready` 和对话接口返回 503 |
 | Server 已停止 | Web 代理返回 502，TUI 报连接失败 |
 
-Smoke 使用本机模型替身。真实模型和数据库连接按交付环境另外验收。Python sdist、wheel 文件与安装资源可用[安装包测试](testing.md#package-tests)单独检查。
+Smoke 使用本机模型替身。真实模型和数据库连接按交付环境另外验收。Python sdist、wheel 文件与安装资源可用[测试 · 安装包测试](testing.md#package-tests)单独检查。
 
 <a name="compatibility-review"></a>
 
 ## 兼容性检查
 
-- 修改公开配置时依据[产品配置](../zh/reference/configuration.md)、[扩展声明](../zh/reference/extension-schema.md)和 [MCP 配置](../zh/reference/mcp-configuration.md)检查版本与字段。
+- 修改公开配置时依据[配置字段速查](../zh/reference/configuration.md)、[插件与扩展配置参考](../zh/reference/extension-schema.md)和 [MCP 配置参考](../zh/reference/mcp-configuration.md)检查版本与字段。
 - 修改图状态或私有状态键时，用升级前的会话数据验证仍能读取 Checkpoint 并按约定续接。会话索引、绑定、产物和 Trace 的归属见[状态与存储](architecture/state-and-storage.md)。
-- 修改长工具结果的目录时，检查历史消息中的引用能否打开。相关落盘规则见[上下文管理](architecture/context-management.md)。
+- 修改长工具结果的目录时，检查历史消息中的引用能否打开。相关落盘规则见[上下文与提示](architecture/context-management.md)。

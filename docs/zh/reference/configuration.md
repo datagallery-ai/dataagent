@@ -1,6 +1,6 @@
-# 配置字段
+# 配置字段速查
 
-这里列出 `config.yaml` 的字段、默认值和合并规则。首次设置模型请看[配置速查](../guides/configuration.md)，完整示例见[配置操作](../guides/configuration.md)。
+这里列出 `config.yaml` 的字段、默认值和合并规则。首次设置模型请看[配置模型并验证首次调用](../guides/configuration.md)，完整示例见[配置模型并验证首次调用](../guides/configuration.md)。
 
 文件使用 YAML 1.2，支持注释和多行字符串。未知字段、重复键、锚点、别名、合并键、显式标签、错误类型和非有限数值都会导致加载失败。`schema_version` 必须是 `4`。省略时按 `4` 校验。
 
@@ -28,10 +28,10 @@
 | `limits.tool_calls_per_agent` | 整数 | `128` | 大于 0。每个 Agent 每次调用的工具次数上限 |
 | `loop_detection.enabled` | 布尔 | `true` | 检测模型输出复读和无进展工具循环。复读命中后终止本轮；工具循环第一次命中先提示模型换方法，第二次命中再终止 |
 | `loop_detection.ignored_tools` | 字符串数组 | `[]` | 不参与工具循环检测的完整工具名，适合有意轮询的工具 |
-| `hooks` | 分组对象或列表 | `[]` | 见 [扩展声明](extension-schema.md)。跨配置层追加 |
+| `hooks` | 分组对象或列表 | `[]` | 见 [插件与扩展配置参考](extension-schema.md)。跨配置层追加 |
 | `input_workspaces` | 数组 | `[]` | 只读输入。空数组不创建目录 |
-| `output_root` | 路径或 `null` | `null` | 新会话的产物根目录，只接受绝对路径或 `~/` 开头的路径。会话产物写入 `<output_root>/<user>/<thread>/`；`null` 时根目录为 `<home>/outputs`。已有会话保留创建时的位置。见 [会话与产物](../guides/sessions-and-outputs.md#output-directory) |
-| `entry` | 字符串或省略 | 省略 | `[a-z][a-z0-9_-]{0,63}`。已启用插件里某个编译型子代理的 `name`。省略则装配 Deep Agents 根。见 [入口模式](../guides/integrate/extensions/subagents.md#entry-mode) |
+| `output_root` | 路径或 `null` | `null` | 新会话的产物根目录，只接受绝对路径或 `~/` 开头的路径。会话产物写入 `<output_root>/<user>/<thread>/`；`null` 时根目录为 `<home>/outputs`。已有会话保留创建时的位置。见 [查找会话产物与恢复会话 · 产物目录的位置](../guides/sessions-and-outputs.md#output-directory) |
+| `entry` | 字符串或省略 | 省略 | `[a-z][a-z0-9_-]{0,63}`。已启用插件里某个编译型子代理的 `name`。省略则装配 Deep Agents 根。见 [开发子代理 · 入口模式](../guides/integrate/extensions/subagents.md#entry-mode) |
 
 已有 YAML 使用 `dataagent.workspaces` 时，将字段名改为 `dataagent.input_workspaces`。
 
@@ -57,7 +57,7 @@ dataagent:
     - jobs__get_status
 ```
 
-设 `enabled: false` 可关闭两类检测。修改配置后重启服务或重新创建 SDK 实例。文本复读或第二次工具循环终止时，SDK 抛出 `LoopDetectedError`，REST 流返回 `LOOP_DETECTED`。已完成操作不会重放。触发算法和装配位置见[执行实现](../../development/architecture/execution.md#loop-detection)。
+设 `enabled: false` 可关闭两类检测。修改配置后重启服务或重新创建 SDK 实例。文本复读或第二次工具循环终止时，SDK 抛出 `LoopDetectedError`，REST 流返回 `LOOP_DETECTED`。已完成操作不会重放。触发算法和装配位置见[一轮任务如何执行 · 复读与循环检测](../../development/architecture/execution.md#loop-detection)。
 
 <a name="model-settings"></a>
 
@@ -76,7 +76,7 @@ dataagent:
 
 没有 `response_format`。模型固定走 Chat Completions（`use_responses_api=False`）。`temperature`、`max_tokens` 和 `extra_body` 只在写了的时候传给客户端。
 
-启动只展开 `model` 指向的那一组环境引用。其他模型保留原文，到 `get_model` 时再用启动快照展开。取值顺序见[环境变量](cli-and-environment.md#environment-variables)。
+启动只展开 `model` 指向的那一组环境引用。其他模型保留原文，到 `get_model` 时再用启动快照展开。取值顺序见[命令与环境变量 · 环境变量](cli-and-environment.md#environment-variables)。
 
 ## `plugins`
 
@@ -117,7 +117,7 @@ dataagent:
 | `auth_token` | 字符串或省略 | 省略 | Bearer 令牌。进入错误信息脱敏 |
 | `timeout_seconds` | 数或省略 | 省略 | 大于 0。省略时用 `dataagent.limits.timeout_seconds` |
 
-远端对话按本地 `thread_id` 分开。声明和调用约定见 [A2A](a2a.md)。
+远端对话按本地 `thread_id` 分开。声明和调用约定见 [A2A 参考](a2a.md)。
 
 ## `semantic`
 
@@ -140,7 +140,7 @@ dataagent:
 
 ## 合并
 
-本节给出规则速查。[配置操作的完整例子](../guides/configuration.md#优先级)逐一列出文件内容、依赖顺序、最终参数及每个值的来源。
+本节给出规则速查。[配置加载顺序与覆盖规则 · 完整例子，从五个来源算出最终结果](../guides/configuration-merge.md#configuration-merge-example)逐一列出文件内容、依赖顺序、最终参数及每个值的来源。
 
 ### 文件选择
 

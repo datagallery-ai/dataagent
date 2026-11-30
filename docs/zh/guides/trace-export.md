@@ -2,9 +2,9 @@
 <a name="trace-opentelemetry"></a>
 <a name="otlp-live-export"></a>
 
-# 轨迹实时导出（OTLP）
+# 实时导出执行轨迹
 
-DataAgent 默认在根执行结束后保存本地 OTLP JSON。读取文件、查看调用树和准备评测数据的方法见[轨迹文件与评测框架对接](trace-evaluation.md)。需要统一收集多个进程或机器的运行记录时，再配置本页的实时出口；开启后仍会保存本地文件。
+DataAgent 默认在根执行结束后保存本地 OTLP JSON。读取文件、查看调用树和准备评测数据的方法见[用执行轨迹对接评测框架](trace-evaluation.md)。需要统一收集多个进程或机器的运行记录时，再配置本页的实时出口；开启后仍会保存本地文件。
 
 <a name="otlp"></a>
 <a name="otlp-overview"></a>
@@ -18,7 +18,7 @@ OpenTelemetry（简称 OTel）定义观测数据的采集与交换方式。OTLP 
 | 本地文件 | 根执行结束、tracer 完成收尾后 | 一份完整的 OTLP `ExportTraceServiceRequest` JSON 请求体 |
 | 实时导出 | 配置接收地址后，各 Span 结束时 | HTTP POST，二进制 Protobuf，`Content-Type: application/x-protobuf` |
 
-这两个出口传送执行轨迹，`backend.log` 和 `tui.log` 仍按[日志说明](troubleshooting.md)写入本地日志目录。只消费本地文件时，不需要额外部署接收服务。
+这两个出口传送执行轨迹，`backend.log` 和 `tui.log` 仍按[故障排查](troubleshooting.md)写入本地日志目录。只消费本地文件时，不需要额外部署接收服务。
 
 <a name="platform-receivers"></a>
 <a name="configure-dataagent"></a>
@@ -83,7 +83,7 @@ service:
 2. 找到同一轮本地 JSON，以 `langsmith.metadata.dataagent_trace_id` 和 `langsmith.metadata.dataagent_run_id` 对照两端。文件会按原生运行 ID 统一 Trace ID、父子关系和最终错误状态；实时数据没有这一步整理，两端 OTLP ID 或父子关系可能不同。
 3. 只有本地文件时，核对后端进程环境、完整 URL、HTTP 协议、认证和网络。看到 `OTLP_EXPORTER_INIT_ERROR` 时先查导出器配置；传输报错查后端日志和接收端记录。
 
-本地文件名、AG-UI 轮次号与 A2A Task ID 的对应关系见[执行 Trace](../../development/architecture/execution-traces.md#trace-correlation)。
+本地文件名、AG-UI 轮次号与 A2A Task ID 的对应关系见[执行轨迹与 OTLP 文件格式 · 如何关联到一次请求](../../development/architecture/execution-traces.md#trace-correlation)。
 
 <a name="import-json"></a>
 <a name="把历史-trace-文件导入接收端"></a>

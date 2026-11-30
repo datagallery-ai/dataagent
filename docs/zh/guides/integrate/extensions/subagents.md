@@ -1,4 +1,4 @@
-# 子代理
+# 开发子代理
 
 子代理是插件清单 `subagents` 引用的一份 YAML。模型通过内置 `task` 工具把子任务交给它。
 
@@ -13,7 +13,7 @@ description: Handle focused research and file inspection.
 system_prompt_file: prompts/general-purpose.md
 ```
 
-描述可直接填写或从文件读取。提示使用相对插件根的 `system_prompt_file`。名称、路径和字段限制见[子代理声明](../../../reference/extension-schema.md#subagent-declaration)。
+描述可直接填写或从文件读取。提示使用相对插件根的 `system_prompt_file`。名称、路径和字段限制见[插件与扩展配置参考 · 子代理 YAML](../../../reference/extension-schema.md#subagent-declaration)。
 
 ## 继承
 
@@ -54,9 +54,9 @@ system_prompt_file: prompts/general-purpose.md
 
 ### 编译型子代理
 
-`kind: compiled` 引用 Python 图工厂，例如 [nl2sql](../../../../../dataagent/plugins/nl2sql/subagents/nl2sql.yaml)。编译型子代理自行设置提示、模型和工具，字段限制见[子代理声明](../../../reference/extension-schema.md#subagent-declaration)。
+`kind: compiled` 引用 Python 图工厂，例如 [nl2sql](../../../../../dataagent/plugins/nl2sql/subagents/nl2sql.yaml)。编译型子代理自行设置提示、模型和工具，字段限制见[插件与扩展配置参考 · 子代理 YAML](../../../reference/extension-schema.md#subagent-declaration)。
 
-签名是 `factory(params, services)`。`params` 是 `plugins.config.<plugin-id>`（不含 `run_hooks`）。`services` 的类型是 `dataagent.SubagentServices`，只有四个字段：`get_model`（按别名取模型）、`semantic_client`（未配置语义服务时为空）、`outputs_dir`（当前会话的 `outputs/`，没有会话时为空；工厂可以在这里写主代理能读取的结果文件）、`run_hooks`（本插件的编译工作流 Hook，见 [扩展声明](../../../reference/extension-schema.md#compiled-workflow-hook)）。
+签名是 `factory(params, services)`。`params` 是 `plugins.config.<plugin-id>`（不含 `run_hooks`）。`services` 的类型是 `dataagent.SubagentServices`，只有四个字段：`get_model`（按别名取模型）、`semantic_client`（未配置语义服务时为空）、`outputs_dir`（当前会话的 `outputs/`，没有会话时为空；工厂可以在这里写主代理能读取的结果文件）、`run_hooks`（本插件的编译工作流 Hook，见 [插件与扩展配置参考 · 编译工作流 Hook](../../../reference/extension-schema.md#compiled-workflow-hook)）。
 
 工厂返回以下之一：
 
@@ -71,7 +71,7 @@ system_prompt_file: prompts/general-purpose.md
 
 `dataagent.entry` 设成某个编译型子代理的 `name` 时，装配不再创建 Deep Agents 根图，只把这个编译型入口包进同一层壳。每个编译型入口走同一层壳，宿主不按入口名重建插件图。
 
-工厂返回已可运行的 Runnable。它从状态读入 `messages`，将要写入 Checkpoint 的消息放入返回值的 `messages`。插件内部执行由 Runnable 管理。宿主封装和事件转发的实现见[执行过程](../../../../development/architecture/execution.md)。
+工厂返回已可运行的 Runnable。它从状态读入 `messages`，将要写入 Checkpoint 的消息放入返回值的 `messages`。插件内部执行由 Runnable 管理。宿主封装和事件转发的实现见[一轮任务如何执行](../../../../development/architecture/execution.md)。
 
 ```yaml
 dataagent:
@@ -83,7 +83,7 @@ dataagent:
 限制：
 
 - 只接受带 `runnable` 的编译型子代理。
-- `dataagent.hooks`、`limits.model_calls_per_agent` / `limits.tool_calls_per_agent`、`input_workspaces`，以及插件里的 Skill、工具（含 MCP）、`system_prompt`、其他子代理和根中间件，仍按原路径编译或留在配置里，不装进入口图，也不因此报错。`limits.timeout_seconds` 仍约束宿主执行阶段；A2A 排队等时限边界见 [配置参考](../../../reference/configuration.md#dataagent)。
+- `dataagent.hooks`、`limits.model_calls_per_agent` / `limits.tool_calls_per_agent`、`input_workspaces`，以及插件里的 Skill、工具（含 MCP）、`system_prompt`、其他子代理和根中间件，仍按原路径编译或留在配置里，不装进入口图，也不因此报错。`limits.timeout_seconds` 仍约束宿主执行阶段；A2A 排队等时限边界见 [配置字段速查 · dataagent](../../../reference/configuration.md#dataagent)。
 - 不要用同一个 `thread_id` 在 Deep Agents 根和入口图之间恢复。两边的 Checkpoint 状态形状不同，根图还有 `messages` 以外的通道。
 - 只保证异步调用（`ainvoke`、`astream`）。nl2sql 这类只实现了 async 的 Runnable，同步 `invoke` / `stream` 可能失败。
 - 名字在插件工厂之前对照声明核对。写错的名字不会被某个工厂的参数错误盖住。MCP 连接和全部插件工厂仍会执行；名字对上之后，工厂失败仍使这次装配失败。REST 在初始化对话引擎时发现 MCP 工具，发现失败时引擎不就绪。

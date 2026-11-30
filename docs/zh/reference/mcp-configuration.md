@@ -1,6 +1,6 @@
 # MCP 配置参考
 
-DataAgent 从 DataAgent Home 和已启用插件根目录中的 `.mcp.yaml` 读取宿主 MCP 配置。文件使用严格 YAML 1.2。使用步骤见 [MCP 接入指南](../guides/integrate/extensions/mcp.md)，三种传输的配置模板见 [mcp.full.yaml](../../../examples/mcp/mcp.full.yaml)。
+DataAgent 从 DataAgent Home 和已启用插件根目录中的 `.mcp.yaml` 读取宿主 MCP 配置。文件使用严格 YAML 1.2。使用步骤见 [连接 MCP 服务](../guides/integrate/extensions/mcp.md)，三种传输的配置模板见 [mcp.full.yaml](../../../examples/mcp/mcp.full.yaml)。
 
 <a name="top-level"></a>
 
@@ -41,7 +41,7 @@ DataAgent 从 DataAgent Home 和已启用插件根目录中的 `.mcp.yaml` 读�
 
 ## 环境与路径
 
-`$env{NAME}` 在读取 `.mcp.yaml` 后、校验字段前展开，可用于程序路径、子进程环境、请求头等值。缺少引用变量会导致运行时准备失败。环境来源与产品设置一致，由启动进程的非空值覆盖所选环境文件，后者默认为 Home `.env`，也可以用 `--env-file` 指定。插件旁的 `.env` 不会自动加载。详见 [环境变量参考](cli-and-environment.md#environment-variables)。
+`$env{NAME}` 在读取 `.mcp.yaml` 后、校验字段前展开，可用于程序路径、子进程环境、请求头等值。缺少引用变量会导致运行时准备失败。环境来源与产品设置一致，由启动进程的非空值覆盖所选环境文件，后者默认为 Home `.env`，也可以用 `--env-file` 指定。插件旁的 `.env` 不会自动加载。详见 [命令与环境变量 · 环境变量](cli-and-environment.md#environment-variables)。
 
 `mcp.full.yaml` 是模板。将选中的服务配置合并到实际的 `.mcp.yaml`，并使用可达端点和匹配的凭据后，再启动服务。
 
@@ -55,4 +55,4 @@ DataAgent 从 DataAgent Home 和已启用插件根目录中的 `.mcp.yaml` 读�
 
 一次工具发现的总时限取 20 秒与 `dataagent.limits.timeout_seconds` 中的较小值。调用工具时，适配器也使用该配置字段设置连接传输的等待时限。
 
-配置或发现错误的排查方式见 [MCP 接入指南](../guides/integrate/extensions/mcp.md#discovery-and-refresh)。
+配置或发现错误的排查方式见 [连接 MCP 服务 · 发现、更新与调用](../guides/integrate/extensions/mcp.md#discovery-and-refresh)。

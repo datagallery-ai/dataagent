@@ -1,10 +1,10 @@
-# Web 工作台
+# 用 Web 工作台提问
 
 在浏览器中提问、恢复会话和查看产物。Web 工作台与终端客户端可以连接同一个 Server。
 
 ## 启动
 
-按[源码部署指南](deploy-source.md)准备仓库。安装依赖并配置模型后，在仓库根目录运行：
+按[选择安装方式](deploy-source.md)准备仓库。安装依赖并配置模型后，在仓库根目录运行：
 
 ```bash
 npm run build:web
@@ -31,20 +31,20 @@ API_PROXY_TARGET=http://127.0.0.1:8791 npm run start:web
 
 ## 通过反向代理访问
 
-通过反向代理、域名或通配地址访问 Web 时，在 Web 进程环境中将 `DATAAGENT_WEB_ORIGIN` 设为浏览器实际访问的 Origin，例如 `https://data.example.com`。Web 用它验证浏览器错误上报的来源，并将收到的报告写入 `web.log`。上报额度和校验规则见[日志与诊断](../../development/architecture/observability.md)。
+通过反向代理、域名或通配地址访问 Web 时，在 Web 进程环境中将 `DATAAGENT_WEB_ORIGIN` 设为浏览器实际访问的 Origin，例如 `https://data.example.com`。Web 用它验证浏览器错误上报的来源，并将收到的报告写入 `web.log`。上报额度和校验规则见[可观测性](../../development/architecture/observability.md)。
 
 ## 提问
 
 1. 打开 `/data-tasks`，输入并发送问题。
 2. 要继续之前的对话，在会话列表中选择对应会话。要停止当前执行，使用对话区的停止按钮。
-3. 打开任务控制台查看当前会话的产物。同一会话和文件也能在 [TUI](tui.md) 中查看。
+3. 打开任务控制台查看当前会话的产物。同一会话和文件也能在 [在终端使用 DataAgent](tui.md) 中查看。
 
-模型、插件和会话输入目录由 Server 提供。需要修改设置时参阅[配置指南](configuration.md)。会话、文件预览和取消的契约见 [REST 参考](../reference/rest-api.md#sessions-and-runs)。
+模型、插件和会话输入目录由 Server 提供。需要修改设置时参阅[配置模型并验证首次调用](configuration.md)。会话、文件预览和取消的契约见 [REST API 参考 · 会话与运行](../reference/rest-api.md#sessions-and-runs)。
 
 <a name="troubleshooting"></a>
 
 ## 排查
 
 - 页面打不开时，确认 Web 进程仍在运行，使用启动器打印的地址。
-- 代理请求返回 `502` 时，检查 Web 进程能否访问所配置的 Server。应直接在 Server 地址上请求 `/healthz` 和 `/ready`。`/ready` 返回 `503` 时，参照[启动诊断](troubleshooting.md#startup)。
-- 旧面板可能请求尚未实现的资源并收到 `404`。当前支持的操作见[能力全览](../concepts/capabilities.md)。
+- 代理请求返回 `502` 时，检查 Web 进程能否访问所配置的 Server。应直接在 Server 地址上请求 `/healthz` 和 `/ready`。`/ready` 返回 `503` 时，参照[故障排查 · 启动](troubleshooting.md#startup)。
+- 旧面板可能请求尚未实现的资源并收到 `404`。当前支持的操作见[支持的能力与启用条件](../concepts/capabilities.md)。

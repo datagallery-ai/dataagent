@@ -1,6 +1,6 @@
-# Python API
+# Python API 参考
 
-安装 DataAgent 后使用 `import dataagent`。包版本可查 `dataagent.__version__`。模型和图相关的模块按需导入。调用示例见 [Python SDK](../guides/integrate/sdk.md)。
+安装 DataAgent 后使用 `import dataagent`。包版本可查 `dataagent.__version__`。模型和图相关的模块按需导入。调用示例见 [用 Python SDK 调用 Agent](../guides/integrate/sdk.md)。
 
 接口分三层。先用公开 SDK；只有在写宿主服务或需要原生 LangGraph 图时，才用后两层。
 
@@ -23,7 +23,7 @@
 | `PreparedRuntime` | `prepare_runtime` 的结果：设置、路径和扩展位置。只读，不要自己构造 |
 | `create_agent` | 由 `PreparedRuntime` 创建 `Agent`。唯一推荐的创建方式 |
 | `Agent` | `create_agent` 的返回类型。用于类型标注，不要自己构造 |
-| `load_mcp_tools` | 加载已配置的 MCP 服务工具。无配置时返回空列表，使用方法见 [MCP](../guides/integrate/extensions/mcp.md) |
+| `load_mcp_tools` | 加载已配置的 MCP 服务工具。无配置时返回空列表，使用方法见 [连接 MCP 服务](../guides/integrate/extensions/mcp.md) |
 | `AgentContext` | 工具里 `ToolRuntime[AgentContext]` 的上下文类型：配置的模型、语义客户端、插件配置 |
 | [`SemanticServiceClient`](#semantic-client) | SemanticLayer HTTP 客户端：元数据查询、语义召回与实体检索 |
 | `collect_model_stream(model, messages, **kwargs)` | 以流式调用模型并合成一条完整消息，保留工具调用、推理和用量。插件里调用 `AgentContext.get_model()` 返回的模型时用它 |
@@ -31,10 +31,10 @@
 | `ConfigurationLoadError` | 配置文件不存在、不是合法 YAML 或校验失败。`ValueError` 的子类 |
 | `DataAgentError` | DataAgent 诊断异常的基类，字段包括 `source`、`component`、`fact`、`trace_id`。`ConfigurationLoadError`、`LoopDetectedError`、`A2ACallError` 都继承它，并保留各自的内置基类（`ValueError`、`RuntimeError`）。语义服务客户端也抛出它 |
 | `LoopDetectedError` | 循环检测终止本轮。`kind` 说明是文本复读还是工具循环 |
-| `safe_error` | 把异常渲染成 `{"code", "message"}`：去掉已知密钥和终端控制符，消息截断到 1500。`code` 的取值见 [事件](events.md) |
+| `safe_error` | 把异常渲染成 `{"code", "message"}`：去掉已知密钥和终端控制符，消息截断到 1500。`code` 的取值见 [AG-UI 事件与运行契约](events.md) |
 | `read_yaml` | 从指定路径读取严格 YAML 配置 |
-| `HITLHandler`、`HITLContext`、`HITLState`、`InteractionRequest`、`TriggerDecision`、`ResumeDecision` | 人工反馈的扩展接口，见[人工交互 API](#hitl-api)；使用步骤见[人工交互与恢复](../guides/integrate/extensions/hitl.md) |
-| `MCPConfig`、`MCPInfrastructureError` | 数据网关的 MCP SQL 连接参数类型和基础设施异常，见 [MCP SQL 连接](../guides/integrate/extensions/mcp.md) |
+| `HITLHandler`、`HITLContext`、`HITLState`、`InteractionRequest`、`TriggerDecision`、`ResumeDecision` | 人工反馈的扩展接口，见[人工交互 API](#hitl-api)；使用步骤见[实现人工交互与恢复](../guides/integrate/extensions/hitl.md) |
+| `MCPConfig`、`MCPInfrastructureError` | 数据网关的 MCP SQL 连接参数类型和基础设施异常，见 [连接 MCP 服务 · 区分 NL2SQL 的 MCP 数据库连接](../guides/integrate/extensions/mcp.md#nl2sql-mcp) |
 | `build_sql_service`、`check_engine_driver`、`check_read_only_sql`、`check_sql` | 构建 SQL 服务、检查引擎依赖和 SQL 的数据网关接口 |
 | `recall_database`、`RecallOptions`、`RecallError` | SQLite 数据库探索的异步入口、选项和错误类型 |
 
@@ -51,7 +51,7 @@
 | `init_home` | `False` | `True` 时创建 Home 模板，不覆盖已有文件 |
 | `session_id` | `None` | 验证指定会话已存在且属于当前用户。Agent 的调用仍使用 `configurable.thread_id` 选会话 |
 
-输入目录从所选 YAML 的 `dataagent.input_workspaces` 读取。宿主可在创建 Agent 时显式指定，见[宿主接口](#host-api)。环境取值见[环境变量参考](cli-and-environment.md#environment-variables)。
+输入目录从所选 YAML 的 `dataagent.input_workspaces` 读取。宿主可在创建 Agent 时显式指定，见[宿主接口](#host-api)。环境取值见[命令与环境变量 · 环境变量](cli-and-environment.md#environment-variables)。
 
 <a name="create-agent"></a>
 
@@ -83,8 +83,8 @@ create_agent(runtime, *, model=None, checkpointer=None, session=None,
 | 上下文管理器 | `with` 退出时调用 `close`，`async with` 退出时等待 `aclose` |
 
 - 不同 `thread_id` 可以并发。同一 `thread_id` 上的重叠调用会报错。
-- `stream()` 在调用时准备会话并校验路径。同步和异步流都在迭代时持续占用会话，流结束、出错或关闭时释放。提前停止见[流的关闭示例](../guides/integrate/sdk.md#close-stream)。
-- `output_dir` 在首次绑定会话时生效。之后沿用原目录，路径约束见[会话与产物](../guides/sessions-and-outputs.md)。
+- `stream()` 在调用时准备会话并校验路径。同步和异步流都在迭代时持续占用会话，流结束、出错或关闭时释放。提前停止见[用 Python SDK 调用 Agent · 提前结束事件流](../guides/integrate/sdk.md#close-stream)。
+- `output_dir` 在首次绑定会话时生效。之后沿用原目录，路径约束见[查找会话产物与恢复会话](../guides/sessions-and-outputs.md)。
 - 每个会话缓存独立的图和上下文，本 Agent 实例共享模型客户端。图缓存目标大小为 32，只淘汰空闲图，优先淘汰最久未用的图。若活跃会话较多，缓存可暂时超过该值。对话历史由 checkpointer 保存，Trace 由会话图按轮记录。
 
 <a name="agent-context"></a>
@@ -119,7 +119,7 @@ create_agent(runtime, *, model=None, checkpointer=None, session=None,
 | `diagnostic_traceback(error, secrets=())` | 返回完整的脱敏堆栈，用于诊断日志，不作为公开错误响应 |
 | `log_context` | 宿主用 ContextVar 绑定 `requestId`、`threadId`、`runId` 等关联字段，结束后重置 token |
 | `OPAQUE_ID_PATTERN` | 客户端给的 ID（`threadId`、`runId`、用户）的正则：`[A-Za-z0-9][A-Za-z0-9_-]{0,127}`。宿主校验请求时用它 |
-| `ERROR_CODES` | 用于 `safe_error` 和 [AG-UI RUN_ERROR](events.md#errors) 的固定错误码。异常类可通过 `error_code` 指定集合内的值 |
+| `ERROR_CODES` | 用于 `safe_error` 和 [AG-UI 事件与运行契约 · 失败](events.md#errors) 的固定错误码。异常类可通过 `error_code` 指定集合内的值 |
 | `ServerSettings` | 监听地址和端口的校验模型 |
 | `opaque_id(value, label)` | 校验并返回符合 `OPAQUE_ID_PATTERN` 的 ID |
 | `log_event(...)` / `safe_interrupt_fields(...)` | 记录结构化事件，或对人工交互字段递归脱敏 |
@@ -130,7 +130,7 @@ create_agent(runtime, *, model=None, checkpointer=None, session=None,
   - `session` 指定默认会话，必须是当前 Home 和用户下的标准会话路径，否则立即报错。
   - `input_workspaces=None` 时，新会话用配置默认值，已有会话沿用保存值；显式元组（包括 `()`）必须和已有绑定的路径及顺序一致。名称不参与比较。
   - `extension_revision` 是上面 `extension_revision(runtime)` 的值，用来让 Skill 缓存跟随扩展刷新。
-- `runtime.paths.open_session(thread_id, *, create, output_dir=None, input_workspaces=None)`：登记或恢复会话，返回 `(SessionPaths, workspaces)`，可传给上面两个参数。`create=False` 时会话不存在返回 `None`。目录规则见 [会话与产物](../guides/sessions-and-outputs.md)。
+- `runtime.paths.open_session(thread_id, *, create, output_dir=None, input_workspaces=None)`：登记或恢复会话，返回 `(SessionPaths, workspaces)`，可传给上面两个参数。`create=False` 时会话不存在返回 `None`。目录规则见 [查找会话产物与恢复会话](../guides/sessions-and-outputs.md)。
 - `agent.as_agui(name="dataagent", **kwargs)`：创建 AG-UI 适配器，执行 `run(input)` 时按 `input.thread_id` 选择会话。每个请求用新的适配器。
 - `agent.graph_for(thread_id)`：取得已有会话的原生图，例如读状态 `graph_for(t).aget_state(config)`。会话不存在时抛出 `ValueError`。`agent.graph` 是默认会话的图，首次访问会创建默认会话。
 
@@ -168,7 +168,7 @@ build_graph(runtime, *, checkpointer=None, model=None, session=None,
 
 ## SemanticLayer 客户端
 
-`SemanticServiceClient` 从 `dataagent` 导入，是独立的同步 HTTP 客户端，不属于宿主或低层图接口。配置连接、证书并用自然语言验证服务，见 [SemanticLayer 接入](../guides/integrate/extensions/semantic-service.md)。
+`SemanticServiceClient` 从 `dataagent` 导入，是独立的同步 HTTP 客户端，不属于宿主或低层图接口。配置连接、证书并用自然语言验证服务，见 [连接语义层服务](../guides/integrate/extensions/semantic-service.md)。
 
 ### 构造与所有权
 
@@ -182,7 +182,7 @@ build_graph(runtime, *, checkpointer=None, model=None, session=None,
 
 `from_settings` 接收已解析的 `SemanticSettings`，使用其中的地址、Basic 认证、超时、TLS 和场景配置。直接调用 `SemanticServiceClient(base_url, ...)` 时，服务端证书校验默认开启（`verify=True`）；通过 `from_settings` 构造时由配置的 `tls` 决定。
 
-配置的 `tls.verify_server` 默认 `false`。此时没有客户端证书和 `ciphers` 时不校验服务端证书。设为 `true` 时使用默认 SSL 上下文，提供 `ca_file` 时用该 CA。`client_cert` 与 `client_key` 必须成对，非空 `ciphers` 传给 `SSLContext.set_ciphers`。字段约束见[语义服务配置](configuration.md#semantic)。
+配置的 `tls.verify_server` 默认 `false`。此时没有客户端证书和 `ciphers` 时不校验服务端证书。设为 `true` 时使用默认 SSL 上下文，提供 `ca_file` 时用该 CA。`client_cert` 与 `client_key` 必须成对，非空 `ciphers` 传给 `SSLContext.set_ciphers`。字段约束见[配置字段速查 · semantic](configuration.md#semantic)。
 
 客户端使用同步 `httpx.Client`。异步工具应将调用放入 `asyncio.to_thread`，避免堵住事件循环。拥有连接的客户端在 `close()` 时拒绝新请求，并等待进行中的同步请求结束再关闭连接池。Basic 凭据及其 Base64 形式进入诊断脱敏列表，日志不应输出原始密钥。
 
@@ -230,7 +230,7 @@ build_graph(runtime, *, checkpointer=None, model=None, session=None,
 
 ## 人工交互 API
 
-使用步骤见[人工交互与恢复](../guides/integrate/extensions/hitl.md)，插件清单的字段与默认值见[人工交互声明](extension-schema.md#hitl-configuration)。本节定义处理器、上下文、中间件与恢复动作，不重复宿主的请求格式；协议入口见 [AG-UI](events.md#hitl) 和 [A2A](a2a.md#a2a-hitl)。
+使用步骤见[实现人工交互与恢复](../guides/integrate/extensions/hitl.md)，插件清单的字段与默认值见[插件与扩展配置参考 · 人工交互配置](extension-schema.md#hitl-configuration)。本节定义处理器、上下文、中间件与恢复动作，不重复宿主的请求格式；协议入口见 [AG-UI 事件与运行契约 · 等待用户回答](events.md#hitl) 和 [A2A 参考 · 原生 HITL 暂停与恢复](a2a.md#a2a-hitl)。
 
 <a name="hitl-handler"></a>
 
@@ -328,7 +328,7 @@ graph = create_deep_agent(
 )
 ```
 
-显式装配需要调用方另行传入系统提示词。跨进程恢复时改用持久化 checkpointer，以同一线程和兼容策略恢复，见[执行与恢复](../../development/architecture/execution.md#hitl-recovery)。
+显式装配需要调用方另行传入系统提示词。跨进程恢复时改用持久化 checkpointer，以同一线程和兼容策略恢复，见[一轮任务如何执行 · 人工反馈的执行与恢复](../../development/architecture/execution.md#hitl-recovery)。
 
 <a name="hitl-resume-actions"></a>
 
@@ -351,7 +351,7 @@ graph = create_deep_agent(
 
 ## A2A
 
-客户端接口 `A2ACaller`、`A2AResult` 和 `A2ACallError` 从 `dataagent.extensions.a2a` 导入。协议行为见 [A2A 参考](a2a.md#outbound)。服务端工厂从 `dataagent.server.a2a` 导入。导入 SDK 或 A2A 客户端不会加载服务端。
+客户端接口 `A2ACaller`、`A2AResult` 和 `A2ACallError` 从 `dataagent.extensions.a2a` 导入。协议行为见 [A2A 参考 · 调用其他 Agent](a2a.md#outbound)。服务端工厂从 `dataagent.server.a2a` 导入。导入 SDK 或 A2A 客户端不会加载服务端。
 
 | 名称 | 给谁 | 作用 |
 | --- | --- | --- |
@@ -361,4 +361,4 @@ graph = create_deep_agent(
 | `create_a2a_server(runtime, *, host, port, auth_token=None, model=None, task_store=None, executor=None)` | 宿主 | 创建独立的 Starlette 应用。可替换模型、任务存储或执行器 |
 | `run_a2a_server(runtime, *, host, port, auth_token=None)` | 宿主 | 用 uvicorn 运行上面的应用。命令行入口是 `dataagent serve-a2a` |
 
-客户端从 Message 或 Task 响应中保留远端会话。不传 `thread_id` 时沿用调用实例的默认会话，可以用 `context_id` 初始化它。显式传入的 `http_client` 仍由调用方关闭。该接口发送文本并等待响应。结构化人工反馈通过[直接 JSON-RPC](a2a.md#a2a-hitl)提交。远端没有 DataAgent 诊断 metadata 时，任务与会话 ID 仍取自协议结果。将远端注册为 Agent 工具的步骤见[接入指南](../guides/integrate/a2a.md#outbound)。
+客户端从 Message 或 Task 响应中保留远端会话。不传 `thread_id` 时沿用调用实例的默认会话，可以用 `context_id` 初始化它。显式传入的 `http_client` 仍由调用方关闭。该接口发送文本并等待响应。结构化人工反馈通过[A2A 参考 · 原生 HITL 暂停与恢复](a2a.md#a2a-hitl)提交。远端没有 DataAgent 诊断 metadata 时，任务与会话 ID 仍取自协议结果。将远端注册为 Agent 工具的步骤见[用 A2A 连接 Agent 并管理任务 · 让 DataAgent 调用其他 Agent](../guides/integrate/a2a.md#outbound)。

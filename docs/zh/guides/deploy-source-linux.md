@@ -6,9 +6,9 @@
 
 ## 准备环境
 
-需要 Git、uv、Node.js 22.12.0 或更高版本及 npm。后端支持 Python 3.11 和 3.12。若 Node.js 缺失或版本过低，脚本可在确认后用 `apt-get`、`dnf` 或 `yum` 安装。没有相应包管理器时请预装 Node.js。使用内部制品、索引或预装 Python 时，先按[自定义镜像部署](deploy-mirrors.md)设置下载源。
+需要 Git、uv、Node.js 22.12.0 或更高版本及 npm。后端支持 Python 3.11 和 3.12。若 Node.js 缺失或版本过低，脚本可在确认后用 `apt-get`、`dnf` 或 `yum` 安装。没有相应包管理器时请预装 Node.js。使用内部制品、索引或预装 Python 时，先按[在 Linux 使用自定义下载源部署](deploy-mirrors.md)设置下载源。
 
-在 WSL 2 中运行时，先检查[WSL 2 资源建议](deploy-source.md#wsl2-sizing)。
+在 WSL 2 中运行时，先检查[选择安装方式 · WSL 2 资源建议](deploy-source.md#wsl2-sizing)。
 
 <a name="linux-deploy"></a>
 
@@ -22,7 +22,7 @@ cd dataagent
 
 部署完成后，Web 和 Server 在独立的后台进程组运行。关闭终端或按 Ctrl+C 退出日志跟随时，后台进程会继续运行。TUI 构建完成后可用 `./deploy.sh tui` 单独启动。
 
-在仓库根目录 `.env` 填写 `LLM_MODEL`、`LLM_BASE_URL` 和 `LLM_API_KEY`，执行 `./deploy.sh restart`。打开脚本打印的地址，默认是 [http://127.0.0.1:3000/data-tasks](http://127.0.0.1:3000/data-tasks)。按[第一次提问](../quick-start.md#first-question)发送问题，确认收到流式回复。
+在仓库根目录 `.env` 填写 `LLM_MODEL`、`LLM_BASE_URL` 和 `LLM_API_KEY`，执行 `./deploy.sh restart`。打开脚本打印的地址，默认是 [http://127.0.0.1:3000/data-tasks](http://127.0.0.1:3000/data-tasks)。按[完成第一次提问 · 3. 跑通第一个问题](../quick-start.md#first-question)发送问题，确认收到流式回复。
 
 <a name="managed-configuration"></a>
 
@@ -67,4 +67,4 @@ cd dataagent
 
 ## 查看部署日志
 
-`./deploy.sh logs` 同时跟随受管服务的日志。要按故障现象定位 Server、Web 或 TUI 的日志和请求 ID，见[故障排查](troubleshooting.md)。通过反向代理访问工作台时，见 [Web 浏览器错误上报](web.md#web-origin)。
+`./deploy.sh logs` 同时跟随受管服务的日志。要按故障现象定位 Server、Web 或 TUI 的日志和请求 ID，见[故障排查](troubleshooting.md)。通过反向代理访问工作台时，见 [用 Web 工作台提问 · 通过反向代理访问](web.md#web-origin)。

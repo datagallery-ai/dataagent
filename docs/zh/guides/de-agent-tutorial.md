@@ -1,8 +1,8 @@
 <a name="de-agent-tutorial"></a>
 
-# de-agent 数据工程：生成建表与加列 SQL
+# 根据元数据生成建表与加列 SQL
 
-在已有企业元数据上完成一项数据工程任务：召回来源表证据，确认业务口径，生成建表与 INSERT 文件；或读取已存在表及其 INSERT，生成加列修改。相比[主子代理数据分析](nl2sql-parent.md)，本案例交付的是 SQL 文件，不以 CSV 查询结果为目标。
+在已有企业元数据上完成一项数据工程任务：召回来源表证据，确认业务口径，生成建表与 INSERT 文件；或读取已存在表及其 INSERT，生成加列修改。相比[比较各地区销售额并生成报告](nl2sql-parent.md)，本案例交付的是 SQL 文件，不以 CSV 查询结果为目标。
 
 <a name="prerequisites"></a>
 
@@ -10,7 +10,7 @@
 
 需要可用的模型、已经部署的 SemanticLayer，以及该服务中已登记且可召回的来源表、字段与业务描述。新建表任务还需要目标库的命名规范；加列任务需要**已存在目标表的元数据和原 INSERT**，原 SQL 缺失时由使用者提供。
 
-本页使用现有服务，不提供虚构的元数据导入接口，也不自动创建源表。先按 [SemanticLayer 接入](integrate/extensions/semantic-service.md)确认连接。下面的 `source_db.source_table`、`target_db`、目标表及新列名称都是示例标识，使用前替换为部署中真实且有权限使用的对象。示例日期、字段和目标表名均为虚构值；不要在文档、截图或共享轨迹中填写真实凭据、内部地址或业务数据。
+本页使用现有服务，不提供虚构的元数据导入接口，也不自动创建源表。先按 [连接语义层服务](integrate/extensions/semantic-service.md)确认连接。下面的 `source_db.source_table`、`target_db`、目标表及新列名称都是示例标识，使用前替换为部署中真实且有权限使用的对象。示例日期、字段和目标表名均为虚构值；不要在文档、截图或共享轨迹中填写真实凭据、内部地址或业务数据。
 
 de-agent 的默认 NL2SQL 链为 `perceptor → generator → validator → reflector`，只生成 SQL，没有 `executor` / `selector`，不要求安装 Spark/Hive 执行驱动。但 de-agent 另有 DataOps 探查、试算和校验工具，不能据此把整个插件视为永不执行 SQL。本案例显式关闭 DataOps，聚焦生成文件与静态检查；生产试算需另行配置和验证。
 
@@ -18,7 +18,7 @@ de-agent 的默认 NL2SQL 链为 `perceptor → generator → validator → refl
 
 ## 准备独立 Home 与配置
 
-按[源码环境准备](deploy-source-manual.md)安装 Python 依赖。在仓库根目录，为本例选一个新 Home，并从已有样例开始：
+按[手动源码部署](deploy-source-manual.md)安装 Python 依赖。在仓库根目录，为本例选一个新 Home，并从已有样例开始：
 
 ```bash
 export DATAAGENT_HOME="$(mktemp -d)"
@@ -70,9 +70,9 @@ server:
 | `sql_checkers.dataops_validation_enabled: false` | 明确只做本例的静态交付检查；默认是 `true`，DataOps 总开关关闭时也会禁用该阶段 |
 | `data_task_ir` | 两个开关默认均为 `false`，不是完成基本建表任务的必需条件；按需启用见后文 |
 
-模型连接放在根 `models`，语义连接放在根 `semantic`；产品文件覆盖插件业务默认值。不要手工把 NL2SQL 改成执行链。默认链、Hook 和参数来源见[插件说明](../../../dataagent/plugins/de-agent/README.md)及[配置合并](configuration.md#优先级)。
+模型连接放在根 `models`，语义连接放在根 `semantic`；产品文件覆盖插件业务默认值。不要手工把 NL2SQL 改成执行链。默认链、Hook 和参数来源见[插件说明](../../../dataagent/plugins/de-agent/README.md)及[配置模型并验证首次调用 · 配置合并与优先级](configuration.md#优先级)。
 
-在仓库根目录 `.env` 中准备 `LLM_MODEL`、`LLM_BASE_URL`、`LLM_API_KEY`、`SEMANTIC_BASE_URL`。服务要求 Basic 认证或专用场景时，按 [SemanticLayer 配置](integrate/extensions/semantic-service.md#配置)补充对应字段。启动进程中非空的同名环境变量优先于此文件。
+在仓库根目录 `.env` 中准备 `LLM_MODEL`、`LLM_BASE_URL`、`LLM_API_KEY`、`SEMANTIC_BASE_URL`。服务要求 Basic 认证或专用场景时，按 [连接语义层服务 · 配置](integrate/extensions/semantic-service.md#配置)补充对应字段。启动进程中非空的同名环境变量优先于此文件。
 
 <a name="start"></a>
 
@@ -85,7 +85,7 @@ uv run --no-sync dataagent serve \
   --config "$DATAAGENT_HOME/config.yaml" --env-file .env
 ```
 
-监听地址来自 YAML 的 `server`；端口被占用时修改这份配置并同步调整客户端 URL。在另一个终端按 [TUI 指南](tui.md#connect-server)准备客户端，然后连接：
+监听地址来自 YAML 的 `server`；端口被占用时修改这份配置并同步调整客户端 URL。在另一个终端按 [在终端使用 DataAgent · 连接已有 Server](tui.md#connect-server)准备客户端，然后连接：
 
 ```bash
 npm run start:tui -- --runtime-url http://127.0.0.1:8790
@@ -164,7 +164,7 @@ npm run start:tui -- --runtime-url http://127.0.0.1:8790
 
 需要记录结构化任务口径时，在所选产品配置中将 `plugins.config.de-agent.data_task_ir.enabled` 改成 `true`；需要生成 SQL 前口径复核时，再启用 `enable_ir_caliber_review: true`。这些是现有可选能力，默认关闭。
 
-de-agent 清单已经启用 HITL 策略，基本案例也可能在澄清问题或交付确认处暂停；在 TUI 回答当前问题后继续，不要把等待输入当成运行失败。业务开关、清单策略与恢复方式统一见 [de-agent 人工反馈](integrate/extensions/de-agent-hitl.md)，本例不重复整套参数。
+de-agent 清单已经启用 HITL 策略，基本案例也可能在澄清问题或交付确认处暂停；在 TUI 回答当前问题后继续，不要把等待输入当成运行失败。业务开关、清单策略与恢复方式统一见 [示例：为 de-agent 的 SQL 任务加入人工复核](integrate/extensions/de-agent-hitl.md)，本例不重复整套参数。
 
 <a name="logs-and-traces"></a>
 
@@ -172,7 +172,7 @@ de-agent 清单已经启用 HITL 策略，基本案例也可能在澄清问题�
 
 后端诊断在本次 Home 的 `runtime/logs/backend.log`；轨迹在 `runtime/users/default/sessions/<thread>/traces/*.json`。用本轮会话 ID 和日志中的关联 ID 查找，文件名是原生根运行 ID，不是 SQL 文件名。
 
-沿 `dataagent` 根执行检查 `task(metadata-recall)`、元数据工具、DDL 文件工具、`task(nl2sql)` 和检查器的先后关系；从工具结果定位证据和产物。加列案例应看到已有 SQL 的查询与文件修改，不强求新建表的 NL2SQL 委派。具体字段和检索方法见[日志](logs.md)与[轨迹](trace-evaluation.md)。
+沿 `dataagent` 根执行检查 `task(metadata-recall)`、元数据工具、DDL 文件工具、`task(nl2sql)` 和检查器的先后关系；从工具结果定位证据和产物。加列案例应看到已有 SQL 的查询与文件修改，不强求新建表的 NL2SQL 委派。具体字段和检索方法见[查看日志并定位请求](logs.md)与[用执行轨迹对接评测框架](trace-evaluation.md)。
 
 | 现象 | 处理 |
 | --- | --- |

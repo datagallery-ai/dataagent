@@ -1,6 +1,6 @@
 # 命令与环境变量
 
-以下源码命令使用已准备的项目环境，不重新同步依赖；首次准备见 [安装指南](../guides/deploy-mirrors.md#staged-installation)。安装 wheel 后则直接使用其虚拟环境中的 `dataagent` 命令。
+以下源码命令使用已准备的项目环境，不重新同步依赖；首次准备见 [在 Linux 使用自定义下载源部署 · 分阶段安装与原生命令](../guides/deploy-mirrors.md#staged-installation)。安装 wheel 后则直接使用其虚拟环境中的 `dataagent` 命令。
 
 ## `dataagent serve`
 
@@ -53,7 +53,7 @@ uv run --no-sync dataagent serve-a2a \
 
 JSON-RPC 固定在 `/a2a/jsonrpc`，请求头必须是 `A2A-Version: 1.0`。`--config`、`--user`、`--env-file` 的含义与 `serve` 相同。这条命令占用 `<home>/runtime/backend.lock`，不能和 `dataagent serve` 同时使用同一 Home。`dataagent serve` 自己也会挂上同一组 A2A 路由。
 
-调用约定见 [A2A](a2a.md)。
+调用约定见 [A2A 参考](a2a.md)。
 
 SDK 的 `LaunchOptions` 另有 `cwd` 和 `init_home`。默认输入目录由所选 YAML 的 `dataagent.input_workspaces` 指定。CLI 启动使用 `init_home=True`，SDK 默认 `init_home=False`。
 
@@ -81,7 +81,7 @@ uv run --no-sync dataagent history-sql --config path/to/config.yaml
 
 ## TUI
 
-安装 TUI npm 包后，`dataagent-cli` 和 `da` 连接已运行的 Server。源码入口 `npm run start:tui` 可以拉起本机后端。详情见 [DataAgent 包部署](../guides/deploy-packages.md#connect-tui)。下表的本地启动参数适用于源码入口。
+安装 TUI npm 包后，`dataagent-cli` 和 `da` 连接已运行的 Server。源码入口 `npm run start:tui` 可以拉起本机后端。详情见 [独立包部署 · 2. 安装并启动 TUI](../guides/deploy-packages.md#connect-tui)。下表的本地启动参数适用于源码入口。
 
 | 参数 | 作用 |
 | --- | --- |
@@ -105,7 +105,7 @@ uv run --no-sync dataagent history-sql --config path/to/config.yaml
 | `API_PROXY_TARGET` | Web 启动环境 | 单独启动 Web 时，显式 `--config` 只使用该配置文件，缺省的监听值用默认值。未传 `--config` 时，Server 地址依次取 `API_PROXY_TARGET`、Home `config.yaml`、默认地址。`--web-host` 和 `--web-port` 设置 Web 自身的监听地址 |
 | `LLM_MODEL`、`LLM_BASE_URL`、`LLM_API_KEY` | 配置里的 `$env{...}` | 模板和示例使用的三个名字。配置里写成别的 `$env{...}` 时，以那个引用为准 |
 | `DATAAGENT_OTLP_TRACES_ENDPOINT` | 后端进程环境 | 实时 OTLP/HTTP traces 的完整 URL。未设置则只写本地 trace 文件 |
-| `DATAAGENT_OTLP_HEADERS` | 后端进程环境 | 实时导出的请求头，逗号分隔的 `key=value`。接收器配置和测试方法见[Trace 导出](../guides/trace-export.md)。 |
+| `DATAAGENT_OTLP_HEADERS` | 后端进程环境 | 实时导出的请求头，逗号分隔的 `key=value`。接收器配置和测试方法见[实时导出执行轨迹](../guides/trace-export.md)。 |
 | `DATAAGENT_A2A_AUTH_TOKEN` | 后端有效环境 | A2A JSON-RPC 的 Bearer 令牌。`serve` 和 `serve-a2a` 都读。进入日志脱敏 |
 | `DATAAGENT_WEB_ORIGIN` | Web 进程环境 | 浏览器错误上报允许的 Origin，例如 `https://data.example.com`。代理、域名或通配地址部署时指定；不用于配置 Next 到后端的转发 |
 | `DATAAGENT_HISTORY_SQL_CORPUS` | 后端进程环境 | 历史 SQL 语料目录，绝对路径。优先于 `history_sql.corpus_path` |

@@ -16,9 +16,9 @@ npm --version
 uv --version
 ```
 
-安装与运行使用同一环境。Windows 和 WSL 各自安装依赖。若需预装 Python 或使用自定义 npm / Python 索引，先按[镜像配置](deploy-mirrors.md)设置进程变量。在 PowerShell 中用 `$env:NAME = "value"` 设置变量，解释器路径可写成 `C:\Python311\python.exe`。
+安装与运行使用同一环境。Windows 和 WSL 各自安装依赖。若需预装 Python 或使用自定义 npm / Python 索引，先按[在 Linux 使用自定义下载源部署](deploy-mirrors.md)设置进程变量。在 PowerShell 中用 `$env:NAME = "value"` 设置变量，解释器路径可写成 `C:\Python311\python.exe`。
 
-在 WSL 2 中安装前，查看[WSL 2 资源建议](deploy-source.md#wsl2-sizing)。
+在 WSL 2 中安装前，查看[选择安装方式 · WSL 2 资源建议](deploy-source.md#wsl2-sizing)。
 
 <a name="manual-dependencies"></a>
 
@@ -29,7 +29,7 @@ npm install --include=dev
 uv sync --no-dev
 ```
 
-npm 安装 Web 与 TUI 的构建依赖，uv 准备 Python 运行环境。仅运行 Server 时可跳过 npm 安装和前端构建。需要开发工具时执行 `uv sync`。用到视频或其他可选能力时，在同步命令加上对应的 `--extra <name>`。现有环境、切换镜像与可选依赖见[分阶段安装](deploy-mirrors.md#staged-installation)。
+npm 安装 Web 与 TUI 的构建依赖，uv 准备 Python 运行环境。仅运行 Server 时可跳过 npm 安装和前端构建。需要开发工具时执行 `uv sync`。用到视频或其他可选能力时，在同步命令加上对应的 `--extra <name>`。现有环境、切换镜像与可选依赖见[在 Linux 使用自定义下载源部署 · 分阶段安装与原生命令](deploy-mirrors.md#staged-installation)。
 
 <a name="manual-model"></a>
 
@@ -43,7 +43,7 @@ LLM_BASE_URL=https://your-openai-compatible-host/v1
 LLM_API_KEY=replace-with-your-key
 ```
 
-根目录的 `.env` 由 npm 启动器读入进程环境。可以改用 Home 的 `.env` 或启动终端环境。修改模型后重启 Server。文件选择与覆盖规则见[配置速查](configuration.md#files-to-edit)。
+根目录的 `.env` 由 npm 启动器读入进程环境。可以改用 Home 的 `.env` 或启动终端环境。修改模型后重启 Server。文件选择与覆盖规则见[配置模型并验证首次调用 · 配置写在哪里](configuration.md#files-to-edit)。
 
 <a name="manual-start"></a>
 
@@ -62,7 +62,7 @@ npm run start
 uv run --no-sync --env-file .env dataagent serve
 ```
 
-分开运行时，见 [Web 连接已有 Server](web.md#connect-server)和 [TUI 连接已有 Server](tui.md#connect-server)。使用标准启动命令可以验收生产构建，也可持续运行服务。需要浏览器经域名访问时，另行配置反向代理并查看 [Web Origin](web.md#web-origin)。
+分开运行时，见 [用 Web 工作台提问 · 只启动 Web 并连接已有 Server](web.md#connect-server)和 [在终端使用 DataAgent · 连接已有 Server](tui.md#connect-server)。使用标准启动命令可以验收生产构建，也可持续运行服务。需要浏览器经域名访问时，另行配置反向代理并查看 [用 Web 工作台提问 · 通过反向代理访问](web.md#web-origin)。
 
 <a name="manual-verification"></a>
 
@@ -76,6 +76,6 @@ curl -i http://127.0.0.1:8790/ready
 curl -I http://127.0.0.1:3000/data-tasks
 ```
 
-`/healthz` 为 200 表示 Server 进程能响应。`/ready` 为 200 表示对话引擎就绪，返回 503 时查看[启动诊断](troubleshooting.md#startup)。页面可达后按[第一次提问](../quick-start.md#first-question)验证实际模型回复。
+`/healthz` 为 200 表示 Server 进程能响应。`/ready` 为 200 表示对话引擎就绪，返回 503 时查看[故障排查 · 启动](troubleshooting.md#startup)。页面可达后按[完成第一次提问 · 3. 跑通第一个问题](../quick-start.md#first-question)验证实际模型回复。
 
-如需让已启用的插件接管整张图，见[编译型子代理的入口模式](integrate/extensions/subagents.md#entry-mode)。出现其他部署问题时，见[故障排查](troubleshooting.md)。
+如需让已启用的插件接管整张图，见[开发子代理 · 入口模式](integrate/extensions/subagents.md#entry-mode)。出现其他部署问题时，见[故障排查](troubleshooting.md)。

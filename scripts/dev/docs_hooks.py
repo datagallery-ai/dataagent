@@ -20,7 +20,7 @@ LEGACY_PREFIXES = {
 }
 
 LEGACY_PATHS = {
-    "guides/integrate/index.md": "python-guide.md",
+    "guides/integrate/overview.md": "python-guide.md",
     "guides/integrate/sdk.md": "guides/sdk.md",
     "guides/configuration.md": "guides/configuration.md",
     "guides/sessions-and-outputs.md": "guides/sessions-and-outputs.md",

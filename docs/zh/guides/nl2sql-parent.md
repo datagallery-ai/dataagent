@@ -1,8 +1,8 @@
 <a name="nl2sql-parent"></a>
 
-# NL2SQL 查询与主代理分析
+# 比较各地区销售额并生成报告
 
-让主 Agent 把查询交给 `nl2sql`，读取实际 CSV 后继续分析并生成 `regional-sales.md`。SQL 插件和五笔订单数据与[专用查询案例](sqlite-tutorial.md)相同，区别是根 Agent 的任务编排和后续处理。
+让主 Agent 把查询交给 `nl2sql`，读取实际 CSV 后继续分析并生成 `regional-sales.md`。SQL 插件和五笔订单数据与[用自然语言查订单并导出 CSV](sqlite-tutorial.md)相同，区别是根 Agent 的任务编排和后续处理。
 
 <a name="scenario"></a>
 
@@ -20,7 +20,7 @@ TUI 的业务问题 → 主 Agent 规划
 
 ## 先准备环境与公共数据
 
-按[专用查询的环境准备](sqlite-tutorial.md#prepare-environment)准备依赖与根目录 `.env`。模型服务需支持工具调用。执行[不调用模型的公共数据准备](scenarios.md#prepare-sample-data)，在同一终端保留 Home、数据库和 schema 三个变量。本例不依赖 SemanticLayer 或 MCP。
+按[用自然语言查订单并导出 CSV · 准备环境](sqlite-tutorial.md#prepare-environment)准备依赖与根目录 `.env`。模型服务需支持工具调用。执行[选择案例并准备示例数据 · 不调用模型，先准备公共数据](scenarios.md#prepare-sample-data)，在同一终端保留 Home、数据库和 schema 三个变量。本例不依赖 SemanticLayer 或 MCP。
 
 如果已经启动专用查询 Server，先停止它，再重新执行公共准备创建另一个 Home；不要恢复直接入口的旧 Checkpoint。
 
@@ -82,7 +82,7 @@ plugins:
 | `result_files` | 本例省略，执行结果仍写入 CSV | `true` |
 | `model_call_budget` | 本例省略，限制每次 NL2SQL 任务的模型调用数 | `64` |
 
-`models` 定义连接，`dataagent` 选择主 Agent 行为，`plugins.enabled` 决定加载哪些插件，`plugins.config.nl2sql` 决定 SQL 工作流的业务参数。启动时用 `--config` 显式选择这份配置；Home `config.yaml` 不会另行叠加。模型连接的环境引用与插件参数的合并规则见[配置选择和合并](configuration.md#select-participating-files)。
+`models` 定义连接，`dataagent` 选择主 Agent 行为，`plugins.enabled` 决定加载哪些插件，`plugins.config.nl2sql` 决定 SQL 工作流的业务参数。启动时用 `--config` 显式选择这份配置；Home `config.yaml` 不会另行叠加。模型连接的环境引用与插件参数的合并规则见[配置加载顺序与覆盖规则 · 先确定读取哪些文件](configuration-merge.md#select-participating-files)。
 
 <a name="run"></a>
 
@@ -99,7 +99,7 @@ uv run --no-sync dataagent serve \
 
 YAML 未写 `server`，默认监听 `127.0.0.1:8790`。端口已占用时，复制这份 YAML 到独立 Home，设置空闲的 `server.port`，再把 `--config` 和客户端 URL 一起改到对应值。单独换 Home 不会换监听端口。
 
-另开终端连接已启动的 Server，客户端准备见 [TUI 指南](tui.md#connect-server)：
+另开终端连接已启动的 Server，客户端准备见 [在终端使用 DataAgent · 连接已有 Server](tui.md#connect-server)：
 
 ```bash
 npm run start:tui -- --runtime-url http://127.0.0.1:8790
@@ -143,7 +143,7 @@ east,800
 
 ## 查证主子协作、日志与轨迹
 
-正式 Server 自动写 `<home>/runtime/logs/backend.log`。当前会话的 Trace 位于 `runtime/users/default/sessions/<thread>/traces/*.json`。用真实线程与关联 ID 定位，不使用 SDK 的固定目录。具体检索与字段见[日志](logs.md)、[轨迹](trace-evaluation.md)。
+正式 Server 自动写 `<home>/runtime/logs/backend.log`。当前会话的 Trace 位于 `runtime/users/default/sessions/<thread>/traces/*.json`。用真实线程与关联 ID 定位，不使用 SDK 的固定目录。具体检索与字段见[查看日志并定位请求](logs.md)、[用执行轨迹对接评测框架](trace-evaluation.md)。
 
 正常完成时根执行名为 `dataagent`，重点核对：
 
@@ -152,7 +152,7 @@ east,800
 3. 主 Agent 后续的 `read_file` 读取该 CSV，`write_file` 写出报告；输入输出与路径能对应。
 4. CSV 数值正确；根 Span 为 OK 只代表执行状态，不能证明分析结果正确。
 
-按 `traceId`、`spanId`、`parentSpanId` 连起调用，不按数组顺序推断。内部非 Agent 节点可能只记录时间；输入输出重点查模型与工具 Span。Server 使用持久化检查点，相关文件见[会话记录与 SQLite](session-storage.md)。
+按 `traceId`、`spanId`、`parentSpanId` 连起调用，不按数组顺序推断。内部非 Agent 节点可能只记录时间；输入输出重点查模型与工具 Span。Server 使用持久化检查点，相关文件见[用 SQLite 检查会话记录](session-storage.md)。
 
 <a name="troubleshooting"></a>
 
@@ -182,4 +182,6 @@ uv run --no-sync python examples/sqlite-tutorial/run_parent.py --env-file .env
 
 脚本会另建临时数据和 Home，并实际运行模型、委派、CSV 读取和报告生成；它不是正常 Server/TUI 使用的数据准备前置步骤。脚本核对真实 CSV 的表头、排序和数值，并要求报告非空，成功打印 `Verified: 3 region totals` 和 `Verified: analysis report is nonempty`。报告的业务含义仍需人工核对。
 
-SDK 固定线程为 `sqlite-parent-tutorial`，产物在它打印的 Home 下 `outputs/default/sqlite-parent-tutorial/`，并打印 SQL、CSV、元数据、报告和 Trace 路径。脚本沿用宿主的 Python 日志配置。如需写入 `backend.log`，见 [SDK 日志接入](integrate/sdk.md#backend-log)。脚本未传入持久化 checkpointer。
+SDK 固定线程为 `sqlite-parent-tutorial`，产物在它打印的 Home 下 `outputs/default/sqlite-parent-tutorial/`，并打印 SQL、CSV、元数据、报告和 Trace 路径。脚本沿用宿主的 Python 日志配置。如需写入 `backend.log`，见 [用 Python SDK 调用 Agent · 写入统一 backend.log](integrate/sdk.md#backend-log)。脚本未传入持久化 checkpointer。
+
+找不到生成的文件？请看[查找会话产物与恢复会话](sessions-and-outputs.md)。

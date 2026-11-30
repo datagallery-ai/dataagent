@@ -1,10 +1,12 @@
-# TUI 指南
+<a name="tui"></a>
+
+# 在终端使用 DataAgent
 
 这篇文档面向终端用户、远程服务器用户和开发者。读完后，你可以启动 TUI、进入对话、恢复会话，并在终端里查看运行过程和产出。
 
 ## 启动方式
 
-已安装 [TUI npm 包](deploy-packages.md#connect-tui)时，直接看[连接已有 Server](#connect-server)。
+已安装 [独立包部署 · 2. 安装并启动 TUI](deploy-packages.md#connect-tui)时，直接看[连接已有 Server](#connect-server)。
 
 从源码启动时，TUI 按 `config.yaml` 连接 `/api/v1/runs`。该地址上没有控制面时会拉起 `dataagent serve`。
 
@@ -127,11 +129,11 @@ TUI 把自然语言输入发到控制面的 `/api/v1/runs`，与 Web 共用会�
 
 ## 排查
 
-- TUI 无法连接时，先检查[连接地址](#connect-server)，再查看[连接诊断](troubleshooting.md#connections)。
-- TUI 已连接但模型无响应时，见[模型诊断](troubleshooting.md#models)。
+- TUI 无法连接时，先检查[连接地址](#connect-server)，再查看[故障排查 · 连接](troubleshooting.md#connections)。
+- TUI 已连接但模型无响应时，见[故障排查 · 模型](troubleshooting.md#models)。
 - iTerm2 中 `Shift+Enter` 触发发送：绑定为「Send Escape Sequence」，填入 `[13;2u`，或改用 `Ctrl+J`。输入法候选窗需在实际使用的终端中检查。
 - 颜色和连接诊断：在 TUI 进程环境中设置 `NO_COLOR=1` 可关闭颜色。界面日志在客户端 DataAgent Home 的 `runtime/logs/tui.log`。
 - 会话无法恢复：确认流地址所在源（`http://<server.host>:<server.port>`）上的 `GET /api/v1/sessions` 可访问。TUI 调用该接口时不带登录凭证。
 - 命令没有效果：运行 `/help` 查看当前注册命令，再检查命令提示区的错误信息。
 
-继续阅读：[Web 工作台指南](web.md)。
+继续阅读：[用 Web 工作台提问](web.md)。

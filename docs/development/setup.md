@@ -13,16 +13,16 @@ uv sync --python 3.12
 npm install --include=dev
 ```
 
-`uv sync` 默认安装 pytest 和 Ruff 等开发依赖。只修改 Python 时可先跳过 npm 步骤。运行依赖与可选 extra 见[独立包部署](../zh/guides/deploy-packages.md#optional-dependencies)。调用模型前按[配置速查](../zh/guides/configuration.md)准备配置。
+`uv sync` 默认安装 pytest 和 Ruff 等开发依赖。只修改 Python 时可先跳过 npm 步骤。运行依赖与可选 extra 见[独立包部署 · 可选依赖](../zh/guides/deploy-packages.md#optional-dependencies)。调用模型前按[配置模型并验证首次调用](../zh/guides/configuration.md)准备配置。
 
 | 要调试的入口 | 从源码运行 |
 | --- | --- |
 | 仅后端 | `uv run --no-sync dataagent serve` |
 | Web 与本机后端 | `npm run build:web`，再用 `npm run start` |
-| Web 连接已有后端 | `npm run build:web`，再用 `npm run start:web`，连接参数见[源码部署](../zh/guides/deploy-source.md#connect-source-frontends) |
-| 终端客户端 | `npm run build:tui`，再按 [TUI 指南](../zh/guides/tui.md)启动或连接 |
+| Web 连接已有后端 | `npm run build:web`，再用 `npm run start:web`，连接参数见[选择安装方式 · 源码前端连接已有 Server](../zh/guides/deploy-source.md#connect-source-frontends) |
+| 终端客户端 | `npm run build:tui`，再按 [在终端使用 DataAgent](../zh/guides/tui.md)启动或连接 |
 
-完整发行制品由[发布流程](release.md)构建。
+完整发行制品由[构建与发布](release.md)构建。
 
 <a name="debug-backend"></a>
 
@@ -34,7 +34,7 @@ npm install --include=dev
 uv run --no-sync dataagent serve --config /path/to/config.yaml --env-file /path/to/env-file
 ```
 
-先检查 [`/healthz` 和 `/ready`](../zh/reference/rest-api.md#health-and-identity)，再用请求和运行 ID 查看[日志与 Trace](architecture/observability.md)。SDK 调试配置层时可用 `LaunchOptions(config=..., env_file=..., init_home=True)` 初始化缺少的模板。
+先检查 [REST API 参考 · 健康与身份](../zh/reference/rest-api.md#health-and-identity)，再用请求和运行 ID 查看[可观测性](architecture/observability.md)。SDK 调试配置层时可用 `LaunchOptions(config=..., env_file=..., init_home=True)` 初始化缺少的模板。
 
 | 断点 | 用途 |
 | --- | --- |
@@ -43,7 +43,7 @@ uv run --no-sync dataagent serve --config /path/to/config.yaml --env-file /path/
 | `dataagent.server.app.create_app` 中的 `stream` | HTTP 对话入口 |
 | `dataagent.assembly.graph.build_graph` | 原生图装配 |
 
-改动后按[测试指南](testing.md)选择验证。
+改动后按[测试](testing.md)选择验证。
 
 <a name="preview-docs"></a>
 
@@ -58,4 +58,4 @@ python -m pip install -r requirements-docs.txt
 npm run docs:dev
 ```
 
-打开 `http://127.0.0.1:8000` 预览，交付前按[测试指南](testing.md)执行文档构建和链接检查。
+打开 `http://127.0.0.1:8000` 预览，交付前按[测试](testing.md)执行文档构建和链接检查。
