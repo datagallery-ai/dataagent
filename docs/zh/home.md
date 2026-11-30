@@ -26,7 +26,7 @@ hide:
 
 <div class="df-proof" markdown>
 ### 语义约束下的准确性
-了解[数据输入](data-analysis/1.1-data-sources.md)和[语义服务](data-analysis/1.3-semantic-service.md)如何为分析提供业务上下文。
+了解[数据输入](data-analysis/1.1-data-sources.md)和[语义层服务](data-analysis/1.3-semantic-service.md)如何为分析提供业务上下文。
 </div>
 
 <div class="df-proof" markdown>
@@ -46,13 +46,13 @@ hide:
 <div class="df-runtime-copy" markdown>
 ## 一套运行时，三种入口
 
-Web 工作台适合可视化复盘，TUI 适合 SSH 和终端工作流，API / AG-UI 适合把同一套受控数据任务模型嵌入自己的产品。
+Web 工作台适合可视化复盘，TUI终端适合 SSH 和终端工作流，API / AG-UI 适合把同一套受控数据任务模型嵌入自己的产品。
 
-[TUI 指南](getting-started/4.3-tui.md) · [观看终端演示](../assets/readme/tui-demo.gif)
+[TUI终端指南](getting-started/4.3-tui.md) · [观看终端演示](../assets/readme/tui-demo.gif)
 </div>
 
-<a class="df-tui-preview" href="../../assets/readme/tui-demo.gif" aria-label="观看 DataGallery TUI 演示">
-  <img src="../../assets/readme/tui-demo.gif" alt="DataGallery TUI 演示" loading="lazy">
+<a class="df-tui-preview" href="../../assets/readme/tui-demo.gif" aria-label="观看 DataGallery TUI终端演示">
+  <img src="../../assets/readme/tui-demo.gif" alt="DataGallery TUI终端演示" loading="lazy">
 </a>
 
 </section>
@@ -63,7 +63,7 @@ Web 工作台适合可视化复盘，TUI 适合 SSH 和终端工作流，API / A
 
 <div class="df-card" markdown>
 ### 使用与集成
-部署 DataAgent，使用 Web 或 TUI，或者通过 API、Python SDK 和扩展接入自己的系统。
+部署 DataAgent，使用 Web 或 TUI终端，或者通过 API、Python SDK 和扩展接入自己的系统。
 
 [查看使用与集成文档](getting-started/1.2-docs-guide.md){ .df-card-action }
 </div>
