@@ -67,8 +67,13 @@ def collect_evidence(context: AgentContext, state: dict) -> list[dict]:
     """Read semantic evidence files and successful document results in native history."""
     evidence = []
     cache = ir_state(context) if hasattr(context, "get_plugin_state") else {}
-    session = cache.get("session") or cache.get("turn")
-    for record in read_evidence(context, since_ns=session["started_at_ns"] if session else None):
+    turn = cache.get("turn")
+    session = cache.get("session") or turn
+    for record in read_evidence(
+        context,
+        turn_id=session["turn_id"] if session else None,
+        retrieval_uses=dict(turn["retrieval_uses"].copy().values()) if turn else None,
+    ):
         # Native history-sql-recall results normally never enter this store.
         if "历史sql" in str(record.get("query") or "").lower():
             continue
@@ -78,6 +83,7 @@ def collect_evidence(context: AgentContext, state: dict) -> list[dict]:
                     "tool": "metadata_recall",
                     "params": {"kind": record.get("kind"), "query": record.get("query")},
                     "output": _without_diagnostics(record.get("payload")),
+                    "recorded_at_ns": record["recorded_at_ns"],
                 }
             )
 

@@ -6,27 +6,73 @@ from pathlib import Path
 from uuid import uuid4
 
 _DIAGNOSTIC_KEYS = frozenset({"diagnostic", "diagnostics", "tooltrace", "reasoningtrace"})
+_EVIDENCE_CLOCK_SKEW_SECONDS = 5
 
 
-def save_evidence(context, kind: str, query, payload) -> dict:
+def evidence_age_is_valid(age_seconds: float, ttl_seconds: float) -> bool:
+    """Allow a small backward clock step without accepting distant future dates."""
+    return ttl_seconds >= 0 and -_EVIDENCE_CLOCK_SKEW_SECONDS <= age_seconds <= ttl_seconds
+
+
+def evidence_turn(context) -> dict | None:
+    """Capture the owning IR turn before a tool starts blocking I/O."""
+    get_state = getattr(context, "get_plugin_state", None)
+    if get_state is None:
+        return None
+    return get_state("de-agent").get("data_task_ir", {}).get("turn")
+
+
+def evidence_turn_id(context) -> str | None:
+    turn = evidence_turn(context)
+    return turn["turn_id"] if turn is not None else None
+
+
+def save_evidence(context, kind: str, query, payload, *, turn_id: str | None = None) -> dict:
     """Persist raw evidence without collapsing equally named tables across databases."""
     folder = context.session.outputs / "metadata"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{kind}_{uuid4().hex}.json"
     record = {"kind": kind, "query": query, "payload": payload, "recorded_at_ns": time.time_ns()}
-    path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    if turn_id is not None:
+        record["turn_id"] = turn_id
+    temporary = path.with_suffix(".tmp")
+    try:
+        temporary.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
     return {"data": payload, "evidence_path": str(path)}
 
 
-def read_evidence(context, *, since_ns: int | None = None) -> list[dict]:
+def read_evidence(
+    context,
+    *,
+    turn_id: str | None = None,
+    retrieval_uses: dict[Path, frozenset[str]] | None = None,
+) -> list[dict]:
     """Read the current session's complete evidence records in retrieval order."""
     records = []
-    for path in (context.session.outputs / "metadata").glob("*.json"):
+    directory = (context.session.outputs / "metadata").resolve()
+    for path in directory.glob("*.json"):
         record = json.loads(path.read_text(encoding="utf-8"))
+        use = retrieval_uses.get(path) if retrieval_uses is not None else None
+        if turn_id is not None and record.get("turn_id") != turn_id and use is None:
+            continue
+        if use is not None and record.get("kind") == "retrieve":
+            payload = record["payload"]
+            plan = payload.get("dataAccessPlan") if isinstance(payload, dict) else None
+            if not isinstance(plan, dict):
+                continue
+            tables = [
+                item
+                for item in plan.get("tables") or []
+                if isinstance(item, dict) and f"{item.get('db')}.{item.get('table')}" in use
+            ]
+            if tables != (plan.get("tables") or []):
+                # Raw schema and SQL examples have no per-table ownership.
+                record = {**record, "payload": {"dataAccessPlan": {"tables": tables}}}
         # Filesystems can give consecutive writes identical mtimes; persist the write time.
         timestamp = record["recorded_at_ns"]
-        if since_ns is not None and timestamp < since_ns:
-            continue
         records.append((timestamp, path.name, record))
     records.sort(key=lambda item: (item[0], item[1]))
     return [record for _, _, record in records]

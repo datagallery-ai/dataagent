@@ -5,8 +5,10 @@ import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
+from time import time_ns
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -69,7 +71,7 @@ def h(tmp_path, monkeypatch):
         )
         return await before(request, params={})
 
-    def evidence(query="db.fact", payload=None):
+    def evidence(query="db.fact", payload=None, *, recorded_at_ns=None):
         folder = outputs / "metadata"
         folder.mkdir(exist_ok=True)
         import time
@@ -80,12 +82,22 @@ def h(tmp_path, monkeypatch):
                     "kind": "schema",
                     "query": query,
                     "payload": payload or {"id": "string"},
-                    "recorded_at_ns": time.time_ns(),
+                    "turn_id": context.get_plugin_state("de-agent")["data_task_ir"]["turn"][
+                        "turn_id"
+                    ],
+                    "recorded_at_ns": time.time_ns() if recorded_at_ns is None else recorded_at_ns,
                 }
             )
         )
 
+    load_recall = loader.load(PLUGIN, "utils/recall.py:load_semantic_context")
+
+    def recall(query):
+        turn_state = context.get_plugin_state("de-agent")["data_task_ir"]["turn"]
+        return load_recall(context, query, turn=turn_state)
+
     return SimpleNamespace(
+        recall=recall,
         context=context,
         options=options,
         states=states,
@@ -181,11 +193,21 @@ async def test_new_task_excludes_old_metadata_and_old_document_messages(h):
 
 
 @pytest.mark.asyncio
-async def test_fresh_context_restores_snapshot_and_uses_same_task(h):
+@pytest.mark.parametrize("clock_rollback", [False, True])
+async def test_fresh_context_restores_snapshot_and_uses_same_task(h, monkeypatch, clock_rollback):
     state = await h.turn("近7天下载次数")
     h.evidence()
     await h.consume(state)
     task = snapshot(h)["task_id"]
+    if clock_rollback:
+        observed = datetime.fromisoformat(snapshot(h)["evidence_observed_at"])
+
+        class ClockAfterRollback(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return (observed - timedelta(seconds=3)).astimezone(tz)
+
+        monkeypatch.setattr(h.session, "datetime", ClockAfterRollback)
     h.context.get_plugin_state = lambda _: fresh
     fresh = {}
     next_state = await h.turn("改成10天，其他不变")
@@ -270,16 +292,17 @@ async def test_extraction_failure_persists_evidence_and_never_reuses_old_ir(h, p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("expired", [False, True])
-async def test_incompatible_or_expired_candidates_are_not_inherited(h, expired):
+@pytest.mark.parametrize("reason", ["incompatible", "expired", "future"])
+async def test_unusable_candidates_are_not_inherited(h, reason):
     state = await h.turn("下载次数")
     h.evidence()
     await h.consume(state)
     old = snapshot(h)
-    if expired:
+    if reason != "incompatible":
+        offset = timedelta(days=-2 if reason == "expired" else 2)
         h.session.save(
             h.context,
-            {**old, "evidence_observed_at": (datetime.now(UTC) - timedelta(days=2)).isoformat()},
+            {**old, "evidence_observed_at": (datetime.now(UTC) + offset).isoformat()},
         )
     else:
         h.options["data_task_ir"]["compact_json"] = True
@@ -445,19 +468,229 @@ async def test_native_graph_runs_hooks_across_two_turns_without_todos(
 
 
 @pytest.mark.asyncio
-async def test_multi_turn_disabled_keeps_current_turn_evidence_without_snapshots(h):
+@pytest.mark.parametrize("clock_rollback", [False, True])
+async def test_multi_turn_disabled_keeps_current_turn_evidence_without_snapshots(
+    h, monkeypatch, clock_rollback
+):
     h.options["data_task_ir"]["multi_turn"] = False
+    if clock_rollback:
+        clock = h.session.time
+        now_ns = clock.time_ns()
+        monkeypatch.setattr(
+            h.session,
+            "time",
+            SimpleNamespace(time_ns=lambda: now_ns, perf_counter=clock.perf_counter),
+        )
     state = await h.turn("下载次数")
-    h.evidence("db.downloads")
+    h.evidence("db.downloads", recorded_at_ns=now_ns + 1 if clock_rollback else None)
     await h.consume(state)
+    if clock_rollback:
+        now_ns -= 3_000_000_000
     next_state = await h.turn("曝光次数", history=state["messages"])
-    h.evidence("db.exposures")
+    h.evidence("db.exposures", recorded_at_ns=now_ns - 1 if clock_rollback else None)
     await h.consume(next_state)
     assert h.fill.await_args.kwargs["user_query"] == "曝光次数"
     assert "db.downloads" not in h.fill.await_args.kwargs["tool_evidence"]
     assert "db.exposures" in h.fill.await_args.kwargs["tool_evidence"]
     assert not h.context.session.root.exists()
     h.relation.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_late_metadata_write_belongs_to_the_tool_start_turn(h):
+    h.options["data_task_ir"]["multi_turn"] = False
+    started, release = Event(), Event()
+
+    def get_columns(table_name, *, limit):
+        if table_name == "db.old":
+            started.set()
+            assert release.wait(5)
+        return [{"name": "id"}]
+
+    h.context.semantic_client = SimpleNamespace(get_table_columns_info=get_columns)
+    lookup = h.loader.load(PLUGIN, "tools/metadata.py:get_table_schema").func
+    runtime = SimpleNamespace(context=h.context)
+    first = await h.turn("第一轮")
+    late_write = asyncio.create_task(asyncio.to_thread(lookup, "db.old", runtime))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        second = await h.turn("第二轮", history=first["messages"])
+        await asyncio.to_thread(lookup, "db.current", runtime)
+    finally:
+        release.set()
+        old_result = await late_write
+    assert Path(old_result["evidence_path"]).is_file()
+    await h.consume(second)
+    evidence = h.fill.await_args.kwargs["tool_evidence"]
+    assert "db.old" not in evidence
+    assert "db.current" in evidence
+
+
+@pytest.mark.asyncio
+async def test_retry_collects_semantic_evidence_reused_from_cancelled_turn(h):
+    h.options["data_task_ir"]["multi_turn"] = False
+    started, release = Event(), Event()
+    calls = []
+
+    def retrieve(query):
+        calls.append(query)
+        started.set()
+        assert release.wait(5)
+        return {"dataAccessPlan": {"tables": [{"db": "db", "table": "downloads"}]}}
+
+    h.context.semantic_client = SimpleNamespace(semantic_retrieve=retrieve)
+    question = "查询下载次数"
+    await h.turn(question)
+    h.evidence("db.unrelated")
+    first = asyncio.create_task(asyncio.to_thread(h.recall, question))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        state = await h.turn(question)
+        retry = asyncio.create_task(asyncio.to_thread(h.recall, question))
+    finally:
+        release.set()
+
+    result = await asyncio.wait_for(retry, 5)
+    assert result["tables"][0]["table"] == "db.downloads"
+    assert calls == [question]
+    await h.consume(state)
+    tool_evidence = h.fill.await_args.kwargs["tool_evidence"]
+    assert tool_evidence, "The retried turn must retain the cached retrieval evidence"
+    evidence = json.loads(tool_evidence)
+    assert evidence["params"] == {"kind": "retrieve", "query": question}
+    assert evidence["output"]["dataAccessPlan"]["tables"] == [{"db": "db", "table": "downloads"}]
+
+
+@pytest.mark.asyncio
+async def test_cached_retrieval_keeps_only_candidates_selected_for_this_turn(h):
+    h.options["data_task_ir"]["multi_turn"] = False
+    original = [{"db": "db", "table": "orders"}, {"db": "db", "table": "old_orders"}]
+    payload = {
+        "dataAccessPlan": {"tables": original},
+        "schemaString": "CREATE TABLE db.old_orders (id INTEGER)",
+        "sqlExamples": ["SELECT id FROM db.old_orders"],
+    }
+    retrieve = Mock(return_value=payload)
+    h.context.semantic_client = SimpleNamespace(semantic_retrieve=retrieve)
+    question = "查订单"
+    await h.turn(question)
+    first = h.recall(question)
+    ledger = h.context.session.outputs / ".runtime" / "rejected-tables.json"
+    ledger.parent.mkdir()
+    ledger.write_text(json.dumps({"rejected_tables": ["db.old_orders"]}))
+
+    state = await h.turn(question)
+    second = h.recall(question)
+    assert [row["table"] for row in second["tables"]] == ["db.orders"]
+    retrieve.assert_called_once_with(question)
+    await h.consume(state)
+    evidence = json.loads(h.fill.await_args.kwargs["tool_evidence"])
+    assert evidence["output"]["dataAccessPlan"]["tables"] == original[:1]
+    raw = json.loads(Path(first["evidence_path"]).read_text())
+    assert "db.old_orders" not in json.dumps(evidence)
+    assert raw["payload"] == payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expired", [False, True])
+async def test_cached_retrieval_uses_original_observation_for_ttl(h, expired):
+    h.options["data_task_ir"]["evidence_ttl_seconds"] = 60
+    retrieve = Mock(
+        side_effect=[
+            {"dataAccessPlan": {"tables": [{"db": "db", "table": table}]}}
+            for table in ("orders", "new_orders")
+        ]
+    )
+    h.context.semantic_client = SimpleNamespace(semantic_retrieve=retrieve)
+    question = "查订单"
+    await h.turn(question)
+    first = h.recall(question)
+    raw_path = Path(first["evidence_path"])
+    record = json.loads(raw_path.read_text())
+    recorded_at = time_ns() - (70 if expired else 10) * 1_000_000_000
+    record["recorded_at_ns"] = recorded_at
+    raw_path.write_text(json.dumps(record))
+
+    state = await h.turn(question)
+    second = h.recall(question)
+    assert retrieve.call_count == (2 if expired else 1)
+    expected = "new_orders" if expired else "orders"
+    assert [row["table"] for row in second["tables"]] == [f"db.{expected}"]
+    await h.consume(state)
+    evidence = json.loads(h.fill.await_args.kwargs["tool_evidence"])
+    assert evidence["output"]["dataAccessPlan"]["tables"] == [{"db": "db", "table": expected}]
+    observed = datetime.fromisoformat(snapshot(h)["evidence_observed_at"])
+    original = datetime.fromtimestamp(recorded_at / 1_000_000_000, UTC)
+    if expired:
+        assert observed > original
+    else:
+        assert observed == original
+
+
+@pytest.mark.asyncio
+async def test_recall_hook_binds_turn_before_reading_feedback(h, monkeypatch):
+    h.options["data_task_ir"]["multi_turn"] = False
+    h.context.semantic_client = SimpleNamespace(
+        semantic_retrieve=Mock(
+            return_value={"dataAccessPlan": {"tables": [{"db": "db", "table": "orders"}]}}
+        )
+    )
+    state = await h.turn("查订单")
+    h.recall("查订单")
+    hook = h.loader.load(PLUGIN, "hooks/metadata.py:prepare_recall")
+    started, release = Event(), Event()
+
+    def load_rejections(_context):
+        started.set()
+        assert release.wait(5)
+        return {}
+
+    monkeypatch.setitem(hook.__globals__, "load_rejections", load_rejections)
+    request = SimpleNamespace(
+        runtime=SimpleNamespace(context=h.context),
+        state=state,
+        tool_call={"args": {"subagent_type": "metadata-recall"}},
+        override=lambda **kwargs: kwargs,
+    )
+    worker = asyncio.create_task(asyncio.to_thread(hook, request, params={}))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        next_state = await h.turn("新任务")
+    finally:
+        release.set()
+        result = await worker
+    assert "db.orders" in result["tool_call"]["args"]["description"]
+    assert not h.core.collect_evidence(h.context, next_state)
+
+
+@pytest.mark.asyncio
+async def test_excluded_cached_retrieval_does_not_shorten_snapshot_ttl(h):
+    h.options["data_task_ir"]["evidence_ttl_seconds"] = 60
+    h.context.semantic_client = SimpleNamespace(
+        semantic_retrieve=Mock(
+            return_value={"dataAccessPlan": {"tables": [{"db": "db", "table": "old_orders"}]}}
+        )
+    )
+    await h.turn("历史SQL检索")
+    raw_path = Path(h.recall("历史SQL检索")["evidence_path"])
+    record = json.loads(raw_path.read_text())
+    now = time_ns()
+    record["recorded_at_ns"] = now - 50_000_000_000
+    raw_path.write_text(json.dumps(record))
+
+    state = await h.turn("本轮新任务")
+    h.recall("历史SQL检索")
+    h.evidence("db.fresh", recorded_at_ns=now)
+    await h.consume(state)
+    current = snapshot(h)
+    evidence = json.loads(current["evidence"][0])
+    assert len(current["evidence"]) == 1 and evidence["params"]["query"] == "db.fresh"
+    assert datetime.fromisoformat(current["evidence_observed_at"]) == datetime.fromtimestamp(
+        now / 1_000_000_000, UTC
+    )
 
 
 @pytest.mark.asyncio

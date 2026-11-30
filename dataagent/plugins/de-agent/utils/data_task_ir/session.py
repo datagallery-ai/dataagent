@@ -13,6 +13,8 @@ from pathlib import Path
 
 from langchain_core.messages import SystemMessage
 
+from utils.evidence import evidence_age_is_valid
+
 from .inputs import _user_text
 from .json_llm import ainvoke_json_object
 from .runtime import ir_options, ir_state
@@ -51,7 +53,8 @@ def prepare_turn(context, state):
     multi_turn = options.get("multi_turn", True)
     if not isinstance(multi_turn, bool):
         raise ValueError("data_task_ir.multi_turn must be a boolean")
-    if type(options.get("evidence_ttl_seconds", 86400)) not in (int, float):
+    evidence_ttl = options.get("evidence_ttl_seconds", 86400)
+    if type(evidence_ttl) not in (int, float):
         raise ValueError("data_task_ir.evidence_ttl_seconds must be a number")
     cache = ir_state(context)
     # An AgentContext lives across turns. Only durable snapshots survive the reset.
@@ -63,7 +66,9 @@ def prepare_turn(context, state):
     )
     boundary = {
         "query": str(query),
-        "started_at_ns": time.time_ns(),
+        "turn_id": uuid.uuid4().hex,
+        "retrieval_uses": {},
+        "evidence_ttl_seconds": evidence_ttl,
         "old_feedback_ids": {
             getattr(message, "tool_call_id", None)
             for message in messages
@@ -98,9 +103,8 @@ def prepare_turn(context, state):
         "snapshot": snapshot,
         "initial_snapshot": snapshot,
         "revision": (snapshot or {}).get("revision"),
-        "turn_id": uuid.uuid4().hex,
+        "turn_id": boundary["turn_id"],
         "query": str(query),
-        "started_at_ns": boundary["started_at_ns"],
         "decision": None,
         "relation": None,
         "lock": asyncio.Lock(),
@@ -279,7 +283,8 @@ def evidence_fresh(context, snapshot):
     try:
         observed = datetime.fromisoformat(snapshot["evidence_observed_at"])
         ttl = ir_options(context).get("evidence_ttl_seconds", 86400)
-        return ttl >= 0 and 0 <= (datetime.now(UTC) - observed).total_seconds() <= ttl
+        age = (datetime.now(UTC) - observed).total_seconds()
+        return evidence_age_is_valid(age, ttl)
     except (KeyError, ValueError, TypeError):
         return False
 
@@ -364,18 +369,22 @@ def query_context(context):
     return "\n\n".join(parts)
 
 
-def record_evidence(context, evidence):
+def record_evidence(context, evidence, observed_at):
     session = current(context)
-    if session and evidence != session["snapshot"].get("evidence", []):
-        previous = session["snapshot"]
+    previous = session["snapshot"]
+    previous_time = previous.get("evidence_observed_at")
+    if observed_at is not None:
+        observed_time = observed_at.isoformat()
+    else:
+        observed_time = previous_time or datetime.now(UTC).isoformat()
+    if evidence != previous.get("evidence", []) or (evidence and observed_time != previous_time):
         save(
             context,
             {
                 **previous,
                 "status": "draft",
                 "evidence": evidence,
-                "evidence_observed_at": previous.get("evidence_observed_at")
-                or datetime.now(UTC).isoformat(),
+                "evidence_observed_at": observed_time,
             },
         )
 

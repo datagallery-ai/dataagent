@@ -6,6 +6,7 @@ import copy
 import json
 import re
 from dataclasses import replace
+from datetime import datetime, timedelta
 from uuid import UUID
 
 import langsmith as ls
@@ -398,6 +399,25 @@ async def test_cancel_before_model_start_does_not_create_a_model_span(tmp_path):
     assert not any(attributes(s).get("langsmith.span.kind") == "llm" for s in spans(data))
 
 
+async def test_trace_handles_wall_clock_rollback(tmp_path, monkeypatch):
+    from langchain_core.runnables import RunnableLambda
+
+    complete_chain_run = LocalLangChainTracer._complete_chain_run
+
+    def complete_after_rollback(tracer, *args, **kwargs):
+        run = complete_chain_run(tracer, *args, **kwargs)
+        run.end_time = run.start_time - timedelta(seconds=3)
+        return run
+
+    monkeypatch.setattr(LocalLangChainTracer, "_complete_chain_run", complete_after_rollback)
+    graph = RunnableLambda(lambda value: value).with_config(
+        callbacks=[LocalLangChainTracer(tmp_path)]
+    )
+    assert await graph.ainvoke("clock rollback") == "clock rollback"
+    (path,) = tmp_path.glob("*.json")
+    validate_file(path)
+
+
 async def test_cancelled_subagent_model_keeps_its_native_parent(runtime):
     entered = asyncio.Event()
 
@@ -608,6 +628,25 @@ async def test_tool_failure_and_nested_traceable_are_exported(runtime):
     (nested,) = [s for s in spans(data) if s["name"] == "nested_compute"]
     assert nested["parentSpanId"] == tool_span["spanId"]
     assert nested["status"]["code"] == tool_span["status"]["code"] == 2
+
+
+async def test_tool_with_naive_nested_trace_end_is_exported(runtime):
+    from langchain_core.tools import tool
+
+    @tool
+    def lookup() -> str:
+        """Return a result from a manually traced operation."""
+        with ls.trace("nested_lookup", run_type="tool") as span:
+            span.end(end_time=datetime.now())
+        return "lookup succeeded"
+
+    model = ScriptedModel(responses=[call("lookup", {}), AIMessage(content="done")])
+    graph = build_graph(runtime, model=model, mcp_tools=[lookup])
+    result = await graph.ainvoke({"messages": [("user", "look up")]})
+    assert any(message.content == "lookup succeeded" for message in result["messages"])
+    (path,) = runtime.paths.for_session("sdk").traces.glob("*.json")
+    by_name = {span["name"]: span for span in spans(validate_file(path))}
+    assert by_name["nested_lookup"]["parentSpanId"] == by_name["lookup"]["spanId"]
 
 
 async def test_tool_error_result_does_not_mark_successful_root_as_error(runtime):

@@ -3,7 +3,7 @@
 import re
 
 from langchain.tools import ToolRuntime
-from utils.evidence import save_evidence
+from utils.evidence import evidence_turn_id, save_evidence
 from utils.feedback import load_rejections
 from utils.semantic_tools import semantic_tool
 
@@ -19,15 +19,17 @@ def get_table_schema(table_name: str, runtime: ToolRuntime[AgentContext]) -> dic
 @semantic_tool
 def get_join_relations(table_names: list[str], runtime: ToolRuntime[AgentContext]) -> dict:
     """Retrieve known join relationships for fully qualified table names."""
+    turn_id = evidence_turn_id(runtime.context)
     for name in table_names:
         _table_name(name)
     data = _client(runtime).get_joinable_tables(table_names)
-    return save_evidence(runtime.context, "joins", table_names, data)
+    return save_evidence(runtime.context, "joins", table_names, data, turn_id=turn_id)
 
 
 @semantic_tool
 def search_udf_function_by_name_keyword(keyword: str, runtime: ToolRuntime[AgentContext]) -> dict:
     """Search UDF names and descriptions and retain the returned prototypes and examples."""
+    turn_id = evidence_turn_id(runtime.context)
     criterion = []
     for attribute in ("name", "function_description", "prototype", "category"):
         criterion.append(
@@ -48,7 +50,7 @@ def search_udf_function_by_name_keyword(keyword: str, runtime: ToolRuntime[Agent
             ],
         }
     )
-    return save_evidence(runtime.context, "udf", keyword, data)
+    return save_evidence(runtime.context, "udf", keyword, data, turn_id=turn_id)
 
 
 @semantic_tool
@@ -58,6 +60,7 @@ def search_udf_function_by_dsl(
     runtime: ToolRuntime[AgentContext],
 ) -> dict:
     """Search UDF metadata by one known attribute and fetch each matching entity's details."""
+    turn_id = evidence_turn_id(runtime.context)
     if attribute_name not in {
         "name",
         "function_description",
@@ -75,7 +78,11 @@ def search_udf_function_by_dsl(
         guid = entity.get("guid")
         entities.append(client.get_entity_by_guid(guid) if guid else entity)
     return save_evidence(
-        runtime.context, "udf", {attribute_name: attribute_value}, {"entities": entities}
+        runtime.context,
+        "udf",
+        {attribute_name: attribute_value},
+        {"entities": entities},
+        turn_id=turn_id,
     )
 
 
@@ -101,12 +108,13 @@ def check_table_existence(table_name: str, runtime: ToolRuntime[AgentContext]) -
 @semantic_tool
 def query_sql_process(target_table: str, runtime: ToolRuntime[AgentContext]) -> dict:
     """Retrieve an existing table's INSERT expression for an incremental add-columns task."""
+    turn_id = evidence_turn_id(runtime.context)
     _table_name(target_table)
     result = _client(runtime).get_entity_by_unique_attribute(
         "sql_process", "target_table", target_table
     )
     expression = result.get("entity", {}).get("attributes", {}).get("expression", "")
-    saved = save_evidence(runtime.context, "sql_process", target_table, result)
+    saved = save_evidence(runtime.context, "sql_process", target_table, result, turn_id=turn_id)
     return {**saved, "expression": expression, "target_table": target_table}
 
 
@@ -123,9 +131,10 @@ def _table_name(value):
 
 
 def _get_table_schema(table_name, runtime):
+    turn_id = evidence_turn_id(runtime.context)
     _table_name(table_name)
     data = _client(runtime).get_table_columns_info(table_name, limit=1000)
-    result = save_evidence(runtime.context, "schema", table_name, data)
+    result = save_evidence(runtime.context, "schema", table_name, data, turn_id=turn_id)
     if table_name.lower() in load_rejections(runtime.context).get("rejected_tables", []):
         result["rejected_source_note"] = (
             "此表已被用户拒绝，仅供口径对照，不得再次作为候选数据源提案。"

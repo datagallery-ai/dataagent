@@ -4,6 +4,7 @@ import json
 
 import httpx
 from langchain_core.messages import HumanMessage, ToolMessage
+from utils.evidence import evidence_turn
 from utils.feedback import load_rejections
 from utils.recall import load_semantic_context
 
@@ -13,13 +14,15 @@ def prepare_recall(request, *, params):
     arguments = request.tool_call.get("args", {})
     if arguments.get("subagent_type") != "metadata-recall":
         return None
+    context = request.runtime.context
+    turn = evidence_turn(context)
     query = _original_query(request.state.get("messages", []))
     try:
         if not query:
             raise ValueError("The original user query is required for metadata recall")
-        ledger = load_rejections(request.runtime.context)
+        ledger = load_rejections(context)
         expanded_query = query + "\n" + arguments.get("description", "") if ledger else query
-        result = load_semantic_context(request.runtime.context, expanded_query)
+        result = load_semantic_context(context, expanded_query, turn=turn)
     except (httpx.HTTPError, ValueError) as exc:
         return ToolMessage(
             content=(
@@ -30,7 +33,7 @@ def prepare_recall(request, *, params):
             name=request.tool_call.get("name"),
             status="error",
         )
-    rejected = load_rejections(request.runtime.context)
+    rejected = load_rejections(context)
     context_text = json.dumps(result.get("tables"), ensure_ascii=False)
     description = (
         arguments.get("description", "")
