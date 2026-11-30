@@ -66,6 +66,7 @@ class ClarificationHandler(HITLHandler):
 schema_version: 3
 id: clarification
 hitl:
+  enabled: true
   policies:
   - id: choose_key
     version: '1'
@@ -110,7 +111,7 @@ print(pending.value["message"])
 result = await agent.ainvoke(Command(resume={pending.id: "user_id"}), config)
 ```
 
-回答必须是非空文本；空白或结构化回答会再次暂停并返回 `validation_error`。`options` 是提示，不自动强制枚举校验；更严格的业务验证由处理器负责。并行中断应按各自的 interrupt ID 提交，不能只按展示顺序猜测。中间件使用异步 `ainvoke` 或 `astream`，人工模式通过中断收集回答；评测可在主 `config.yaml` 的 `hitl` 中开启自动回答，交互超时尚未支持。
+回答必须是非空文本；空白或结构化回答会再次暂停并返回 `validation_error`。`options` 是提示，不自动强制枚举校验；更严格的业务验证由处理器负责。并行中断应按各自的 interrupt ID 提交，不能只按展示顺序猜测。中间件使用异步 `ainvoke` 或 `astream`，当前没有自动回答或交互超时。
 
 已有客户端不需要执行这段 SDK 脚本：TUI 在问题出现后输入回答，`/resume <threadId>` 可重新打开会话；协议客户端按 [AG-UI 人工交互](../../../reference/events.md#hitl)或 [A2A 人工交互](../../../reference/a2a.md#a2a-hitl)提交答案和 interrupt ID。
 

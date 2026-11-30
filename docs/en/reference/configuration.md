@@ -11,26 +11,12 @@ Use strict YAML 1.2. Comments and multiline strings are allowed. Unknown fields,
 | `schema_version` | 4 | Product schema version |
 | `dataagent` | See below | Model, limits, hooks, inputs, and entry |
 | `models` | Required | Model ID to connection mapping. Must contain the selected model |
-| `hitl` | See below | Global interaction switch and evaluation auto-answer settings |
 | `plugins` | `enabled: []`, `paths: []` | Enabled IDs and extra candidate paths |
 | `server` | See below | Listen settings for both servers, Web, and deploy. Standalone A2A may override them |
 | `semantic` | Omitted | Optional semantic client |
 | `a2a` | Omitted | Agent Card and outbound agents |
 
 <a name="dataagent"></a>
-
-## `hitl`
-
-Runtime settings belong only to the main configuration. Plugin manifests declare policies, instructions and services.
-
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `enabled` | `true` | Global switch; false skips HITL policies, instructions and the feedback tool |
-| `hitl_auto_resolve` | `false` | Answer all HITL through the single declared service, without human fallback |
-| `hitl_budget` | `4` | Nonnegative automatic interaction budget for the current task |
-| `hitl_task_index_path` | `""` | Golden SQL index JSON path, relative to this configuration file |
-
-Plugins without a HITL declaration gain no interaction capability from the global switch. Evaluation tasks run independently; budgets and deduplication use the current run's answer history.
 
 ## `dataagent`
 

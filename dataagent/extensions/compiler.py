@@ -7,7 +7,7 @@ from typing import Any
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 
-from dataagent.config.declarations import HITLSettings, HookSpec, PluginSpec, SubAgentSpec
+from dataagent.config.declarations import HookSpec, PluginSpec, SubAgentSpec
 from dataagent.extensions.hitl import collect_hitl, compile_hitl
 from dataagent.extensions.hooks import compile_hooks
 from dataagent.extensions.loading import PythonLoader, contained_path
@@ -27,7 +27,6 @@ def compile_extensions(
     mcp_tools: Sequence[BaseTool] = (),
     a2a_tools: Sequence[BaseTool] = (),
     plugin_params: dict[str, dict[str, Any]] | None = None,
-    hitl_settings: HITLSettings | None = None,
     model_resolver: Callable[[str], BaseChatModel] | None = None,
     semantic_client: SemanticServiceClient | None = None,
     outputs_dir: Path | None = None,
@@ -40,7 +39,6 @@ def compile_extensions(
     ``semantic_client`` (the host-owned semantic-service client) and ``outputs_dir``
     (the session output directory) reach compiled-subagent graph factories;
     standard declarations ignore them.
-    ``hitl_settings`` supplies global runtime switches; plugins declare HITL capabilities.
     """
     loader = PythonLoader()
     tool_registry: dict[str, BaseTool] = {}
@@ -77,16 +75,14 @@ def compile_extensions(
             f"{spec.id}__{name}" for name, entry in spec.tools.items() if entry.scope == "subagents"
         )
         all_hook_entries.extend((root, entry) for entry in spec.hooks)
-        collect_hitl(root, spec, loader, hitl_sources, prompts, settings=hitl_settings)
+        collect_hitl(root, spec, loader, hitl_sources, prompts)
         collect_subagents(root, spec, child_specs, agent_names)
     compiled_skill_sources.extend(collect_loose_skills(skill_sources, skill_names))
     compiled_skill_sources = list(dict.fromkeys(compiled_skill_sources))
     all_hook_entries.extend(hook_entries)
 
     compiled_hooks = compile_hooks(all_hook_entries, loader, agent_name=ROOT_AGENT_NAME)
-    compiled_hooks.extend(
-        compile_hitl(hitl_sources, tool_names=tool_registry, settings=hitl_settings)
-    )
+    compiled_hooks.extend(compile_hitl(hitl_sources, tool_names=tool_registry))
     with_workflow = {plugin_id for _, plugin_id, child in child_specs if child.kind == "compiled"}
     for plugin_id in sorted(set(run_hook_entries or {}) & plugin_ids - with_workflow):
         raise ValueError(

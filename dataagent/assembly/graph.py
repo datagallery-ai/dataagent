@@ -126,7 +126,6 @@ def load_extensions(
         mcp_tools=mcp_tools or (),
         a2a_tools=a2a_tools,
         plugin_params=dict(settings.plugins.config),
-        hitl_settings=settings.hitl,
         model_resolver=model_resolver
         if model_resolver is not None
         else AgentContext(runtime).get_model,

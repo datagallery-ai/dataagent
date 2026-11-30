@@ -1,6 +1,7 @@
 schema_version: 3
 id: hitl
 hitl:
+  enabled: true
   policies:
   - id: execute-approval
     at: before_tool

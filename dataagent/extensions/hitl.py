@@ -32,13 +32,7 @@ from langgraph.func import task
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
-from dataagent.config.declarations import (
-    HITLConfig,
-    HITLPolicySpec,
-    HITLSettings,
-    HITLStage,
-    PluginSpec,
-)
+from dataagent.config.declarations import HITLConfig, HITLPolicySpec, HITLStage, PluginSpec
 from dataagent.extensions.hitl_answers import (
     collect_answer,
     normalize_question,
@@ -338,19 +332,10 @@ class HITLMiddleware(AgentMiddleware):
         self.state_schema = TypedDict("ConfiguredHITLState", annotations)
 
     @classmethod
-    def from_config(
-        cls,
-        config: HITLConfig | dict,
-        *,
-        root: Path,
-        namespace="main",
-        loader=None,
-        settings: HITLSettings | None = None,
-    ):
-        """Compile plugin capabilities with separate global runtime settings."""
+    def from_config(cls, config: HITLConfig | dict, *, root: Path, namespace="main", loader=None):
+        """Compile a HITL section relative to its source, optionally sharing a plugin loader."""
         config = config if isinstance(config, HITLConfig) else HITLConfig.model_validate(config)
-        settings = settings or HITLSettings()
-        if not settings.enabled:
+        if not config.enabled:
             return cls([])
         loader = loader or PythonLoader()
         policies = []
@@ -360,15 +345,15 @@ class HITLMiddleware(AgentMiddleware):
                 raise TypeError("HITL handler must reference an HITLHandler subclass")
             policies.append(HITLPolicy(spec, handler_type(), namespace))
         answer_options = {}
-        if settings.hitl_auto_resolve:
+        if config.hitl_auto_resolve:
             if not config.answer_service:
                 raise ValueError("auto HITL requires answer_service")
             service_type = loader.load(root, config.answer_service)
-            service = service_type(settings.model_dump(mode="json"))
+            service = service_type(config.model_dump(mode="json"))
             if not callable(getattr(service, "answer", None)):
                 raise TypeError("HITL answer service must provide answer(request, context)")
             answer_options = dict(
-                answer_mode="auto", answer_service=service, answer_budget=settings.hitl_budget
+                answer_mode="auto", answer_service=service, answer_budget=config.hitl_budget
             )
         return cls(policies, model_feedback=True, **answer_options)
 
@@ -732,40 +717,21 @@ def collect_hitl(
     loader: PythonLoader,
     sources: list[HITLMiddleware],
     prompts: list[str],
-    *,
-    settings: HITLSettings | None = None,
 ) -> None:
     """Collect an enabled plugin's HITL policies, answer service and instructions."""
-    settings = settings or HITLSettings()
-    if "hitl" not in spec.model_fields_set or not settings.enabled:
+    if "hitl" not in spec.model_fields_set or not spec.hitl.enabled:
         return
-    config = spec.hitl
-    if config.instructions:
-        instructions = contained_path(root, config.instructions).read_text(encoding="utf-8")
+    if spec.hitl.instructions:
+        instructions = contained_path(root, spec.hitl.instructions).read_text(encoding="utf-8")
         if instructions.strip():
             prompts.append(instructions)
-    # Plugins without a service still contribute policies to the shared middleware.
-    service_settings = (
-        settings
-        if config.answer_service
-        else settings.model_copy(update={"hitl_auto_resolve": False})
-    )
     sources.append(
-        HITLMiddleware.from_config(
-            config,
-            root=root,
-            namespace=spec.id,
-            loader=loader,
-            settings=service_settings,
-        )
+        HITLMiddleware.from_config(spec.hitl, root=root, namespace=spec.id, loader=loader)
     )
 
 
 def compile_hitl(
-    sources: list[HITLMiddleware],
-    *,
-    tool_names: Collection[str],
-    settings: HITLSettings | None = None,
+    sources: list[HITLMiddleware], *, tool_names: Collection[str]
 ) -> list[HITLMiddleware]:
     """Merge plugin HITL sources into one middleware with a single answer service."""
     if not sources:
@@ -775,8 +741,6 @@ def compile_hitl(
     auto_services = [source for source in sources if source.answer_mode == "auto"]
     if len(auto_services) > 1:
         raise ValueError("Only one automatic HITL answer service may be enabled per Agent")
-    if settings is not None and settings.hitl_auto_resolve and not auto_services:
-        raise ValueError("auto HITL requires answer_service")
     answer_options = (
         dict(
             answer_mode="auto",

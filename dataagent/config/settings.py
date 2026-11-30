@@ -21,7 +21,6 @@ from pydantic import (
 from dataagent.config.declarations import (
     NAME_PATTERN,
     OPAQUE_ID_PATTERN,
-    HITLSettings,
     HookSpec,
     StrictModel,
     json_containers,
@@ -221,7 +220,6 @@ class Settings(StrictModel):
     dataagent: AgentSettings = Field(default_factory=AgentSettings)
     models: Mapping[str, ModelSettings]
     plugins: PluginSettings = Field(default_factory=PluginSettings)
-    hitl: HITLSettings = Field(default_factory=HITLSettings)
     server: ServerSettings = Field(default_factory=ServerSettings)
     semantic: SemanticSettings | None = None
     a2a: A2ASettings = Field(default_factory=A2ASettings)
@@ -244,7 +242,6 @@ SECTION_MODELS = frozenset(
         Limits,
         LoopDetectionSettings,
         PluginSettings,
-        HITLSettings,
         ServerSettings,
         SemanticSettings,
         SemanticTLSSettings,
