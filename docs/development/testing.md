@@ -1,6 +1,6 @@
 # 测试
 
-先按[开发环境](setup.md#prepare-source)准备需要的依赖。默认测试使用合成数据和模型替身。带 `live` 标记的用例需要显式选择并提供凭据。
+先按[开发环境 · 准备源码环境](setup.md#prepare-source)准备需要的依赖。默认测试使用合成数据和模型替身。带 `live` 标记的用例需要显式选择并提供凭据。
 
 | 场景 | 命令 |
 | --- | --- |
@@ -60,7 +60,7 @@ uv run --no-sync pytest -q tests/test_a2a_server.py tests/test_a2a_client.py tes
 - 诊断测试覆盖非阻塞任务的查询和取消，以及请求号、任务号和 Trace 的对应关系。
 - HITL 测试覆盖两个服务入口、同步与非阻塞调用、恢复和重复中断、原生工具审批和取消。
 
-手工联调时，在可用的模型配置中启用 `data-qa` 插件，请主 Agent 调用 `data-qa__request_human_feedback`。用实际收到的 Task ID、会话 ID 和暂停 ID 按 [A2A HITL 契约](../zh/reference/a2a.md#a2a-hitl)提交答复。工具审批由自动化测试装配原生 `interrupt_on` 验证。
+手工联调时，在可用的模型配置中启用 `data-qa` 插件，请主 Agent 调用 `data-qa__request_human_feedback`。用实际收到的 Task ID、会话 ID 和暂停 ID 按 [A2A 参考 · 原生 HITL 暂停与恢复](../zh/reference/a2a.md#a2a-hitl)提交答复。工具审批由自动化测试装配原生 `interrupt_on` 验证。
 
 <a name="a2a-nl2sql"></a>
 
@@ -68,7 +68,7 @@ uv run --no-sync pytest -q tests/test_a2a_server.py tests/test_a2a_client.py tes
 
 协议与插件测试分别通过，不代表真实模型下的整条委派链通过。建议联合验证主代理路由、nl2sql 业务结果、会话/产物与错误关联，具体数据、用例和执行安排由测试设计。本页维护自动化入口和覆盖边界。
 
-测试应保留主代理入口，并核对实际 `task` 委派、业务结果、CSV/meta 与诊断关联。`TASK_STATE_COMPLETED` 和查询成功的区别见 [A2A 的本地子代理约定](../zh/reference/a2a.md#inbound-and-subagents)。本地 schema 与真实语义服务的覆盖范围分别记录；可控模型测试不能替代真实环境联合验收。
+测试应保留主代理入口，并核对实际 `task` 委派、业务结果、CSV/meta 与诊断关联。`TASK_STATE_COMPLETED` 和查询成功的区别见 [A2A 参考 · 入站调用与本地子代理](../zh/reference/a2a.md#inbound-and-subagents)。本地 schema 与真实语义服务的覆盖范围分别记录；可控模型测试不能替代真实环境联合验收。
 
 <a name="package-tests"></a>
 
@@ -78,7 +78,7 @@ uv run --no-sync pytest -q tests/test_a2a_server.py tests/test_a2a_client.py tes
 uv run --no-sync pytest -q tests/packaging
 ```
 
-[安装包测试](../../tests/packaging/test_installed.py) 在临时目录构建 sdist，再验证从 sdist 构建的 wheel 可独立安装，检查 CLI、SDK 和内置资源。当前交付文件的端到端验收见[发布流程](release.md#verify-artifacts)。
+[安装包测试](../../tests/packaging/test_installed.py) 在临时目录构建 sdist，再验证从 sdist 构建的 wheel 可独立安装，检查 CLI、SDK 和内置资源。当前交付文件的端到端验收见[构建与发布 · 验收制品](release.md#verify-artifacts)。
 
 <a name="live-models"></a>
 
@@ -96,7 +96,7 @@ uv run --no-sync pytest tests/test_a2a_live.py -m live -q
 
 临时 Home 的模型配置只保存 `$env{DATAAGENT_A2A_LIVE_API_KEY}` 引用。每个用例在 pytest 临时目录生成 `a2a-live-report.json`、`backend.stderr.log` 和已有的 Home 日志、检查点、trace，并检查产物没有真实密钥。报告保留 ID 和诊断路径，方便复查。除上游鉴权失败用例要求 401 外，包括取消、超时在内的真实网关请求均要求最终返回 200，避免延迟掩盖无效凭据。
 
-用例要求错误根 span、模型子 span、错误详情、ID 关联和检查点齐全，报告中的 `modelSpanPresent` 必须为真。中断模型记录保留原生 ID、父子关系和开始时间，错误说明包含 `interrupted locally`。模型结果与 Token 用量按实际响应记录。主动取消和超时都可能表现为根 `CancelledError`，用任务中的 `metadata.dataagent.error.code`（`CANCELLED` / `TIMEOUT`）及日志区分。导出规则见[执行 Trace](architecture/execution-traces.md)。
+用例要求错误根 span、模型子 span、错误详情、ID 关联和检查点齐全，报告中的 `modelSpanPresent` 必须为真。中断模型记录保留原生 ID、父子关系和开始时间，错误说明包含 `interrupted locally`。模型结果与 Token 用量按实际响应记录。主动取消和超时都可能表现为根 `CancelledError`，用任务中的 `metadata.dataagent.error.code`（`CANCELLED` / `TIMEOUT`）及日志区分。导出规则见[执行轨迹与 OTLP 文件格式](architecture/execution-traces.md)。
 
 产品通路：
 
@@ -118,6 +118,6 @@ DATAAGENT_SEMANTIC_LIVE_ENV=/absolute/path/to/.env \
 
 ## TUI
 
-完成[开发环境](setup.md#prepare-source)准备后，用 `npm run test:tui` 编译并运行 Node 测试。与后端联调时运行 `make st`，它也会构建 TUI。Python 的 `tui` 用例需要 POSIX PTY。输入法候选窗仍要在实际终端手动验证。
+完成[开发环境 · 准备源码环境](setup.md#prepare-source)准备后，用 `npm run test:tui` 编译并运行 Node 测试。与后端联调时运行 `make st`，它也会构建 TUI。Python 的 `tui` 用例需要 POSIX PTY。输入法候选窗仍要在实际终端手动验证。
 
 改 Ink 全屏光标之前，先跑 Python 套件里的 PTY 探针。若上游已经修好一行偏移，删掉补丁，不要叠第二层。

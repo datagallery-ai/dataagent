@@ -4,9 +4,9 @@
 
 <a name="configuration-merge"></a>
 
-# 配置选择与合并规则
+# 配置加载顺序与覆盖规则
 
-需要解释默认值从哪里来、为什么某个值没有生效时，按本页查证。首次模型连接与启动步骤见[配置入门](configuration.md)。
+需要解释默认值从哪里来、为什么某个值没有生效时，按本页查证。首次模型连接与启动步骤见[配置模型并验证首次调用](configuration.md)。
 
 下面按实际启动过程说明文件选择、插件加载和字段合并。先确定会参与的文件，再按顺序叠加其中的值。
 
@@ -45,8 +45,8 @@ uv run --no-sync dataagent serve \
 | 所选产品 `config.yaml`，版本 `4` | `dataagent`、`models`、`plugins`、`server`、`semantic`、`a2a` | 决定插件选择，并在插件默认参数之后覆盖业务参数 |
 | 插件 `.plugin.yaml`，版本 `3` | 插件 ID、依赖、工具、Skill、子代理、Hook，以及可选 `params` 和 `defaults_file` | `params` 转为当前插件的 `plugins.config.<id>` 默认值 |
 | 插件 `defaults_file` 指向的 YAML | 只允许 `plugins.config`，可给本插件和依赖插件提供默认业务参数 | 紧接该插件的 `params`，按插件加载顺序参与叠加 |
-| 子代理 YAML，版本 `1` | 标准或编译型子代理声明 | 扩展装配时读取，声明格式见[子代理](integrate/extensions/subagents.md) |
-| `.mcp.yaml` | MCP 连接声明 | 按 Home 和已启用插件的来源读取，详见 [MCP 参考](../reference/mcp-configuration.md) |
+| 子代理 YAML，版本 `1` | 标准或编译型子代理声明 | 扩展装配时读取，声明格式见[开发子代理](integrate/extensions/subagents.md) |
+| `.mcp.yaml` | MCP 连接声明 | 按 Home 和已启用插件的来源读取，详见 [MCP 配置参考](../reference/mcp-configuration.md) |
 
 `defaults_file` 写入 `models`、`server`、`dataagent`、`plugins.enabled` 或 `plugins.paths` 会报错。模型连接、监听地址和插件选择由所选产品 YAML 控制。
 
@@ -231,7 +231,7 @@ run_hooks:
 
 追加只适用于 `dataagent.hooks`、`plugins.config.<id>.run_hooks.before_run` 和 `after_run`。其他业务列表即使也叫 `hooks`，仍按普通列表处理。`dataagent.hooks` 支持分组写法，读取时规范化为事件列表。
 
-插件清单里的 `hooks` 是独立的扩展声明，随插件装配。产品 `dataagent.hooks: []` 只声明零条产品 Hook。要移除上例中的既有运行 Hook，应修改提供该条目的来源，或停用提供它的插件。Hook 的函数和实际运行边界见 [Hook 指南](integrate/extensions/hooks.md)。
+插件清单里的 `hooks` 是独立的扩展声明，随插件装配。产品 `dataagent.hooks: []` 只声明零条产品 Hook。要移除上例中的既有运行 Hook，应修改提供该条目的来源，或停用提供它的插件。Hook 的函数和实际运行边界见 [编写 Hook](integrate/extensions/hooks.md)。
 
 <a name="declaring-paths"></a>
 
@@ -257,7 +257,7 @@ run_hooks:
 
 非 `models` 字段的环境引用在各来源加载时展开并校验。低优先级来源里缺少变量、字段类型错误或默认文件结构非法，都可能在后续覆盖发生前报错。把正确值写在更高层，仍需要先修正已参与加载的非法来源。
 
-模型字段在合并后解析选中的默认模型。其他模型在首次 `get_model("别名")` 时使用启动环境快照解析。改环境文件后重启 Server。环境文件的空值、源码启动器预载和进程专用变量规则见[环境变量参考](../reference/cli-and-environment.md#environment-variables)。
+模型字段在合并后解析选中的默认模型。其他模型在首次 `get_model("别名")` 时使用启动环境快照解析。改环境文件后重启 Server。环境文件的空值、源码启动器预载和进程专用变量规则见[命令与环境变量 · 环境变量](../reference/cli-and-environment.md#environment-variables)。
 
 可以通过 `prepare_runtime` 的 `report.configs` 查看参与来源及 `applied` 标记，通过 `settings.plugins.enabled` 看依赖展开后的顺序，通过 `settings.plugins.config` 检查最终业务参数。示例只取 `base` 参数，避免打印模型密钥等完整设置：
 
@@ -276,6 +276,6 @@ print(runtime.settings.plugins.enabled)
 print(runtime.settings.plugins.config["base"])
 ```
 
-实现和测试依据见[启动准备](../../../dataagent/bootstrap/startup.py)、[字段合并](../../../dataagent/bootstrap/config_files.py)、[依赖解析](../../../dataagent/config/plugins.py)、[配置合并测试](../../../tests/test_plugin_configuration.py)与[文件选择测试](../../../tests/test_launch.py)。规则速查见[配置字段参考](../reference/configuration.md#configuration-merge)。
+实现和测试依据见[启动准备](../../../dataagent/bootstrap/startup.py)、[字段合并](../../../dataagent/bootstrap/config_files.py)、[依赖解析](../../../dataagent/config/plugins.py)、[配置合并测试](../../../tests/test_plugin_configuration.py)与[文件选择测试](../../../tests/test_launch.py)。规则速查见[配置字段速查 · 合并](../reference/configuration.md#configuration-merge)。
 
 改模型、服务地址、端口、Home、输入目录或 `dataagent.entry` 后，重新启动进程。插件、Skill、Hook 和 MCP 声明可以在下一轮请求前刷新，见 [扩展生命周期](../../development/architecture/extension-lifecycle.md)。`refresh_extensions` 不改 `entry`。

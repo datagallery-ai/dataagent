@@ -81,7 +81,7 @@ JSON 成功响应和已处理的 HTTP 错误采用以下信封：
 
 ### 读取会话
 
-`GET /api/v1/sessions/{threadId}` 在列表字段上增加 `messages`、`pendingInteractions` 和 `notice`。消息取已保存的检查点，没有检查点时读取该线程的最新图状态。会话运行中也可读取。`pendingInteractions` 只包含能通过 REST 回答的交互，具体结构和答复方式见[人工反馈](events.md#hitl)。`notice` 是提示文本或 `null`。会话失败或中断时，提示会说明是否恢复了检查点。
+`GET /api/v1/sessions/{threadId}` 在列表字段上增加 `messages`、`pendingInteractions` 和 `notice`。消息取已保存的检查点，没有检查点时读取该线程的最新图状态。会话运行中也可读取。`pendingInteractions` 只包含能通过 REST 回答的交互，具体结构和答复方式见[AG-UI 事件与运行契约 · 等待用户回答](events.md#hitl)。`notice` 是提示文本或 `null`。会话失败或中断时，提示会说明是否恢复了检查点。
 
 会话不存在或属于其他用户时返回 404。当前用户的会话绑定无法打开时返回 409。
 
@@ -89,15 +89,15 @@ JSON 成功响应和已处理的 HTTP 错误采用以下信封：
 
 ### 取消运行
 
-用活跃 REST 运行的 `runId` 发送 `POST /api/v1/runs/{runId}/cancel`。请求无需正文。成功时返回空的 204。运行不存在或已结束时返回 404。取消生效后，如果事件流仍连接，流以 `RUN_ERROR` 结束，`code` 为 `CANCELLED`。会话记为 `interrupted`，客户端可以用同一个 `threadId` 继续。A2A 任务通过 [A2A API](a2a.md) 取消。
+用活跃 REST 运行的 `runId` 发送 `POST /api/v1/runs/{runId}/cancel`。请求无需正文。成功时返回空的 204。运行不存在或已结束时返回 404。取消生效后，如果事件流仍连接，流以 `RUN_ERROR` 结束，`code` 为 `CANCELLED`。会话记为 `interrupted`，客户端可以用同一个 `threadId` 继续。A2A 任务通过 [A2A 参考](a2a.md) 取消。
 
 <a name="conversation"></a>
 
 ## 对话
 
-`POST /api/v1/runs` 接收一条 AG-UI 请求，详见[请求格式](events.md#request)和[集成示例](agent-runtime.md)。成功时返回 `text/event-stream`，并带上 `Cache-Control: no-cache` 和 `X-Accel-Buffering: no`。
+`POST /api/v1/runs` 接收一条 AG-UI 请求，详见[AG-UI 事件与运行契约 · 请求](events.md#request)和[用 HTTP 发起对话并接收 AG-UI 事件](agent-runtime.md)。成功时返回 `text/event-stream`，并带上 `Cache-Control: no-cache` 和 `X-Accel-Buffering: no`。
 
-事件流开始前，请求体校验失败返回 422。同一会话已有运行或 `runId` 正在使用等冲突返回 409。HTTP 200 的流开始后，运行失败通过[终止事件](events.md#terminal-events)报告。客户端断开时，服务取消上游流，并将未完成的会话标记为中断。
+事件流开始前，请求体校验失败返回 422。同一会话已有运行或 `runId` 正在使用等冲突返回 409。HTTP 200 的流开始后，运行失败通过[AG-UI 事件与运行契约 · 客户端应如何处理](events.md#terminal-events)报告。客户端断开时，服务取消上游流，并将未完成的会话标记为中断。
 
 <a name="outputs"></a>
 

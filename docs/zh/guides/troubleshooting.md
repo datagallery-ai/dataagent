@@ -1,6 +1,6 @@
 # 故障排查
 
-先按现象确定要检查的组件，再保存失败请求的关联 ID。分开部署时，Server、Web 和 TUI 可能运行在不同机器上。到对应进程的 DataAgent Home 查找 `runtime/logs/`。文件用途见 [Home 目录与文件](home-layout.md)，通用检索步骤见[日志查看与定位](logs.md)。
+先按现象确定要检查的组件，再保存失败请求的关联 ID。分开部署时，Server、Web 和 TUI 可能运行在不同机器上。到对应进程的 DataAgent Home 查找 `runtime/logs/`。文件用途见 [查找 Home 目录与运行文件](home-layout.md)，通用检索步骤见[查看日志并定位请求](logs.md)。
 
 | 现象 | 先检查 | 日志与关联信息 |
 | --- | --- | --- |
@@ -8,9 +8,9 @@
 | 页面能打开，但发起对话报错 | 检查 Server 是否存活和就绪，再看响应或 AG-UI 的 `RUN_ERROR`。 | 查 `backend.log`。保存错误码、可取得的 `X-Request-ID`、`threadId` 和 `runId`。 |
 | TUI 连不上，或终端界面异常 | 检查 TUI 实际连接的 Server 地址及其 `/ready` 响应。 | 查 TUI 进程 Home 的 `tui.log`。Server 返回错误时，用时间和轮次号查 Server 的 `backend.log`。 |
 | A2A 请求或任务失败 | 依次检查 HTTP 状态、JSON-RPC 响应和 Task 状态。 | 查 `backend.log`。保存 `X-Request-ID`、任务号、错误码和阶段。 |
-| 一轮结束后找不到 Trace | 确认 Server 或 SDK 进程使用的 Home，并在宿主日志中搜索 `TRACE_SAVE_ERROR`。 | 按 `threadId` 找会话 Trace 目录，再关联原生运行号。见[执行 Trace](../../development/architecture/execution-traces.md)。 |
+| 一轮结束后找不到 Trace | 确认 Server 或 SDK 进程使用的 Home，并在宿主日志中搜索 `TRACE_SAVE_ERROR`。 | 按 `threadId` 找会话 Trace 目录，再关联原生运行号。见[执行轨迹与 OTLP 文件格式](../../development/architecture/execution-traces.md)。 |
 
-跟随日志、按请求或轮次号搜索当前及轮转文件、展开异常堆栈的方法统一见[日志查看与定位](logs.md)。检查会话索引、输入输出绑定或 Checkpoint 时，见[会话记录与 SQLite](session-storage.md)。
+跟随日志、按请求或轮次号搜索当前及轮转文件、展开异常堆栈的方法统一见[查看日志并定位请求](logs.md)。检查会话索引、输入输出绑定或 Checkpoint 时，见[用 SQLite 检查会话记录](session-storage.md)。
 
 REST 诊断使用 `requestId`、`threadId`、`runId`。A2A 审计日志使用 `request_id`、`task_id`。客户端拿不到 ID 时，记录失败时间。
 
@@ -21,7 +21,7 @@ curl -i http://127.0.0.1:8790/healthz
 curl -i http://127.0.0.1:8790/ready
 ```
 
-`/healthz` 返回 200 表示进程正在响应。如果 `/ready` 返回 503，检查启动或扩展发现日志。引擎已就绪时，单轮仍可能遇到模型或工具错误。独立启动的 `serve-a2a` 使用[发现和 JSON-RPC 入口](../reference/a2a.md)。
+`/healthz` 返回 200 表示进程正在响应。如果 `/ready` 返回 503，检查启动或扩展发现日志。引擎已就绪时，单轮仍可能遇到模型或工具错误。独立启动的 `serve-a2a` 使用[A2A 参考](../reference/a2a.md)。
 
 <a id="a2a"></a><a id="a2a-报障"></a>
 
@@ -100,7 +100,7 @@ curl -i http://127.0.0.1:8790/ready
 | HTTP 409，`A run is already active for this session` | 等当前轮结束，或先取消这一轮。同一会话不能并行两轮。读取会话在运行中也返回 200 |
 | `Run replay is not supported` | 使用新的 `runId`，并发送一条新的用户消息 |
 | `Extension reload failed` | 按 `stage=reload` 查 `backend.log`，修正插件、Hook 或 MCP 连接后再发起请求。刷新失败的请求返回 HTTP 500，旧运行时保留 |
-| `Output directory is used by session ...` | 产物目录与同一 Home 内已登记的会话目录相同或嵌套。为新会话选择互不重叠的目录，见[会话与产物](sessions-and-outputs.md#common-errors) |
+| `Output directory is used by session ...` | 产物目录与同一 Home 内已登记的会话目录相同或嵌套。为新会话选择互不重叠的目录，见[查找会话产物与恢复会话 · 常见报错](sessions-and-outputs.md#common-errors) |
 | `Output directory ... already contains files that no session owns` | `output_root` 派生的目录里已有不明文件。清空它，或用 SDK `output_dir` 显式接管 |
 
 <a id="_6"></a><a id="产物是空的"></a>
@@ -111,4 +111,4 @@ curl -i http://127.0.0.1:8790/ready
 
 `/outputs` 只列出当前会话产物目录下的普通文件。产物目录可能不在 Home 内，实际位置见 Home 下 `sessions.sqlite` 的 `session_bindings` 表。列表排除 `artifacts/conversation_history` 和 `artifacts/large_tool_results`，也不跟随符号链接。文件若写到了其他路径，列表里不会出现。列出权限错误时会报错，而不是显示空列表。
 
-本地文件已生成但收集端看不到 Trace 时，见 [OTLP/HTTP 导出](trace-export.md)。
+本地文件已生成但收集端看不到 Trace 时，见 [实时导出执行轨迹](trace-export.md)。

@@ -1,6 +1,6 @@
 # A2A 参考
 
-发现、发送消息和查询任务的可运行示例见 [A2A 接入指南](../guides/integrate/a2a.md)。
+发现、发送消息和查询任务的可运行示例见 [用 A2A 连接 Agent 并管理任务](../guides/integrate/a2a.md)。
 
 `dataagent serve` 和 `dataagent serve-a2a` 都将 Agent 暴露为 A2A 1.0 服务。发现接口发布 Agent Card，调用统一使用 JSON-RPC 2.0。
 
@@ -9,15 +9,15 @@
 | `GET /.well-known/agent-card.json` | 匿名发现 Agent Card |
 | `POST /a2a/jsonrpc` | 提交消息、查询或取消 Task。请求带 `A2A-Version: 1.0` |
 
-Agent Card 只发布 JSONRPC 绑定，声明 `capabilities.streaming: false`。发现响应的接口地址使用请求的 `Host`，缺省为 `127.0.0.1`。协议取 `X-Forwarded-Proto` 或请求 URL 的协议。可配置 `a2a.card.name` 和 `a2a.card.description`，两个字段分别默认 `DataAgent`。技能由服务提供，ID 为 `chat`。配置在重启后生效，字段见 [A2A 配置](configuration.md#a2a)。
+Agent Card 只发布 JSONRPC 绑定，声明 `capabilities.streaming: false`。发现响应的接口地址使用请求的 `Host`，缺省为 `127.0.0.1`。协议取 `X-Forwarded-Proto` 或请求 URL 的协议。可配置 `a2a.card.name` 和 `a2a.card.description`，两个字段分别默认 `DataAgent`。技能由服务提供，ID 为 `chat`。配置在重启后生效，字段见 [配置字段速查 · a2a](configuration.md#a2a)。
 
-`dataagent serve` 同时提供 A2A 和 [REST 接口](rest-api.md)。即使对话引擎未就绪，也能读取 Agent Card。独立的 `dataagent serve-a2a` 只提供上表的 A2A 路由，可用 `--host`、`--port` 覆盖 `server.host`、`server.port`。两个进程都占用同一 Home 的 `backend.lock`，不能对同一个 Home 同时启动。启动方式和参数见 [CLI 参考](cli-and-environment.md#dataagent-serve-a2a)。
+`dataagent serve` 同时提供 A2A 和 [REST API 参考](rest-api.md)。即使对话引擎未就绪，也能读取 Agent Card。独立的 `dataagent serve-a2a` 只提供上表的 A2A 路由，可用 `--host`、`--port` 覆盖 `server.host`、`server.port`。两个进程都占用同一 Home 的 `backend.lock`，不能对同一个 Home 同时启动。启动方式和参数见 [命令与环境变量 · dataagent serve-a2a](cli-and-environment.md#dataagent-serve-a2a)。
 
 <a name="send-message"></a>
 
 ## 发一条消息
 
-使用 `SendMessage` 提交一轮对话。见[可运行的请求](../guides/integrate/a2a.md#send-message)。
+使用 `SendMessage` 提交一轮对话。见[用 A2A 连接 Agent 并管理任务 · 发送消息](../guides/integrate/a2a.md#send-message)。
 
 <a name="request-parameters"></a>
 
@@ -62,7 +62,7 @@ Agent Card 只发布 JSONRPC 绑定，声明 `capabilities.streaming: false`。�
 | `serve` 的 REST/AG-UI/健康/产物接口 | 此令牌不保护这些接口 |
 | 调用方身份 | 同一个共享令牌，不提供个人登录、任务所有权隔离或租户隔离 |
 
-令牌的设置和发送方式见[接入指南](../guides/integrate/a2a.md#connect)。
+令牌的设置和发送方式见[用 A2A 连接 Agent 并管理任务 · 发现 Agent](../guides/integrate/a2a.md#connect)。
 
 缺少或错误令牌返回 HTTP 401，正文为 `{"success":false,"error":{"code":"UNAUTHORIZED","message":"Invalid or missing Bearer token."}}`，不进入模型执行。未配置令牌时可省略 Authorization。实现见 [Bearer 校验](../../../dataagent/server/a2a/server.py)。
 
@@ -147,7 +147,7 @@ Agent Card 只发布 JSONRPC 绑定，声明 `capabilities.streaming: false`。�
 
 `SendStreamingMessage` 和 `SubscribeToTask` 返回 JSON-RPC 错误 `-32004`，Push 通知返回 `-32003`。
 
-首次返回时，较短的任务可能已经完成。发送和查询示例见[接入指南](../guides/integrate/a2a.md#send-message)。
+首次返回时，较短的任务可能已经完成。发送和查询示例见[用 A2A 连接 Agent 并管理任务 · 发送消息](../guides/integrate/a2a.md#send-message)。
 
 查询时可能读到 `TASK_STATE_SUBMITTED`、`TASK_STATE_WORKING` 或等待答复的 `TASK_STATE_INPUT_REQUIRED`。客户端按完整枚举识别终态 `TASK_STATE_COMPLETED`、`TASK_STATE_FAILED`、`TASK_STATE_CANCELED` 和 `TASK_STATE_REJECTED`。完成后读 artifacts，失败时读 metadata。
 
@@ -218,7 +218,7 @@ A2A 适配 LangGraph 原生 `interrupt()` / `Command(resume=...)`，不要求流
 - 使用默认进程内 TaskStore 时，重启会丢失原 Task。等待中的 checkpoint 仍保留。要再次执行业务，请使用新的 `contextId`。
 - 入站恢复由此 JSON-RPC 原 Task 路径处理。默认客户端的[出站调用](#outbound)只发送文本。
 
-两个服务入口、轮询、重复中断、审批和取消的验证方法见[开发者测试](../../development/testing.md#a2a-testing)。
+两个服务入口、轮询、重复中断、审批和取消的验证方法见[测试 · A2A 协议验证](../../development/testing.md#a2a-testing)。
 
 <a name="inbound-and-subagents"></a>
 
@@ -226,12 +226,12 @@ A2A 适配 LangGraph 原生 `interrupt()` / `Command(resume=...)`，不要求流
 
 A2A 请求默认进入主代理。主代理可通过 `task` 委派已启用的本地编译型子代理，例如 nl2sql；这不要求启动第二个 A2A 服务，也不需要 `a2a.remote_agents`。验证这条链路时不要设置 `dataagent.entry: "nl2sql"`，否则用户消息会直接进入 nl2sql，绕过主代理。
 
-`TASK_STATE_COMPLETED` 表示这一轮 Agent 执行完成，不证明业务结果一定成功或正确。nl2sql 的普通业务错误可能作为含 `error` 的工具结果返回，主代理解释该错误后，外层 Task 仍可完成。验收时还要检查实际委派、子代理结果和查询产物；协议测试与插件测试的关系见 [测试](../../development/testing.md#a2a-nl2sql)。
+`TASK_STATE_COMPLETED` 表示这一轮 Agent 执行完成，不证明业务结果一定成功或正确。nl2sql 的普通业务错误可能作为含 `error` 的工具结果返回，主代理解释该错误后，外层 Task 仍可完成。验收时还要检查实际委派、子代理结果和查询产物；协议测试与插件测试的关系见 [测试 · A2A 与 nl2sql 的联合验收](../../development/testing.md#a2a-nl2sql)。
 
 <a name="outbound"></a>
 
 ## 调用其他 Agent
 
-每个已配置的远端都注册为 `a2a__<id>` 工具。工具发送文本，并为每条本地线程保留独立的远端会话。服务根地址、令牌和超时见[出站配置字段](configuration.md#a2a)与[配置示例](../guides/integrate/a2a.md#outbound)。
+每个已配置的远端都注册为 `a2a__<id>` 工具。工具发送文本，并为每条本地线程保留独立的远端会话。服务根地址、令牌和超时见[配置字段速查 · a2a](configuration.md#a2a)与[用 A2A 连接 Agent 并管理任务 · 让 DataAgent 调用其他 Agent](../guides/integrate/a2a.md#outbound)。
 
-工具等待当轮结果或人工输入提示。等待输入时，工具返回以 `INPUT_REQUIRED` 开头的文本，并在同一线程的下一次调用中携带原任务 ID。结构化人工反馈需使用[直接 JSON-RPC](#a2a-hitl)。Python 调用、结果字段和异常见 [Python API](python-api.md#a2a-api)。
+工具等待当轮结果或人工输入提示。等待输入时，工具返回以 `INPUT_REQUIRED` 开头的文本，并在同一线程的下一次调用中携带原任务 ID。结构化人工反馈需使用[直接 JSON-RPC](#a2a-hitl)。Python 调用、结果字段和异常见 [Python API 参考 · A2A](python-api.md#a2a-api)。

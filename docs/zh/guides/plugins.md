@@ -1,8 +1,8 @@
 <a name="use-plugins"></a>
 
-# 安装和使用插件
+# 插件安装、启用与配置
 
-插件把已有工具、Skill、提示和子代理等能力打包在一个目录中。使用插件时，先取得完整目录并满足它的运行前提，再在产品 YAML 中启用。编写 `.plugin.yaml`、工具或 Hook 属于[插件开发](integrate/extensions/plugins.md)，不是安装已有插件的前置步骤。
+插件把已有工具、Skill、提示和子代理等能力打包在一个目录中。使用插件时，先取得完整目录并满足它的运行前提，再在产品 YAML 中启用。编写 `.plugin.yaml`、工具或 Hook 属于[编写插件](integrate/extensions/plugins.md)，不是安装已有插件的前置步骤。
 
 <a name="choose-a-plugin"></a>
 
@@ -11,9 +11,9 @@
 | 插件 | 提供的能力 | 运行前提与使用入口 |
 | --- | --- | --- |
 | `common`，源码示例 | 对明确数字列表计算数量、合计、均值、最小值、最大值；附带 Skill 和通用子代理 | 支持工具调用的模型，不需要数据库或额外服务；按本页安装。[完整包说明](../../../examples/plugins/common/README.md) |
-| `nl2sql`，随产品提供 | 由编译型 SQL 工作流生成 SQL，并按配置校验、执行和生成 CSV | 模型别名、业务库配置；本地提供 schema 或按任务配置语义服务。先跑[专用查询](sqlite-tutorial.md)或[主子分析](nl2sql-parent.md)，详细参数以[插件 README](../../../dataagent/plugins/nl2sql/README.md)为准 |
+| `nl2sql`，随产品提供 | 由编译型 SQL 工作流生成 SQL，并按配置校验、执行和生成 CSV | 模型别名、业务库配置；本地提供 schema 或按任务配置语义服务。先跑[用自然语言查订单并导出 CSV](sqlite-tutorial.md)或[比较各地区销售额并生成报告](nl2sql-parent.md)，详细参数以[插件 README](../../../dataagent/plugins/nl2sql/README.md)为准 |
 | `nl2sql-react`，随产品提供 | 子代理迭代探索 SQLite、审查与执行查询，主代理继续处理结果 | 支持工具调用的模型、可读 SQLite 文件；当前数据库探索入口仅支持 SQLite。参数和可选能力见[插件 README](../../../dataagent/plugins/nl2sql-react/README.md) |
-| `de-agent`，随产品提供 | 数据工程中的建表、加列、元数据召回、口径澄清及 SQL 交付 | 模型与企业语义元数据服务，自动依赖 `nl2sql`；试算和校验另按相应服务前提配置，不等于默认直接执行交付 SQL。启用和业务参数见[插件 README](../../../dataagent/plugins/de-agent/README.md)，人工交互见[场景说明](integrate/extensions/de-agent-hitl.md) |
+| `de-agent`，随产品提供 | 数据工程中的建表、加列、元数据召回、口径澄清及 SQL 交付 | 模型与企业语义元数据服务，自动依赖 `nl2sql`；试算和校验另按相应服务前提配置，不等于默认直接执行交付 SQL。启用和业务参数见[插件 README](../../../dataagent/plugins/de-agent/README.md)，人工交互见[示例：为 de-agent 的 SQL 任务加入人工复核](integrate/extensions/de-agent-hitl.md) |
 
 上表是常见选择，不把所有插件视作同一种运行方式。内置插件已在产品包内，通常只需启用和配置，不要再复制一份同名目录到 Home。`common` 在源码的 `examples/` 中，不随 Server wheel 分发；包安装用户需另行取得对应版本的完整示例目录。
 
@@ -21,7 +21,7 @@
 
 ## 准备最小实例
 
-本页用 `common` 验证安装。需要已可运行的 [Server 和 TUI](deploy-source.md)、支持工具调用的模型，以及含 `LLM_MODEL`、`LLM_BASE_URL`、`LLM_API_KEY` 的仓库根 `.env`。先选择独立 Home：
+本页用 `common` 验证安装。需要已可运行的 [选择安装方式](deploy-source.md)、支持工具调用的模型，以及含 `LLM_MODEL`、`LLM_BASE_URL`、`LLM_API_KEY` 的仓库根 `.env`。先选择独立 Home：
 
 ```bash
 export DATAAGENT_HOME="$HOME/.dataagent-plugin-demo"
@@ -55,7 +55,7 @@ uv run --no-sync dataagent serve --env-file .env
 npm run start:tui -- --runtime-url http://127.0.0.1:8790
 ```
 
-TUI 依赖与构建见 [TUI 指南](tui.md#connect-server)。监听端口由 YAML 的 `server.port` 决定，默认 `8790`；更改时同步更新 TUI URL。
+TUI 依赖与构建见 [在终端使用 DataAgent · 连接已有 Server](tui.md#connect-server)。监听端口由 YAML 的 `server.port` 决定，默认 `8790`；更改时同步更新 TUI URL。
 
 <a name="install-directory"></a>
 
@@ -104,7 +104,7 @@ plugins:
 
 这是对完整配置的局部修改，不要用这三行替换模型等其他段，也不要重复新增第二个 `plugins` 键。已有其他插件时保留其 ID。`common` 不要求额外业务参数。
 
-其他插件需要的参数放在 `plugins.config.<id>`，例如 `plugins.config.nl2sql`；按对应 README 填写，不把业务参数写入 `models` 或照搬别的插件的键。产品 YAML、插件默认值与环境引用的优先级见[配置加载与合并](configuration-merge.md)。若 Server 通过 `--config` 启动，修改的是那份文件，Home `config.yaml` 不会再与它叠加。
+其他插件需要的参数放在 `plugins.config.<id>`，例如 `plugins.config.nl2sql`；按对应 README 填写，不把业务参数写入 `models` 或照搬别的插件的键。产品 YAML、插件默认值与环境引用的优先级见[配置加载顺序与覆盖规则](configuration-merge.md)。若 Server 通过 `--config` 启动，修改的是那份文件，Home `config.yaml` 不会再与它叠加。
 
 清单中的 `requires` 只解析本地已存在的依赖插件，不联网下载或安装 Python 包。`de-agent` 会自动加载已随产品提供的 `nl2sql`，无需重复列出。第三方插件所需的 Python 包和服务按提供方说明准备，Python 包要装进运行 Server 的同一个环境；依赖安装或版本变更后重启 Server。
 
@@ -125,7 +125,7 @@ plugins:
 {"count":3,"sum":60,"mean":20,"min":10,"max":30}
 ```
 
-小数显示形式可以不同，数值应一致。模型给出正确答案但没有工具调用，不能证明插件已加载。需要回看时，在当前会话的 Trace 中查工具名称、输入与返回，再核对最终回复；路径与格式见[轨迹文件](trace-evaluation.md)。
+小数显示形式可以不同，数值应一致。模型给出正确答案但没有工具调用，不能证明插件已加载。需要回看时，在当前会话的 Trace 中查工具名称、输入与返回，再核对最终回复；路径与格式见[用执行轨迹对接评测框架](trace-evaluation.md)。
 
 <a name="update-and-disable"></a>
 
@@ -148,4 +148,4 @@ plugins:
 | 已移除 `enabled` 项却仍加载 | 另一个启用插件是否仍通过 `requires` 依赖它 |
 | 下一轮报 `Extension reload failed` | Server 的 `backend.log` 中的具体错误，修正后再请求，不继续删除会话数据 |
 
-日志位置与查询见[日志指南](logs.md)，Skill 的独立安装见[安装和使用 Skill](skills.md)。需要开发新能力时再进入[扩展开发指南](integrate/extensions/overview.md)。
+日志位置与查询见[查看日志并定位请求](logs.md)，Skill 的独立安装见[Skill 安装与使用](skills.md)。需要开发新能力时再进入[选择扩展开发方式](integrate/extensions/overview.md)。

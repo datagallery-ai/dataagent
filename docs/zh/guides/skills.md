@@ -1,14 +1,14 @@
 <a name="use-skills"></a>
 
-# 安装和使用 Skill
+# Skill 安装与使用
 
-Skill 为模型提供一份可按需阅读的操作说明。安装已有 Skill 通常只需要放好目录；模型先看到名称和描述，再通过文件工具读取正文。本页先用一份不依赖额外插件的 Skill 验证这条链路。编写复杂 Skill 时再看[Skill 开发指南](integrate/extensions/skills.md)。
+Skill 为模型提供一份可按需阅读的操作说明。安装已有 Skill 通常只需要放好目录；模型先看到名称和描述，再通过文件工具读取正文。本页先用一份不依赖额外插件的 Skill 验证这条链路。编写复杂 Skill 时再看[编写 Skill](integrate/extensions/skills.md)。
 
 <a name="prerequisites"></a>
 
 ## 需要准备什么
 
-- 已完成[源码部署](deploy-source.md)，可以运行 Server 与 TUI；安装包用户使用对应的 `dataagent` 和 `dataagent-cli` 命令。
+- 已完成[选择安装方式](deploy-source.md)，可以运行 Server 与 TUI；安装包用户使用对应的 `dataagent` 和 `dataagent-cli` 命令。
 - 可用且支持工具调用的模型，以及包含 `LLM_MODEL`、`LLM_BASE_URL`、`LLM_API_KEY` 的仓库根目录 `.env`。
 - 一个独立的演示 Home。已有实例可以沿用自己的 Home，但应保留原来的模型、插件等配置。
 
@@ -42,7 +42,7 @@ plugins:
   enabled: []
 ```
 
-`entry: null` 使用主 Agent；独立 Home Skill 不需要加入 `plugins.enabled`。配置选择及环境覆盖规则见[配置指南](configuration.md)。
+`entry: null` 使用主 Agent；独立 Home Skill 不需要加入 `plugins.enabled`。配置选择及环境覆盖规则见[配置模型并验证首次调用](configuration.md)。
 
 ```bash
 uv run --no-sync dataagent serve --env-file .env
@@ -54,7 +54,7 @@ uv run --no-sync dataagent serve --env-file .env
 npm run start:tui -- --runtime-url http://127.0.0.1:8790
 ```
 
-端口来自 YAML 的 `server.port`，省略时为 `8790`；端口已占用时同时修改监听配置和 TUI URL。TUI 的安装、构建及连接已有服务的命令见 [TUI 指南](tui.md#connect-server)。
+端口来自 YAML 的 `server.port`，省略时为 `8790`；端口已占用时同时修改监听配置和 TUI URL。TUI 的安装、构建及连接已有服务的命令见 [在终端使用 DataAgent · 连接已有 Server](tui.md#connect-server)。
 
 <a name="install-skill"></a>
 
@@ -97,7 +97,7 @@ Read the user's supplied progress report. Return exactly three bullet points:
 Do not invent measurements or claim to have executed any external action.
 ```
 
-`name` 和 `description` 必须非空。建议名称使用小写字母、数字和连字符，并与目录名一致。Home 下按 `skills/<目录>/SKILL.md` 发现，`--config` 所在目录旁的 `skills/` 不会自动加载。同名 Skill 指向不同文件会导致编译失败；完整规则见 [Skill 元数据](../reference/extension-schema.md#skill-metadata)。
+`name` 和 `description` 必须非空。建议名称使用小写字母、数字和连字符，并与目录名一致。Home 下按 `skills/<目录>/SKILL.md` 发现，`--config` 所在目录旁的 `skills/` 不会自动加载。同名 Skill 指向不同文件会导致编译失败；完整规则见 [插件与扩展配置参考 · Skill 元数据](../reference/extension-schema.md#skill-metadata)。
 
 <a name="verify-loading"></a>
 
@@ -116,7 +116,7 @@ Do not invent measurements or claim to have executed any external action.
 2. 工具返回包含实际 Skill 正文；名称出现在描述中只代表发现，不等于正文已被读取。
 3. 最终回复使用提供的事实，并将退款金额标为尚不确定，不能仅凭模型说“已加载”判断成功。
 
-需要回看时，使用当前会话的 `<home>/runtime/users/<user>/sessions/<thread>/traces/`。在实际 OTLP 文件中查 `read_file` 的输入路径和返回内容，再关联主 Agent 后续的模型输出，见[轨迹文件](trace-evaluation.md)。文件名使用原生运行 ID；TUI 的会话 ID 以当前实际会话为准。
+需要回看时，使用当前会话的 `<home>/runtime/users/<user>/sessions/<thread>/traces/`。在实际 OTLP 文件中查 `read_file` 的输入路径和返回内容，再关联主 Agent 后续的模型输出，见[用执行轨迹对接评测框架](trace-evaluation.md)。文件名使用原生运行 ID；TUI 的会话 ID 以当前实际会话为准。
 
 <a name="update-and-remove"></a>
 
@@ -124,9 +124,9 @@ Do not invent measurements or claim to have executed any external action.
 
 正式 Server 在下一轮准备 Agent 时检查扩展变化。添加、修改或移除 Skill 后重新提问即可验证；已经运行中的轮次继续使用原来的图。刷新失败时先修正文件，再重试。模型、Home 或 `dataagent.entry` 变更仍需重启。
 
-直接使用 Python SDK 时，重新执行 `prepare_runtime` 和 `create_agent`，不要假设已有 Agent 自动刷新。停用独立 Skill 时，将整个目录移出 Home 的 `skills/` 扫描范围；仅改目录名仍可能被发现。由插件提供的 Skill 随插件启用，参见[安装和使用插件](plugins.md)。
+直接使用 Python SDK 时，重新执行 `prepare_runtime` 和 `create_agent`，不要假设已有 Agent 自动刷新。停用独立 Skill 时，将整个目录移出 Home 的 `skills/` 扫描范围；仅改目录名仍可能被发现。由插件提供的 Skill 随插件启用，参见[插件安装、启用与配置](plugins.md)。
 
-`dataagent.entry: nl2sql` 等直接编译型入口不装配主 Agent 的 Skill 中间件，不能用它验证本页的主 Agent Skill。子代理的继承及自定义范围见[Skill 开发指南](integrate/extensions/skills.md)。
+`dataagent.entry: nl2sql` 等直接编译型入口不装配主 Agent 的 Skill 中间件，不能用它验证本页的主 Agent Skill。子代理的继承及自定义范围见[编写 Skill](integrate/extensions/skills.md)。
 
 <a name="troubleshooting"></a>
 
@@ -141,4 +141,4 @@ Do not invent measurements or claim to have executed any external action.
 | 更新后仍是旧内容 | 是否连接了另一个 Server、是否还在同一轮执行；SDK 是否重建了运行时和 Agent |
 | Skill 要求的工具找不到 | Skill 只是说明；按其前提启用对应插件、MCP 或其他服务 |
 
-配置或加载失败查 Server 的 `runtime/logs/backend.log`；日志位置、检索与轮转见[日志指南](logs.md)，Home 归属见 [Home 文件总览](home-layout.md)。
+配置或加载失败查 Server 的 `runtime/logs/backend.log`；日志位置、检索与轮转见[查看日志并定位请求](logs.md)，Home 归属见 [查找 Home 目录与运行文件](home-layout.md)。

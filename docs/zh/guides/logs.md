@@ -1,6 +1,6 @@
-# 日志查看与定位
+# 查看日志并定位请求
 
-先确定失败发生在哪个进程，再用失败时间和请求、会话或轮次 ID 查日志。日志用于定位启动、连接和运行错误；需要看完整调用树、模型与工具步骤时，再关联[轨迹文件](trace-evaluation.md)。按具体报错处理见[故障排查](troubleshooting.md)。
+先确定失败发生在哪个进程，再用失败时间和请求、会话或轮次 ID 查日志。日志用于定位启动、连接和运行错误；需要看完整调用树、模型与工具步骤时，再关联[用执行轨迹对接评测框架](trace-evaluation.md)。按具体报错处理见[故障排查](troubleshooting.md)。
 
 <a name="log-files"></a>
 
@@ -14,7 +14,7 @@
 | `tui.log` | 终端客户端构建、启动、连接、传输和交互错误 |
 | `web.log` | Web 构建、Next.js 服务端、代理错误和浏览器错误上报 |
 
-TUI 连接失败先查 `tui.log`；Server 已接受请求但执行失败，再查 Server 的 `backend.log`。浏览器上报可能因网络故障未送达，不能因为 `web.log` 没记录就认定页面没有出错。目录归属见 [Home 目录与文件](home-layout.md)。
+TUI 连接失败先查 `tui.log`；Server 已接受请求但执行失败，再查 Server 的 `backend.log`。浏览器上报可能因网络故障未送达，不能因为 `web.log` 没记录就认定页面没有出错。目录归属见 [查找 Home 目录与运行文件](home-layout.md)。
 
 <a name="view-logs"></a>
 
@@ -62,7 +62,7 @@ JSON 中的 `\n` 表示内容里的换行，一条多行堆栈仍只占日志文
 | REST / AG-UI | `requestId` 对应请求关联号，响应头可取 `X-Request-ID`；`threadId` 是会话，`runId` 是本轮运行 |
 | A2A 审计 | `request_id`、`context_id`、`task_id`、`root_run_id`，分别定位请求、会话、Task 和宿主轮次；还有 `rpc_id`、`message_id` 等辅助字段 |
 
-A2A 结构化审计使用下划线字段名，不能只按 REST 的字段名筛选。HTTP 成功也不一定意味着 A2A Task 成功，应同时查看 Task 状态和失败阶段。A2A 审计可能只有错误摘要和 `frames`，不一定附带完整堆栈；完整关联约定见 [A2A 调用关联](../../development/architecture/observability.md#a2a-correlation)。
+A2A 结构化审计使用下划线字段名，不能只按 REST 的字段名筛选。HTTP 成功也不一定意味着 A2A Task 成功，应同时查看 Task 状态和失败阶段。A2A 审计可能只有错误摘要和 `frames`，不一定附带完整堆栈；完整关联约定见 [可观测性 · A2A 调用关联](../../development/architecture/observability.md#a2a-correlation)。
 
 拿到一个实际 ID 后，同时搜索当前文件和轮转备份：
 
@@ -102,7 +102,7 @@ rg --no-filename --no-line-number --color never -F -- "$lookup_id" \
 | 正式 TUI、Web 启动入口 | 使用各自日志；启动器拉起时由启动器采集并写入，避免重复落盘 |
 | Python SDK | 沿用调用方的 logging 配置，不自动创建 `backend.log`，也不自动捕获调用方异常 |
 
-SDK 要写统一日志时，在 `prepare_runtime(...)` 之后、调用 Agent 之前执行 `from dataagent.host import configure_logging`，再调用 `configure_logging(runtime)`。它会替换 Python 根 logger 的已有 handlers，由宿主统一安排；完整调用示例见 [SDK 日志接入](integrate/sdk.md#backend-log)。
+SDK 要写统一日志时，在 `prepare_runtime(...)` 之后、调用 Agent 之前执行 `from dataagent.host import configure_logging`，再调用 `configure_logging(runtime)`。它会替换 Python 根 logger 的已有 handlers，由宿主统一安排；完整调用示例见 [用 Python SDK 调用 Agent · 写入统一 backend.log](integrate/sdk.md#backend-log)。
 
 <a name="levels-and-failures"></a>
 
@@ -116,6 +116,6 @@ SDK 要写统一日志时，在 `prepare_runtime(...)` 之后、调用 Agent 之
 
 ## 从日志转到轨迹和会话
 
-配置校验、端口监听或其他进入图之前的失败可能只有日志，没有 Trace。进入运行后，先用日志定位请求与失败阶段，再查对应会话的[轨迹文件](trace-evaluation.md)、[会话记录](session-storage.md)和[会话产物](sessions-and-outputs.md)。A2A 的 `a2a.trace.saved` 还提供 `native_run_id` 与 `trace_file`；不能把 AG-UI `runId` 当作 Trace 文件名。
+配置校验、端口监听或其他进入图之前的失败可能只有日志，没有 Trace。进入运行后，先用日志定位请求与失败阶段，再查对应会话的[用执行轨迹对接评测框架](trace-evaluation.md)、[用 SQLite 检查会话记录](session-storage.md)和[查找会话产物与恢复会话](sessions-and-outputs.md)。A2A 的 `a2a.trace.saved` 还提供 `native_run_id` 与 `trace_file`；不能把 AG-UI `runId` 当作 Trace 文件名。
 
-脱敏实现、完整审计事件和客户端上报边界见[开发者可观测性说明](../../development/architecture/observability.md)。
+脱敏实现、完整审计事件和客户端上报边界见[可观测性](../../development/architecture/observability.md)。

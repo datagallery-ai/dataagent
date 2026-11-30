@@ -6,7 +6,7 @@
 
 本页列出插件清单、Skill、Hook、子代理和人工交互的声明字段、默认值与约束。数据模型在 `dataagent.config.declarations`，未知字段会使加载失败。
 
-编写和启用资源的步骤见[扩展开发指南](../guides/integrate/extensions/overview.md)。产品级配置见[配置字段](configuration.md)，Python 对象与方法签名见 [Python API](python-api.md)。
+编写和启用资源的步骤见[选择扩展开发方式](../guides/integrate/extensions/overview.md)。产品级配置见[配置字段速查](configuration.md)，Python 对象与方法签名见 [Python API 参考](python-api.md)。
 
 <a name="extension-identifiers"></a>
 
@@ -69,7 +69,7 @@
 
 `matcher` 省略时匹配该 Agent 的全部工具。插件和子代理 Hook 的 `entrypoint` 相对插件根，产品配置中的入口相对该配置文件目录。解析后的路径都必须留在对应根内。
 
-状态更新和工具返回值见 [Hook 函数签名](../guides/integrate/extensions/hooks.md#hook-signatures)。
+状态更新和工具返回值见 [编写 Hook · 函数签名](../guides/integrate/extensions/hooks.md#hook-signatures)。
 
 <a name="subagent-declaration"></a>
 
@@ -92,7 +92,7 @@
 | `filesystem_tools` | 原生文件工具名数组或省略 | 省略沿用框架默认；必须含 `read_file`，例如 `["ls", "read_file"]` |
 
 `filesystem_tools` 通过原生 FilesystemMiddleware 设置该子代理的文件工具集合，独立于插件工具 `tools`。
-`compiled` 子代理自行管理执行图。配置 `system_prompt_file`、`tools`、`skills`、非空 `hooks`、`filesystem_tools`、`model` 或 `temperature` 会被拒绝。图工厂与入口示例见[子代理指南](../guides/integrate/extensions/subagents.md)。
+`compiled` 子代理自行管理执行图。配置 `system_prompt_file`、`tools`、`skills`、非空 `hooks`、`filesystem_tools`、`model` 或 `temperature` 会被拒绝。图工厂与入口示例见[开发子代理](../guides/integrate/extensions/subagents.md)。
 
 <a name="hook"></a>
 <a name="product-hooks"></a>
@@ -113,7 +113,7 @@
 | `instructions` | 相对插件根的非空 Markdown 文件路径，选填 |
 | `policies` | 策略数组，默认 `[]` |
 
-每条策略使用该来源内唯一的 `id`，格式与插件 ID 一致。可填写 `version`（默认为字符串 `"1"`）、`at`（使用 [Hook 阶段](#agent-hooks)，默认 `before_tool`）、`handler`（相对插件根的 `file.py:ClassName`）、`params`（JSON 对象，默认 `{}`）。`matcher` 仅适用于 `before_tool` 和 `after_tool`，精确匹配注册后的工具名。处理器编写与恢复步骤见[人工交互与恢复](../guides/integrate/extensions/hitl.md)，Python 类型与方法契约见 [HITL API](python-api.md#hitl-api)。
+每条策略使用该来源内唯一的 `id`，格式与插件 ID 一致。可填写 `version`（默认为字符串 `"1"`）、`at`（使用 [Hook 阶段](#agent-hooks)，默认 `before_tool`）、`handler`（相对插件根的 `file.py:ClassName`）、`params`（JSON 对象，默认 `{}`）。`matcher` 仅适用于 `before_tool` 和 `after_tool`，精确匹配注册后的工具名。处理器编写与恢复步骤见[实现人工交互与恢复](../guides/integrate/extensions/hitl.md)，Python 类型与方法契约见 [Python API 参考 · 人工交互 API](python-api.md#hitl-api)。
 
 <a name="skill-metadata"></a>
 

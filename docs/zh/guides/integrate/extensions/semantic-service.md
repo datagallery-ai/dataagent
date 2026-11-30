@@ -2,11 +2,11 @@
 
 <a name="语义服务客户端"></a>
 
-# SemanticLayer 接入
+# 连接语义层服务
 
 本文说明如何连接已经部署的 SemanticLayer、验证元数据查询，并在插件工具中使用连接。服务由外部部署，本仓库提供客户端。
 
-配置 `semantic` 后，Server 或 SDK 为工具提供共享客户端，工具通过 `runtime.context.semantic_client` 访问。客户端由创建它的宿主关闭。方法、参数与生命周期见 [Python API](../../../reference/python-api.md#semantic-client)。
+配置 `semantic` 后，Server 或 SDK 为工具提供共享客户端，工具通过 `runtime.context.semantic_client` 访问。客户端由创建它的宿主关闭。方法、参数与生命周期见 [Python API 参考 · SemanticLayer 客户端](../../../reference/python-api.md#semantic-client)。
 
 <a name="_2"></a>
 
@@ -30,7 +30,7 @@ semantic:
     client_key: certs/client.key
 ```
 
-把 `base_url` 填成语义服务根地址。客户端会向 `/api/semantic/v1/...` 发请求。使用 HTTP Basic 时，从环境提供用户名和密码。`semantic_scenario` 只在部署要求指定场景时填写。字段、默认值与路径规则见[语义服务配置](../../../reference/configuration.md#semantic)。
+把 `base_url` 填成语义服务根地址。客户端会向 `/api/semantic/v1/...` 发请求。使用 HTTP Basic 时，从环境提供用户名和密码。`semantic_scenario` 只在部署要求指定场景时填写。字段、默认值与路径规则见[配置字段速查 · semantic](../../../reference/configuration.md#semantic)。
 
 <a name="tls"></a>
 
@@ -39,7 +39,7 @@ semantic:
 1. 连接 HTTPS 服务时，将 `verify_server` 设为 `true`，验证服务端证书。配置默认值为 `false`，本页示例显式开启校验。
 2. 服务使用私有 CA 时，填写 `ca_file`；否则使用系统信任的 CA。
 3. 服务要求双向 TLS 时，同时填写 `client_cert` 和 `client_key`。证书文件路径按所选 YAML 的路径规则解析。
-4. 服务要求指定加密套件时填写 `ciphers`。完整字段约束见[配置参考](../../../reference/configuration.md#semantic)，客户端构造规则见 [Python API](../../../reference/python-api.md#semantic-client)。
+4. 服务要求指定加密套件时填写 `ciphers`。完整字段约束见[配置字段速查 · semantic](../../../reference/configuration.md#semantic)，客户端构造规则见 [Python API 参考 · SemanticLayer 客户端](../../../reference/python-api.md#semantic-client)。
 
 <a name="通过-tui-交互验证"></a>
 
@@ -51,7 +51,7 @@ semantic:
 使用当前产品配置和插件格式，通过自然语言调用现行客户端，查询 SemanticLayer 元数据；不需要启用 NL2SQL 或 de-agent。
 这些示例工具不执行 SQL，也不修改业务数据库。
 
-先完成[源码环境准备](../../deploy-source-manual.md#manual-dependencies)，在仓库根目录创建 `semantic.env`：
+先完成[手动源码部署 · 2. 安装依赖](../../deploy-source-manual.md#manual-dependencies)，在仓库根目录创建 `semantic.env`：
 
 ```dotenv
 LLM_MODEL=your-model-name
@@ -67,7 +67,7 @@ SEMANTIC_DATABASE=your_database
 
 需要 HTTP Basic 时，在 YAML 中取消 `username`、`password` 的注释，并在环境文件中同时提供 `SEMANTIC_USERNAME`、`SEMANTIC_PASSWORD`。
 示例开启服务端证书校验；私有 CA 或双向 TLS 按上节配置证书，不要直接照搬旧版 `SEMANTIC_LAYER` 配置段。
-进程中非空的同名环境变量优先于 `--env-file`；指定 YAML 不会自动读取它旁边的 `.env`。完整规则见[配置操作](../../configuration.md#优先级)。
+进程中非空的同名环境变量优先于 `--env-file`；指定 YAML 不会自动读取它旁边的 `.env`。完整规则见[配置模型并验证首次调用 · 配置合并与优先级](../../configuration.md#优先级)。
 
 从仓库根目录启动源码 TUI：
 
@@ -101,7 +101,7 @@ dataagent-cli --runtime-url http://127.0.0.1:8790
 
 TUI 中按 `Ctrl+O` 查看实际工具输入和输出。后端日志在服务端 Home 的 `runtime/logs/backend.log`，TUI 自身日志在客户端 Home 的 `runtime/logs/tui.log`。
 一轮图执行结束后，本地轨迹位于服务端 Home 的 `runtime/users/<user>/sessions/<thread>/traces/<native-root-run-id>.json`；文件名不是 AG-UI 的 `runId`。
-这些工具直接返回结果，不默认生成 CSV 等产物。具体查看方式见 [TUI 指南](../../tui.md)、[故障排查](../../troubleshooting.md)和[执行轨迹](../../../../development/architecture/execution-traces.md)。
+这些工具直接返回结果，不默认生成 CSV 等产物。具体查看方式见 [在终端使用 DataAgent](../../tui.md)、[故障排查](../../troubleshooting.md)和[执行轨迹与 OTLP 文件格式](../../../../development/architecture/execution-traces.md)。
 
 <a name="_3"></a>
 
@@ -123,4 +123,4 @@ def lookup(query: str, runtime: ToolRuntime[AgentContext]) -> str:
     return str(payload)
 ```
 
-这是同步工具的最小示例。异步工具需把同步客户端调用放到线程中，完整实现可参考[示例插件](../../../../../examples/plugins/semantic-service/tools/semantic.py)。工具声明方式见[插件接入](plugins.md)。方法表、参数约束、场景视图和客户端所有权统一见 [SemanticLayer 客户端参考](../../../reference/python-api.md#semantic-client)。
+这是同步工具的最小示例。异步工具需把同步客户端调用放到线程中，完整实现可参考[示例插件](../../../../../examples/plugins/semantic-service/tools/semantic.py)。工具声明方式见[编写插件](plugins.md)。方法表、参数约束、场景视图和客户端所有权统一见 [Python API 参考 · SemanticLayer 客户端](../../../reference/python-api.md#semantic-client)。

@@ -1,12 +1,12 @@
-# 会话与产物
+# 查找会话产物与恢复会话
 
-本文说明日常使用中的输入绑定、产物目录和会话恢复。查阅 Home 内各个文件的用途，见 [Home 目录与文件](home-layout.md)；需要通过 SQLite 检查会话索引、绑定和 Checkpoint，见[会话记录与 SQLite](session-storage.md)。
+本文说明日常使用中的输入绑定、产物目录和会话恢复。查阅 Home 内各个文件的用途，见 [查找 Home 目录与运行文件](home-layout.md)；需要通过 SQLite 检查会话索引、绑定和 Checkpoint，见[用 SQLite 检查会话记录](session-storage.md)。
 
 一次对话对应一个会话，用 `threadId`（SDK 中是 `thread_id`）标识。本文说明会话保存在哪里、产物写到哪里，以及两者之间的规则。SDK、HTTP 和 TUI 使用同一套规则。
 
 ## 两类目录
 
-Home 的 `runtime/` 保存会话索引、输入与产物绑定、Checkpoint、日志和 Trace。默认产物位于 `<home>/outputs/<user>/<thread>/`。可以查看、复制和归档产物，运行状态由 DataAgent 管理。完整目录与权限说明见 [Home 布局](../../development/architecture/home-layout.md)和[状态与存储](../../development/architecture/state-and-storage.md#permissions-and-ownership)。
+Home 的 `runtime/` 保存会话索引、输入与产物绑定、Checkpoint、日志和 Trace。默认产物位于 `<home>/outputs/<user>/<thread>/`。可以查看、复制和归档产物，运行状态由 DataAgent 管理。完整目录与权限说明见 [路径解析与会话绑定](../../development/architecture/home-layout.md)和[状态与存储 · 权限与归属](../../development/architecture/state-and-storage.md#permissions-and-ownership)。
 
 ## 由 Home、用户和线程确定会话
 
@@ -62,7 +62,7 @@ Home 的 `runtime/` 保存会话索引、输入与产物绑定、Checkpoint、�
 
 登记时会拒绝相同目录、父子目录重叠，以及指向同一目录的符号链接别名。macOS 和 Windows 上，大小写差异不能用于区分两个输出目录。
 
-输出目录不能与输入 workspace 重叠。也不能与 Home 重叠，唯一允许的区域是 `<home>/outputs` 及其子目录。`plugins/`、`skills/`、`hooks/`、`runtime/` 和配置文件所在的根目录都不能作为产物目录。规则按解析后的实际路径判断。文件和 shell 的访问权限见[安全边界](../../development/architecture/security-boundaries.md)。
+输出目录不能与输入 workspace 重叠。也不能与 Home 重叠，唯一允许的区域是 `<home>/outputs` 及其子目录。`plugins/`、`skills/`、`hooks/`、`runtime/` 和配置文件所在的根目录都不能作为产物目录。规则按解析后的实际路径判断。文件和 shell 的访问权限见[安全边界实现](../../development/architecture/security-boundaries.md)。
 
 | 产物目录的状态 | SDK 显式 `output_dir` | 派生或默认目录 |
 | --- | --- | --- |
@@ -73,7 +73,7 @@ Home 的 `runtime/` 保存会话索引、输入与产物绑定、Checkpoint、�
 
 空的 `artifacts/` 不算用户已有内容。已有会话的输出目录被删除后，可以按原绑定重建。
 
-数据库登记和并发规则见[状态与存储](../../development/architecture/state-and-storage.md#session-binding)。
+数据库登记和并发规则见[状态与存储 · 绑定](../../development/architecture/state-and-storage.md#session-binding)。
 
 <a name="common-errors"></a>
 
@@ -93,11 +93,11 @@ Home 的 `runtime/` 保存会话索引、输入与产物绑定、Checkpoint、�
 
 ## 输入目录
 
-使用 YAML 的 `dataagent.input_workspaces` 为新会话设置默认输入。配置示例见[输入与工作区](inputs.md#read-only-workspaces)。
+使用 YAML 的 `dataagent.input_workspaces` 为新会话设置默认输入。配置示例见[选择数据来源 · 只读工作区](inputs.md#read-only-workspaces)。
 
 新会话把当时的输入列表写入 `session_bindings`，之后不再改写。恢复会话时继续使用这份绑定。修改 YAML 后，新会话使用新的默认目录。
 
-自建宿主可在 `create_agent(..., input_workspaces=...)` 中指定整组输入目录。空元组 `()` 不使用输入目录。省略或传 `None` 时，新会话使用 YAML 默认值，已有会话沿用绑定。为已有会话显式传入列表时，解析后的路径和顺序必须与绑定一致。恢复时保留原名称。详见[宿主 API](../reference/python-api.md#host-api)。
+自建宿主可在 `create_agent(..., input_workspaces=...)` 中指定整组输入目录。空元组 `()` 不使用输入目录。省略或传 `None` 时，新会话使用 YAML 默认值，已有会话沿用绑定。为已有会话显式传入列表时，解析后的路径和顺序必须与绑定一致。恢复时保留原名称。详见[Python API 参考 · 宿主接口（dataagent.host）](../reference/python-api.md#host-api)。
 
 配置里的 `name` 是逻辑名称，不会变成路径的一段。
 
@@ -109,7 +109,7 @@ Home 的 `runtime/` 保存会话索引、输入与产物绑定、Checkpoint、�
 npm run start:tui -- --resume <threadId>
 ```
 
-或在界面里使用 `/resume`。已安装客户端可按 [TUI 指南](tui.md)连接已有服务。
+或在界面里使用 `/resume`。已安装客户端可按 [在终端使用 DataAgent](tui.md)连接已有服务。
 
 启动后端时也可指定已有会话。
 
@@ -119,7 +119,7 @@ uv run dataagent serve --session <threadId>
 
 恢复留在原来的 `threadId`。优先读取索引记下的 Checkpoint，缺少时读取该线程的最新图状态。停止和连接断开都记成 `interrupted`，不另开线程。未完成的工作不会自动重放。
 
-同一会话同时只接受一轮运行。用新的运行 ID 和消息 ID 提交下一轮。请求和人工反馈恢复规则见 [AG-UI 协议](../reference/events.md#request)。
+同一会话同时只接受一轮运行。用新的运行 ID 和消息 ID 提交下一轮。请求和人工反馈恢复规则见 [AG-UI 事件与运行契约 · 请求](../reference/events.md#request)。
 
 `/clear` 开始新的 `threadId`，原会话文件仍留在磁盘上。
 
@@ -134,6 +134,6 @@ Agent 的默认工作目录是当前会话的产物目录。较长的工具结�
 - 列出失败时报告错误，不会显示成空列表
 - Esc 回到列表，再回到对话。按 `q` 关闭视图
 
-通过 HTTP 列表或预览时见 [REST 产物接口](../reference/rest-api.md#outputs)。原输入目录失效时仍可浏览已登记的产物，但恢复执行需要能读取原输入。
+通过 HTTP 列表或预览时见 [REST API 参考 · 产物](../reference/rest-api.md#outputs)。原输入目录失效时仍可浏览已登记的产物，但恢复执行需要能读取原输入。
 
 Checkpoint 可能引用这些文件。删除后，消息里指向卸载内容的 `read_file` 会找不到文件。

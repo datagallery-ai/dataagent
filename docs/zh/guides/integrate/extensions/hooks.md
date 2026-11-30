@@ -1,4 +1,4 @@
-# Hook
+# 编写 Hook
 
 Hook 是一个普通 Python 函数，挂在六个生命周期点上。拒绝有两种方式，见下文“拒绝执行”。
 
@@ -21,7 +21,7 @@ dataagent:
       matcher: common__summarize_numbers
 ```
 
-只把文件放进 `hooks/` 不会注册。字段、分组与扁平声明格式见 [Hook 声明](../../../reference/extension-schema.md#agent-hooks)。`params` 每次调用都会复制，函数可从 `runtime.context` 读取宿主配置。
+只把文件放进 `hooks/` 不会注册。字段、分组与扁平声明格式见 [插件与扩展配置参考 · Hook](../../../reference/extension-schema.md#agent-hooks)。`params` 每次调用都会复制，函数可从 `runtime.context` 读取宿主配置。
 
 <a name="hook-signatures"></a>
 
@@ -89,4 +89,4 @@ plugins:
         - entrypoint: hooks/nl2sql.py:finish_output
 ```
 
-处理器可通过 `runtime.context` 访问宿主管理的模型、语义客户端、插件配置和会话路径。函数签名、路径基准、输入覆盖和结果替换规则见[编译工作流 Hook 契约](../../../reference/extension-schema.md#compiled-workflow-hook)。完整的插件用例见 [de-agent](../../../../../dataagent/plugins/de-agent/README.md)。
+处理器可通过 `runtime.context` 访问宿主管理的模型、语义客户端、插件配置和会话路径。函数签名、路径基准、输入覆盖和结果替换规则见[插件与扩展配置参考 · 编译工作流 Hook](../../../reference/extension-schema.md#compiled-workflow-hook)。完整的插件用例见 [de-agent](../../../../../dataagent/plugins/de-agent/README.md)。

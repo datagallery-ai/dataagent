@@ -1,6 +1,6 @@
 # 状态与存储
 
-[Home 目录与文件](../../zh/guides/home-layout.md)列出配置、扩展及运行文件的用途。操作者查看两个 SQLite 数据库时，使用[会话记录与 SQLite](../../zh/guides/session-storage.md)；本页说明索引、绑定和图状态的写入与恢复契约。
+[查找 Home 目录与运行文件](../../zh/guides/home-layout.md)列出配置、扩展及运行文件的用途。操作者查看两个 SQLite 数据库时，使用[用 SQLite 检查会话记录](../../zh/guides/session-storage.md)；本页说明索引、绑定和图状态的写入与恢复契约。
 
 | 要解决的问题 | 数据在哪里 | 数据包含什么 |
 | --- | --- | --- |
@@ -8,8 +8,8 @@
 | 列出某个用户拥有的会话 | `runtime/sessions.sqlite` 的 `sessions` 表 | 标题、时间、最新状态、最后的运行号和 Checkpoint ID |
 | 知道一个会话可以从哪里读、应把结果写到哪里 | 同一数据库的 `session_bindings` 表 | 会话创建时绑定的输入目录列表和最终产物目录 |
 | 查看报告或图表 | 实际产物目录，默认 `<home>/outputs/<user>/<thread>/` | Agent 生成的业务文件，也包含被消息引用的卸载内容 |
-| 分析某一轮调用的顺序、耗时与错误 | 每个会话的 `traces/` 目录 | [根执行的 OTLP JSON](execution-traces.md#local-files)，按调用关联模型、工具和子代理 |
-| 分析启动、连接或接口错误 | `runtime/logs/` | 后端、网页和终端各自的[运行日志](observability.md) |
+| 分析某一轮调用的顺序、耗时与错误 | 每个会话的 `traces/` 目录 | [执行轨迹与 OTLP 文件格式 · 本地文件](execution-traces.md#local-files)，按调用关联模型、工具和子代理 |
+| 分析启动、连接或接口错误 | `runtime/logs/` | 后端、网页和终端各自的[可观测性](observability.md) |
 
 Trace 记录一轮实际执行时产生的观测数据。恢复执行使用 Checkpoint、会话绑定和依赖的业务文件。归档或迁移时，应保留原来的绑定路径以及 Checkpoint 引用的产物。只备份 Trace 或会话列表无法恢复图状态。
 
@@ -21,7 +21,7 @@ Trace 记录一轮实际执行时产生的观测数据。恢复执行使用 Chec
 
 开始一轮时写入 `running`，正常完成写入 `completed`，失败写入 `error`，取消或连接断开写入 `interrupted`。进程启动会把残留的 `running` 改为 `interrupted`。失败或取消的轮次在已有可保存的消息时更新 Checkpoint，尚未产生消息时保留原位置。
 
-REST 暂停等待人工回答时写入 `waiting_for_input`。A2A 暂停在索引内使用 `waiting`，REST 对外显示为 `interrupted`。A2A 的默认进程内 TaskStore 重启时丢失任务记录，恢复范围见 [A2A 人工反馈](../../zh/reference/a2a.md#a2a-hitl)。REST 的读取和恢复协议见[会话详情](../../zh/reference/rest-api.md#session-detail)。
+REST 暂停等待人工回答时写入 `waiting_for_input`。A2A 暂停在索引内使用 `waiting`，REST 对外显示为 `interrupted`。A2A 的默认进程内 TaskStore 重启时丢失任务记录，恢复范围见 [A2A 参考 · 原生 HITL 暂停与恢复](../../zh/reference/a2a.md#a2a-hitl)。REST 的读取和恢复协议见[REST API 参考 · 读取会话](../../zh/reference/rest-api.md#session-detail)。
 
 <a name="session-binding"></a>
 
@@ -37,8 +37,8 @@ REST 暂停等待人工回答时写入 `waiting_for_input`。A2A 暂停在索引
 
 ## 权限与归属
 
-会话打开时，将 `runtime/` 及当前会话的状态目录设为 `0700`。产物在 Home 默认区域内时，`<home>/outputs` 及其对应的第一层目录同样设为 `0700`。其下新建的业务目录沿用进程 umask，既有业务目录和 Home 外自定义目录的权限不被重置。业务目录保留可被 Checkpoint 引用的卸载文件，使用规则见[会话与产物](../../zh/guides/sessions-and-outputs.md)。
+会话打开时，将 `runtime/` 及当前会话的状态目录设为 `0700`。产物在 Home 默认区域内时，`<home>/outputs` 及其对应的第一层目录同样设为 `0700`。其下新建的业务目录沿用进程 umask，既有业务目录和 Home 外自定义目录的权限不被重置。业务目录保留可被 Checkpoint 引用的卸载文件，使用规则见[查找会话产物与恢复会话](../../zh/guides/sessions-and-outputs.md)。
 
-`backend.lock` 让同一个 Home 同时只运行一个服务端。文件访问由操作系统授权。按 Home、用户和会话分配目录可以约束应用层归属，其安全含义见[安全边界](security-boundaries.md)。
+`backend.lock` 让同一个 Home 同时只运行一个服务端。文件访问由操作系统授权。按 Home、用户和会话分配目录可以约束应用层归属，其安全含义见[安全边界实现](security-boundaries.md)。
 
 实现与验证见[路径和绑定](../../../dataagent/bootstrap/paths.py)、[会话索引](../../../dataagent/server/sessions.py)、[产物目录测试](../../../tests/test_output_directory.py)与[文件访问边界测试](../../../tests/test_session_isolation.py)。

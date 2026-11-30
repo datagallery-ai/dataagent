@@ -2,7 +2,7 @@
 <a name="trace"></a>
 <a name="trace-evaluation"></a>
 
-# 轨迹文件与评测框架对接
+# 用执行轨迹对接评测框架
 
 一轮执行结束后，先从本地 Trace 看 Agent 做了哪些步骤、用了什么工具、哪一步失败及耗时，再结合实际产物判断业务结果。本页说明 DataAgent 输出的文件、字段与读取方法，用于为自有评测框架准备数据。评测框架位于本仓库之外，其导入接口、题集和评分规则不在本文中假定。
 
@@ -16,7 +16,7 @@
 <home>/runtime/users/<user>/sessions/<thread>/traces/<native-root-run-id>.json
 ```
 
-`<thread>` 是会话 ID，文件名是原生图根运行 UUID。同一会话多轮运行会产生多个文件。AG-UI 请求的 `runId` 使用根 Span 属性 `langsmith.metadata.dataagent_root_run_id` 关联，不能直接当作文件名；A2A 还可按 Task ID 和 `a2a.trace.saved` 日志定位。成功、失败和正常取消均可生成文件，进入图之前被拒绝、关闭追踪或进程被强制终止时可能没有文件。详见[生命周期与关联字段](../../development/architecture/execution-traces.md#local-files)。
+`<thread>` 是会话 ID，文件名是原生图根运行 UUID。同一会话多轮运行会产生多个文件。AG-UI 请求的 `runId` 使用根 Span 属性 `langsmith.metadata.dataagent_root_run_id` 关联，不能直接当作文件名；A2A 还可按 Task ID 和 `a2a.trace.saved` 日志定位。成功、失败和正常取消均可生成文件，进入图之前被拒绝、关闭追踪或进程被强制终止时可能没有文件。详见[执行轨迹与 OTLP 文件格式 · 本地文件](../../development/architecture/execution-traces.md#local-files)。
 
 <a name="otlp-json"></a>
 
@@ -46,7 +46,7 @@ resourceSpans[]                  资源分组，service.name 为 dataagent
 | `langsmith.span.kind` | 用于区分 `llm`、`tool` 等调用；顶层 `kind` 是 OTLP SpanKind 枚举，不能拿它筛模型或工具 |
 | `gen_ai.prompt`、`gen_ai.completion` | 输入输出的 JSON 字符串，通常放在属性的 `stringValue` 中；需要二次解析 |
 
-数组顺序不表示执行顺序，也不能把第一个 Span 当作根。遍历全部资源与 scope，用 ID 连树，再按开始时间查看。完整 JSON 示例和宿主关联属性见[格式与字段](../../development/architecture/execution-traces.md#trace-shape)。
+数组顺序不表示执行顺序，也不能把第一个 Span 当作根。遍历全部资源与 scope，用 ID 连树，再按开始时间查看。完整 JSON 示例和宿主关联属性见[执行轨迹与 OTLP 文件格式 · JSON 结构与字段](../../development/architecture/execution-traces.md#trace-shape)。
 
 <a name="read-trace-details"></a>
 
@@ -62,9 +62,9 @@ resourceSpans[]                  资源分组，service.name 为 dataagent
 | 工具调用 | `tool` Span；输入参数、返回结果和错误。输出可能是 `{"output": ...}` 包装，按实际结构读取 |
 | 用量 | 模型 Span 可用的 `gen_ai.usage.input_tokens`、`gen_ai.usage.output_tokens`、`gen_ai.usage.total_tokens`；未记录时保留未知，不能补成零 |
 
-输入输出可能包含系统提示、历史消息和业务数据。内部非 Agent 的中间件步骤可能只有时间、没有内容；普通工具内部直接调用的模型不另列 Span；文件不保存逐 token 事件。超时或取消时，模型 Span 可标记 `interrupted locally`，表示本地停止等待，服务端最终结果仍未知。详见[数据范围](../../development/architecture/execution-traces.md#trace-data-boundaries)。
+输入输出可能包含系统提示、历史消息和业务数据。内部非 Agent 的中间件步骤可能只有时间、没有内容；普通工具内部直接调用的模型不另列 Span；文件不保存逐 token 事件。超时或取消时，模型 Span 可标记 `interrupted locally`，表示本地停止等待，服务端最终结果仍未知。详见[执行轨迹与 OTLP 文件格式 · 数据范围与留存](../../development/architecture/execution-traces.md#trace-data-boundaries)。
 
-根 Span 为 OK 只说明图执行的状态。SQL 可以执行成功但答错；A2A 也可能在图结束后的 Checkpoint 保存阶段失败。最终结论应同时核对协议结果、[后端日志](troubleshooting.md)和[会话产物](sessions-and-outputs.md)。
+根 Span 为 OK 只说明图执行的状态。SQL 可以执行成功但答错；A2A 也可能在图结束后的 Checkpoint 保存阶段失败。最终结论应同时核对协议结果、[故障排查](troubleshooting.md)和[查找会话产物与恢复会话](sessions-and-outputs.md)。
 
 <a name="_1"></a>
 <a name="_2"></a>
@@ -90,7 +90,7 @@ resourceSpans[]                  资源分组，service.name 为 dataagent
 
 推荐先用一轮已知结果验证适配：定位根 Span，核对问题与最终输出，沿父 ID 找到一次模型和工具调用，再确认时间、错误和缺失值的处理与框架约定一致。保留原文件，将提取记录与框架的案例 ID 一起归档；分数写入框架自己的结果记录，并保留 Trace/Span ID 以便回查。
 
-同一文件重复导入按 `traceId`、`spanId` 去重；实时导出和本地文件合并时还需按原生运行 ID 关联，不能假定两路 OTLP ID 完全相同。评测跨版本比较时，应同时固定题目、参考答案、配置与相关数据快照。例如 [SQLite 到 CSV 教程](sqlite-tutorial.md)要核对实际 CSV 的三条汇总值，不能只检查工具是否成功。
+同一文件重复导入按 `traceId`、`spanId` 去重；实时导出和本地文件合并时还需按原生运行 ID 关联，不能假定两路 OTLP ID 完全相同。评测跨版本比较时，应同时固定题目、参考答案、配置与相关数据快照。例如 [用自然语言查订单并导出 CSV](sqlite-tutorial.md)要核对实际 CSV 的三条汇总值，不能只检查工具是否成功。
 
 这些是 DataAgent 输出端的对接依据。本仓库不定义仓外评测框架的 API、鉴权、上传命令或评分规则；接入实现应使用该框架已有契约。
 
@@ -100,4 +100,4 @@ resourceSpans[]                  资源分组，service.name 为 dataagent
 
 ## 需要统一收集时
 
-离线评测直接读文件即可。需要实时集中采集或传送历史 OTLP 文件时，按[轨迹实时导出](trace-export.md)配置；这只负责传输，评分仍由自有框架执行。
+离线评测直接读文件即可。需要实时集中采集或传送历史 OTLP 文件时，按[实时导出执行轨迹](trace-export.md)配置；这只负责传输，评分仍由自有框架执行。

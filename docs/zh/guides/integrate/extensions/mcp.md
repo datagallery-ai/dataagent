@@ -2,7 +2,7 @@
 
 <a name="mcp-integration"></a>
 
-# MCP 接入
+# 连接 MCP 服务
 
 把已有 MCP 服务提供的工具接入 DataAgent，再从 TUI、HTTP 或 SDK 调用。连接写在 `.mcp.yaml`，不需要为此编写新的 Python 工具或 MCP 服务。下面使用仓库已提供的计算器验证整个流程；真实服务由其提供方给出启动程序或远程端点。
 
@@ -15,7 +15,7 @@
 | `<home>/.mcp.yaml` | 该 Home 的共用工具 | `mcp__user__math__add` |
 | 已启用插件根的 `.mcp.yaml` | 随该插件启停的工具 | `mcp__analytics__math__add`，其中 `analytics` 是插件 ID |
 
-只读取这两类来源。产品 YAML 旁的 `.mcp.yaml` 不会因使用 `--config` 而自动读取；插件未启用时也不加载它的 MCP 配置。使用已有插件见[插件使用指南](../../plugins.md)，完整字段见 [MCP 配置参考](../../../reference/mcp-configuration.md)。
+只读取这两类来源。产品 YAML 旁的 `.mcp.yaml` 不会因使用 `--config` 而自动读取；插件未启用时也不加载它的 MCP 配置。使用已有插件见[插件安装、启用与配置](../../plugins.md)，完整字段见 [MCP 配置参考](../../../reference/mcp-configuration.md)。
 
 <a name="local-stdio-example"></a>
 
@@ -68,14 +68,14 @@ server:
 YAML
 ```
 
-在仓库根目录 `.env` 中准备 `LLM_MODEL`、`LLM_BASE_URL`、`LLM_API_KEY`，值的含义见[首次配置模型](../../configuration.md#minimum-model)。在同一个终端启动，沿用刚才导出的 `DATAAGENT_HOME` 和 `MCP_PYTHON`：
+在仓库根目录 `.env` 中准备 `LLM_MODEL`、`LLM_BASE_URL`、`LLM_API_KEY`，值的含义见[配置模型并验证首次调用 · 配好第一个模型](../../configuration.md#minimum-model)。在同一个终端启动，沿用刚才导出的 `DATAAGENT_HOME` 和 `MCP_PYTHON`：
 
 ```bash
 uv run --no-sync dataagent serve \
   --config "$DATAAGENT_HOME/config.yaml" --env-file .env
 ```
 
-监听地址由 YAML 的 `server` 决定。默认端口已占用时，修改本次配置的 `server.port`，并在下面的 TUI 地址中使用同一端口。另开终端，按 [TUI 指南](../../tui.md#connect-server)完成客户端依赖和构建后连接：
+监听地址由 YAML 的 `server` 决定。默认端口已占用时，修改本次配置的 `server.port`，并在下面的 TUI 地址中使用同一端口。另开终端，按 [在终端使用 DataAgent · 连接已有 Server](../../tui.md#connect-server)完成客户端依赖和构建后连接：
 
 ```bash
 npm run start:tui -- --runtime-url http://127.0.0.1:8790
@@ -87,7 +87,7 @@ npm run start:tui -- --runtime-url http://127.0.0.1:8790
 Use mcp__user__math__add to add 12 and 30.
 ```
 
-查看实际工具调用是否为 `mcp__user__math__add`、参数是否为 `a: 12`、`b: 30`，并核对工具返回的 `42`。模型直接回答 42 不能证明 MCP 调用成功。完整调用过程可从该 Server Home 的[轨迹文件](../../trace-evaluation.md)核对。
+查看实际工具调用是否为 `mcp__user__math__add`、参数是否为 `a: 12`、`b: 30`，并核对工具返回的 `42`。模型直接回答 42 不能证明 MCP 调用成功。完整调用过程可从该 Server Home 的[用执行轨迹对接评测框架](../../trace-evaluation.md)核对。
 
 <a name="remote-mcp"></a>
 
@@ -106,7 +106,7 @@ mcpServers:
 
 按服务要求选择 `type: http` 或 `type: sse`，不要把两种传输的地址混用。替换示例地址，在所选环境文件或启动进程环境中提供认证变量。`headers` 中使用服务要求的认证头；无需认证时可省略。完整三种传输模板见 [mcp.full.yaml](../../../../../examples/mcp/mcp.full.yaml)。
 
-`$env{NAME}` 在配置加载时展开；缺少变量会导致准备失败。启动进程中**非空**的同名环境值优先于 `--env-file` 选中的文件，默认环境文件是 Home `.env`。插件旁 `.env` 不自动加载；修改终端中的变量不会改变已启动进程的环境。完整规则见[环境与路径](../../../reference/mcp-configuration.md#environment-and-paths)。
+`$env{NAME}` 在配置加载时展开；缺少变量会导致准备失败。启动进程中**非空**的同名环境值优先于 `--env-file` 选中的文件，默认环境文件是 Home `.env`。插件旁 `.env` 不自动加载；修改终端中的变量不会改变已启动进程的环境。完整规则见[MCP 配置参考 · 环境与路径](../../../reference/mcp-configuration.md#environment-and-paths)。
 
 <a name="discovery-and-refresh"></a>
 
@@ -128,7 +128,7 @@ Server 在会话引擎就绪前发现 MCP 工具。连接失败时，`dataagent 
 
 ## 在 Python SDK 中使用
 
-SDK 调用方显式发现工具，再将列表传给 `create_agent`。下面的 `runtime` 由 [SDK 指南](../sdk.md)中的 `prepare_runtime` 创建：
+SDK 调用方显式发现工具，再将列表传给 `create_agent`。下面的 `runtime` 由 [用 Python SDK 调用 Agent](../sdk.md)中的 `prepare_runtime` 创建：
 
 ```python
 from dataagent import create_agent, load_mcp_tools
@@ -156,7 +156,7 @@ agent = create_agent(runtime, mcp_tools=await load_mcp_tools(runtime))
 | `/ready` 为 503 | `backend.log` 中的 `MCP discovery failed` 或 `MCP discovery timed out`；检查程序路径、远端端点、认证和连通性 |
 | 服务就绪但没有目标工具 | 是否查错 Home、插件是否启用、`.mcp.yaml` 是否放在读取范围内、注册名是否带正确来源前缀；`dataagent.entry` 若选择编译型直接入口，宿主 MCP 工具不会自动装入该插件图 |
 | 远端新增工具未出现 | 本地映射没变时重启，重新执行发现 |
-| 工具返回错误 | 查看实际工具结果与[日志](../../logs.md)，再按服务提供方的错误说明定位 |
+| 工具返回错误 | 查看实际工具结果与[查看日志并定位请求](../../logs.md)，再按服务提供方的错误说明定位 |
 
 无需真实模型也可验证仓库现成计算器的发现、调用和清理：
 

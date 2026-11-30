@@ -1,12 +1,12 @@
 # 上下文压缩机制
 
-本文说明当前 Python 运行时怎样控制发给模型的上下文，包括长消息卸载、历史工具参数裁剪、自动摘要和上下文溢出恢复。上下文的其他来源见[上下文管理](context-management.md)，运行状态和业务文件的保存方式见[状态与存储](state-and-storage.md)及[会话与产物](../../zh/guides/sessions-and-outputs.md)。
+本文说明当前 Python 运行时怎样控制发给模型的上下文，包括长消息卸载、历史工具参数裁剪、自动摘要和上下文溢出恢复。上下文的其他来源见[上下文与提示](context-management.md)，运行状态和业务文件的保存方式见[状态与存储](state-and-storage.md)及[查找会话产物与恢复会话](../../zh/guides/sessions-and-outputs.md)。
 
 ## 设计与适用范围
 
 长对话中的历史问题、工具参数和工具结果会不断增加模型输入。运行时让模型保留近期工作内容，把较早的对话概括成摘要，并把可按需读取的长正文写入会话文件。模型需要细节时，通过 `read_file` 按 `offset`、`limit` 分页读取文件。
 
-默认 Deep Agents 根图、标准声明式子代理和默认 `general-purpose` 子代理均装配文件系统与摘要中间件。各 Agent 使用自身模型的上下文信息选择摘要阈值，摘要也由该模型生成。编译型子代理或 `dataagent.entry` 指定的编译型入口拥有自己的图，其内部上下文策略由插件实现决定。装配位置见[核心图](../../../dataagent/core/graph.py)和[执行流程](execution.md)。
+默认 Deep Agents 根图、标准声明式子代理和默认 `general-purpose` 子代理均装配文件系统与摘要中间件。各 Agent 使用自身模型的上下文信息选择摘要阈值，摘要也由该模型生成。编译型子代理或 `dataagent.entry` 指定的编译型入口拥有自己的图，其内部上下文策略由插件实现决定。装配位置见[核心图](../../../dataagent/core/graph.py)和[一轮任务如何执行](execution.md)。
 
 | 机制 | 处理对象 | 触发位置 | 模型继续看到什么 |
 | --- | --- | --- | --- |
@@ -42,7 +42,7 @@
 
 模型名和连接地址写在产品 YAML 中。摘要阈值依赖模型对象实际携带的 profile，连接自定义 OpenAI 兼容服务时，应核对该对象是否有输入上限信息。服务商有较小的上下文窗口而 profile 缺失时，可能在固定阈值之前就收到溢出错误，随后由恢复逻辑处理。
 
-摘要生成需要额外的模型调用，摘要调用自身也可能重试并增加等待时间。默认工厂将 `trim_tokens_to_summarize` 设为 `None`，摘要前需要处理的历史量也会影响耗时。调用次数限制与宿主执行时限的作用范围见[执行流程](execution.md)。
+摘要生成需要额外的模型调用，摘要调用自身也可能重试并增加等待时间。默认工厂将 `trim_tokens_to_summarize` 设为 `None`，摘要前需要处理的历史量也会影响耗时。调用次数限制与宿主执行时限的作用范围见[一轮任务如何执行](execution.md)。
 
 ### 输入安全预算
 
@@ -139,9 +139,9 @@
   large_tool_results/<工具调用ID>
 ```
 
-`dataagent.output_root` 或 SDK 的 `output_dir` 会改变产物位置。实际目录以会话绑定为准，`artifacts/` 跟随该会话的产物目录。摘要前遇到内联 data URL 媒体时，会尝试按内容哈希保存到 `conversation_history/media/`，并把引用带入历史和摘要。[产物目录规则](../../zh/guides/sessions-and-outputs.md#output-directory)
+`dataagent.output_root` 或 SDK 的 `output_dir` 会改变产物位置。实际目录以会话绑定为准，`artifacts/` 跟随该会话的产物目录。摘要前遇到内联 data URL 媒体时，会尝试按内容哈希保存到 `conversation_history/media/`，并把引用带入历史和摘要。[查找会话产物与恢复会话 · 产物目录的位置](../../zh/guides/sessions-and-outputs.md#output-directory)
 
-TUI `/outputs` 和 REST 产物列表会跳过 `artifacts/conversation_history`、`artifacts/large_tool_results`。定位压缩行为时，到后端机器的实际会话产物目录查看文件，或在程序中检查图状态中的摘要事件。保存这些文件有助于按路径取回原始细节，清理产物时也要考虑历史消息中的文件引用。[Home 布局](home-layout.md)
+TUI `/outputs` 和 REST 产物列表会跳过 `artifacts/conversation_history`、`artifacts/large_tool_results`。定位压缩行为时，到后端机器的实际会话产物目录查看文件，或在程序中检查图状态中的摘要事件。保存这些文件有助于按路径取回原始细节，清理产物时也要考虑历史消息中的文件引用。[路径解析与会话绑定](home-layout.md)
 
 例如使用默认 Home 和产物根目录，可以在后端机器执行以下命令。将会话 ID 替换成实际值。
 
@@ -160,11 +160,11 @@ find "$session_outputs/artifacts/large_tool_results" -type f
 | 仍报上下文溢出 | 核对实际模型 profile、输出 token 预留、系统提示、工具声明和最新输入大小 |
 | 文件没有保存 | 检查产物目录权限及后端日志中的历史卸载失败警告 |
 
-历史保存失败时，中间件会记录警告，摘要仍可能生成并继续执行，此时摘要消息没有可恢复正文的文件路径。内联媒体保存失败时，会留下失败占位和警告。自动摘要模型请求异常会向调用方传播。成功落盘的详细日志使用 DEBUG，默认 INFO 日志下应结合文件、图状态及 Trace 核对。日志位置和 Trace 查看方法见[可观测性](observability.md)与[执行 Trace](execution-traces.md)。
+历史保存失败时，中间件会记录警告，摘要仍可能生成并继续执行，此时摘要消息没有可恢复正文的文件路径。内联媒体保存失败时，会留下失败占位和警告。自动摘要模型请求异常会向调用方传播。成功落盘的详细日志使用 DEBUG，默认 INFO 日志下应结合文件、图状态及 Trace 核对。日志位置和 Trace 查看方法见[可观测性](observability.md)与[执行轨迹与 OTLP 文件格式](execution-traces.md)。
 
 ## 配置与插件边界
 
-产品 `config.yaml` 当前通过 `models`、执行限额和扩展选择间接影响运行，摘要阈值、保留窗口和文件卸载阈值由 core 构图时设置。上述数值用于解释现行实现，修改底层中间件时需同步检查配置模型和构图代码。[产品配置字段](../../zh/reference/configuration.md)
+产品 `config.yaml` 当前通过 `models`、执行限额和扩展选择间接影响运行，摘要阈值、保留窗口和文件卸载阈值由 core 构图时设置。上述数值用于解释现行实现，修改底层中间件时需同步检查配置模型和构图代码。[配置字段速查](../../zh/reference/configuration.md)
 
 core 还提供 `SummarizationToolMiddleware` 和 `create_summarization_tool_middleware`，可显式注册 `compact_conversation` 工具。默认产品图安装自动摘要中间件。要使用该工具，需要自建图时显式装配相应工具中间件，其触发资格和错误返回以实现为准。[工具型摘要实现](../../../dataagent/core/middleware/summarization.py)
 
@@ -178,4 +178,4 @@ core 还提供 `SummarizationToolMiddleware` 和 `create_summarization_tool_midd
 uv run --no-sync pytest -q tests/test_native_context.py tests/test_shared_agent.py::test_shared_summary_history_uses_current_artifacts
 ```
 
-测试入口见[上下文集成测试](../../../tests/test_native_context.py)与[共享 Agent 会话测试](../../../tests/test_shared_agent.py)。文件归属与恢复还依赖[会话绑定](state-and-storage.md#session-binding)，Trace 保存的是运行观测数据，其用途见[执行 Trace](execution-traces.md)。
+测试入口见[上下文集成测试](../../../tests/test_native_context.py)与[共享 Agent 会话测试](../../../tests/test_shared_agent.py)。文件归属与恢复还依赖[状态与存储 · 绑定](state-and-storage.md#session-binding)，Trace 保存的是运行观测数据，其用途见[执行轨迹与 OTLP 文件格式](execution-traces.md)。

@@ -1,8 +1,8 @@
 <a name="builtin-plugins"></a>
 
-# 内置插件与数据引擎索引
+# 内置插件与参数
 
-本页帮助选择随 DataAgent 提供的插件，并区分 SQL 方言、实际连接引擎和插件自身的限制。安装包带有插件不等于已启用；使用方法见[安装与配置插件](../guides/plugins.md)，参数写在 `plugins.config.<id>`，插件选择写在 `plugins.enabled`。
+本页帮助选择随 DataAgent 提供的插件，并区分 SQL 方言、实际连接引擎和插件自身的限制。安装包带有插件不等于已启用；使用方法见[插件安装、启用与配置](../guides/plugins.md)，参数写在 `plugins.config.<id>`，插件选择写在 `plugins.enabled`。
 
 <a name="choose-plugin"></a>
 
@@ -10,12 +10,12 @@
 
 | 插件 ID | 适用任务与执行入口 | 模型、元数据和恢复前提 | 参数与示例 |
 | --- | --- | --- | --- |
-| `nl2sql` | 编译型 SQL 工作流；可设 `dataagent.entry: nl2sql` 直接运行，也可保留根 Agent 用 `task` 委派 | `plugins.config.nl2sql.model` 必须引用有效模型；schema 可由 `perceptor.user_schema` 提供，或使用根级 `semantic`。ICL 检索仍需相应语义服务 | [插件参数与工作流](../../../dataagent/plugins/nl2sql/README.md)、[专用查询案例](../guides/sqlite-tutorial.md)、[主子分析案例](../guides/nl2sql-parent.md) |
+| `nl2sql` | 编译型 SQL 工作流；可设 `dataagent.entry: nl2sql` 直接运行，也可保留根 Agent 用 `task` 委派 | `plugins.config.nl2sql.model` 必须引用有效模型；schema 可由 `perceptor.user_schema` 提供，或使用根级 `semantic`。ICL 检索仍需相应语义服务 | [插件参数与工作流](../../../dataagent/plugins/nl2sql/README.md)、[用自然语言查订单并导出 CSV](../guides/sqlite-tutorial.md)、[比较各地区销售额并生成报告](../guides/nl2sql-parent.md) |
 | `nl2sql-react` | 根 Agent 委派的标准子代理，带探索、审查和结果选择控制；保留根入口 | 当前数据库工具只支持本地 SQLite。Local、reviewer 与探索复用宿主 `dataagent.model`；不要求 SemanticLayer。不能把它设为编译型 `dataagent.entry` | [插件行为与参数入口](../../../dataagent/plugins/nl2sql-react/README.md)、[完整配置](../../../examples/nl2sql-react/config.example.yaml) |
-| `de-agent` | 根 Agent 编排的数据工程流程，召回元数据、生成 DDL/INSERT 交付物；自动依赖 `nl2sql` | 模型别名需可解析，元数据流程需要根级 `semantic`。内置 NL2SQL 链只生成 SQL；DataOps 等外部执行路径另受配置控制 | [插件配置与交付契约](../../../dataagent/plugins/de-agent/README.md)、[完整示例](../../../examples/de-agent.yaml)、[人工反馈](../guides/integrate/extensions/de-agent-hitl.md) |
-| `data-qa` | 为主 Agent 提供 ontology 描述和人工澄清工具；本身不是 SQL 执行引擎 | ontology 工具需要非空 `database` 和宿主语义客户端；反馈工具不需要数据库参数，但等待/恢复需要 checkpointer 和对应协议。问数路由还需显式启用 `nl2sql` | [插件配置与工具](../../../dataagent/plugins/data-qa/README.md)、[HITL 接入](../guides/integrate/extensions/hitl.md) |
+| `de-agent` | 根 Agent 编排的数据工程流程，召回元数据、生成 DDL/INSERT 交付物；自动依赖 `nl2sql` | 模型别名需可解析，元数据流程需要根级 `semantic`。内置 NL2SQL 链只生成 SQL；DataOps 等外部执行路径另受配置控制 | [插件配置与交付契约](../../../dataagent/plugins/de-agent/README.md)、[完整示例](../../../examples/de-agent.yaml)、[示例：为 de-agent 的 SQL 任务加入人工复核](../guides/integrate/extensions/de-agent-hitl.md) |
+| `data-qa` | 为主 Agent 提供 ontology 描述和人工澄清工具；本身不是 SQL 执行引擎 | ontology 工具需要非空 `database` 和宿主语义客户端；反馈工具不需要数据库参数，但等待/恢复需要 checkpointer 和对应协议。问数路由还需显式启用 `nl2sql` | [插件配置与工具](../../../dataagent/plugins/data-qa/README.md)、[实现人工交互与恢复](../guides/integrate/extensions/hitl.md) |
 
-根 Agent 委派和工具交互流程还要求模型服务支持工具调用。完整参数及默认值由各插件的 README、清单和配置模型维护，本页不再复制一份长参数表。通用字段和声明格式见[产品配置](configuration.md)、[扩展声明](extension-schema.md)；加载顺序与默认参数覆盖见[合并规则](../guides/configuration-merge.md)。
+根 Agent 委派和工具交互流程还要求模型服务支持工具调用。完整参数及默认值由各插件的 README、清单和配置模型维护，本页不再复制一份长参数表。通用字段和声明格式见[配置字段速查](configuration.md)、[插件与扩展配置参考](extension-schema.md)；加载顺序与默认参数覆盖见[配置加载顺序与覆盖规则](../guides/configuration-merge.md)。
 
 `nl2sql-react` 不是“主 Agent 调用 `nl2sql`”的别名。它有独立的 `review_query`、`update_query_state`、`finish_query` 和根级 `select_result` 协议；多个成功结果需要根 Agent 选择。不要把其返回字段或工具调用参数套到 `nl2sql` 的 JSON 结果上。
 
@@ -53,13 +53,13 @@ NL2SQL 在选择了执行节点，或启用 `validator.db_explain` 时检查对�
 
 `de-agent` 的[默认配置](../../../dataagent/plugins/de-agent/config.yaml)使用 `perceptor → generator → validator → reflector`，省略执行节点并设置 `db_explain: false`，因此这条 SQL 生成链不需要 Spark extra。它的 DataOps 工具和校验路径由其他参数控制；清单的 `dataops.enabled` 默认是 `true`，只验收文件生成时应显式设置 `plugins.config.de-agent.dataops.enabled: false`，不要把“不执行 NL2SQL”理解为所有外部动作都被禁用。
 
-真正要用 Spark/Hive 查询或 `EXPLAIN` 时，按[可选依赖](../guides/deploy-packages.md#optional-dependencies)安装 `spark` extra，例如源码环境：
+真正要用 Spark/Hive 查询或 `EXPLAIN` 时，按[独立包部署 · 可选依赖](../guides/deploy-packages.md#optional-dependencies)安装 `spark` extra，例如源码环境：
 
 ```bash
 uv sync --extra spark
 ```
 
-Java、服务发现、仓库目录和实际数据访问仍需在目标环境配置；extra 只安装 Python 依赖。MCP SQL 工具和 SemanticLayer 也是不同能力：前者执行 SQL，后者提供元数据，不能互相代替。细节分别见 [NL2SQL MCP](../guides/integrate/extensions/mcp.md#nl2sql-mcp)和 [SemanticLayer 接入](../guides/integrate/extensions/semantic-service.md)。
+Java、服务发现、仓库目录和实际数据访问仍需在目标环境配置；extra 只安装 Python 依赖。MCP SQL 工具和 SemanticLayer 也是不同能力：前者执行 SQL，后者提供元数据，不能互相代替。细节分别见 [连接 MCP 服务 · 区分 NL2SQL 的 MCP 数据库连接](../guides/integrate/extensions/mcp.md#nl2sql-mcp)和 [连接语义层服务](../guides/integrate/extensions/semantic-service.md)。
 
 <a name="verify-support"></a>
 

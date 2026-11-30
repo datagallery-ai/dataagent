@@ -2,9 +2,9 @@
 
 <a name="nl2sql-direct"></a>
 
-# NL2SQL 专用查询：SQLite → CSV
+# 用自然语言查订单并导出 CSV
 
-用自然语言汇总订单的地区销售额，让 DataAgent 生成 SQL、执行查询并保存 CSV。本篇按正常 Server/TUI 使用流程运行；查数后还要读文件、分析和写报告时，使用[主子代理案例](nl2sql-parent.md)。
+用自然语言汇总订单的地区销售额，让 DataAgent 生成 SQL、执行查询并保存 CSV。本篇按正常 Server/TUI 使用流程运行；查数后还要读文件、分析和写报告时，使用[比较各地区销售额并生成报告](nl2sql-parent.md)。
 
 <a name="execution-path"></a>
 
@@ -24,7 +24,7 @@ TUI 提问 → Server 的 NL2SQL 编译型入口
 
 ## 准备环境
 
-在源码仓库根目录操作。按[快速开始](../quick-start.md)或[手动源码部署](deploy-source-manual.md)准备 Python、uv 和已构建的 TUI；首次准备 Python 环境可以运行：
+在源码仓库根目录操作。按[完成第一次提问](../quick-start.md)或[手动源码部署](deploy-source-manual.md)准备 Python、uv 和已构建的 TUI；首次准备 Python 环境可以运行：
 
 ```bash
 uv sync --python 3.12
@@ -38,13 +38,13 @@ LLM_BASE_URL=https://your-openai-compatible-host/v1
 LLM_API_KEY=replace-with-your-key
 ```
 
-后面的 `--env-file .env` 选择此文件，启动进程中非空同名变量优先；已有三个模型变量时可省略该参数。字段含义见[基础配置](configuration.md#minimum-model)。
+后面的 `--env-file .env` 选择此文件，启动进程中非空同名变量优先；已有三个模型变量时可省略该参数。字段含义见[配置模型并验证首次调用 · 配好第一个模型](configuration.md#minimum-model)。
 
 <a name="sample-data"></a>
 
 ## 先准备公共数据
 
-执行[案例概览中的公共数据准备](scenarios.md#prepare-sample-data)。它只用 Python 标准库创建五笔订单和 schema，不调用模型。完成后在同一个终端保留 `DATAAGENT_HOME`、`DATAAGENT_TUTORIAL_SQLITE`、`DATAAGENT_TUTORIAL_SCHEMA`，继续下方配置和启动步骤。
+执行[选择案例并准备示例数据 · 不调用模型，先准备公共数据](scenarios.md#prepare-sample-data)。它只用 Python 标准库创建五笔订单和 schema，不调用模型。完成后在同一个终端保留 `DATAAGENT_HOME`、`DATAAGENT_TUTORIAL_SQLITE`、`DATAAGENT_TUTORIAL_SCHEMA`，继续下方配置和启动步骤。
 
 目标查询是按地区汇总 `amount_cents`，列顺序为 `region`、`total_cents`，按总额降序、地区名升序排列。参考 SQL：
 
@@ -81,7 +81,7 @@ ORDER BY total_cents DESC, region ASC;
 
 公共准备步骤已导出 `DATAAGENT_TUTORIAL_SQLITE`、`DATAAGENT_TUTORIAL_SCHEMA`；启动 Server 的终端应保留这两个变量。
 
-后面的 `--config` 显式选择这份产品 YAML，它**替代**Home 的 `config.yaml`，两份不叠加。启用的插件可提供默认参数，再由 `plugins.config.<id>` 中明确写出的值覆盖；当前 `nl2sql` 没有声明 `defaults_file`，省略的 `result_files` 等值来自插件实现。不要套用旧版“主子 YAML 非空字段回填”规则，详细规则见[配置合并与优先级](configuration.md#优先级)。
+后面的 `--config` 显式选择这份产品 YAML，它**替代**Home 的 `config.yaml`，两份不叠加。启用的插件可提供默认参数，再由 `plugins.config.<id>` 中明确写出的值覆盖；当前 `nl2sql` 没有声明 `defaults_file`，省略的 `result_files` 等值来自插件实现。不要套用旧版“主子 YAML 非空字段回填”规则，详细规则见[配置模型并验证首次调用 · 配置合并与优先级](configuration.md#优先级)。
 
 <a name="_2"></a>
 
@@ -100,7 +100,7 @@ uv run --no-sync dataagent serve \
 
 这份 YAML 未写 `server`，默认监听 `127.0.0.1:8790`。端口已占用时，把 YAML 复制到独立 Home、配置其中的 `server.port`，并让 `--config` 和下面的客户端地址指向对应文件、端口。不要用另一种图的旧线程恢复；切换入口要重启并使用新会话。
 
-另开终端连接已有 Server，客户端依赖与构建见 [TUI 指南](tui.md#connect-server)：
+另开终端连接已有 Server，客户端依赖与构建见 [在终端使用 DataAgent · 连接已有 Server](tui.md#connect-server)：
 
 ```bash
 npm run start:tui -- --runtime-url http://127.0.0.1:8790
@@ -154,9 +154,9 @@ find "$DATAAGENT_HOME/runtime/users/default/sessions/$thread_id/traces" \
   -maxdepth 1 -type f -name '*.json' -print
 ```
 
-Trace 文件名来自原生根运行 ID，不是线程名或 CSV 的 `query_id`。本例根执行名为 `nl2sql`，沿 `nl2sql.workflow` 看生成、校验、执行及模型调用，没有主代理的 `task` 委派。按 `traceId`、`spanId`、`parentSpanId` 关联，不按数组位置推断。详见[日志](logs.md)、[轨迹](trace-evaluation.md)。
+Trace 文件名来自原生根运行 ID，不是线程名或 CSV 的 `query_id`。本例根执行名为 `nl2sql`，沿 `nl2sql.workflow` 看生成、校验、执行及模型调用，没有主代理的 `task` 委派。按 `traceId`、`spanId`、`parentSpanId` 关联，不按数组位置推断。详见[查看日志并定位请求](logs.md)、[用执行轨迹对接评测框架](trace-evaluation.md)。
 
-Server 会创建会话索引和持久化检查点；两个数据库的位置见[会话记录与 SQLite](session-storage.md)。
+Server 会创建会话索引和持久化检查点；两个数据库的位置见[用 SQLite 检查会话记录](session-storage.md)。
 
 <a name="troubleshooting"></a>
 
@@ -182,4 +182,6 @@ uv run --no-sync python examples/sqlite-tutorial/run.py --env-file .env
 
 它会自行准备另一套临时数据和 Home，并实际调用模型；不需要先运行 Server，也不是前面 Server/TUI 流程的数据准备前置步骤。脚本读取实际 CSV 逐行验证，成功打印 `Verified: 3 region totals`，并打印 Home、配置、产物和 Trace 路径。
 
-该 SDK 脚本使用固定线程 `sqlite-tutorial`，默认产物在它自己打印的 Home 下 `outputs/default/sqlite-tutorial/nl2sql/`。脚本沿用宿主的 Python 日志配置。如需写入 `backend.log`，见 [SDK 日志接入](integrate/sdk.md#backend-log)。脚本未传入持久化 checkpointer，文件归属以本次脚本打印的 Home 和线程为准。
+该 SDK 脚本使用固定线程 `sqlite-tutorial`，默认产物在它自己打印的 Home 下 `outputs/default/sqlite-tutorial/nl2sql/`。脚本沿用宿主的 Python 日志配置。如需写入 `backend.log`，见 [用 Python SDK 调用 Agent · 写入统一 backend.log](integrate/sdk.md#backend-log)。脚本未传入持久化 checkpointer，文件归属以本次脚本打印的 Home 和线程为准。
+
+找不到生成的文件？请看[查找会话产物与恢复会话](sessions-and-outputs.md)。

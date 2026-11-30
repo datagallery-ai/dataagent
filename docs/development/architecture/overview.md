@@ -1,4 +1,4 @@
-# 架构概览
+# 源码架构总览
 
 DataAgent 把一次本地运行分成五层。上层可以调用下层。下层不反向导入宿主。
 
@@ -66,10 +66,10 @@ flowchart TB
 
 ## 顺着运行过程读
 
-- [启动](bootstrap.md)说明配置如何变成 PreparedRuntime。
-- [执行](execution.md)说明宿主如何装配会话图，以及标准图与编译型入口的区别。
+- [服务启动流程](bootstrap.md)说明配置如何变成 PreparedRuntime。
+- [一轮任务如何执行](execution.md)说明宿主如何装配会话图，以及标准图与编译型入口的区别。
 - [扩展生命周期](extension-lifecycle.md)记录插件编译、缓存和刷新如何协作。
-- [Home 与工作区](home-layout.md)和[状态与存储](state-and-storage.md)说明目录、会话绑定和 Checkpoint。
-- [上下文](context-management.md)、[运行日志](observability.md)、[执行 Trace](execution-traces.md)和[安全边界](security-boundaries.md)说明运行时如何管理消息、诊断记录与访问。
+- [路径解析与会话绑定](home-layout.md)和[状态与存储](state-and-storage.md)说明目录、会话绑定和 Checkpoint。
+- [上下文与提示](context-management.md)、[可观测性](observability.md)、[执行轨迹与 OTLP 文件格式](execution-traces.md)和[安全边界实现](security-boundaries.md)说明运行时如何管理消息、诊断记录与访问。
 
-客户端连接方式见[使用者架构概览](../../zh/concepts/architecture.md)，core 的维护约定见[内置 core](../core-maintenance.md)。
+客户端连接方式见[客户端、服务与数据如何连接](../../zh/concepts/architecture.md)，core 的维护约定见[Core 维护](../core-maintenance.md)。

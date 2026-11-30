@@ -1,10 +1,10 @@
 # 可观测性
 
-这里说明日志写入、脱敏、采集边界及协议 ID 的实现。日志位置、查看命令和轮转使用方法见[日志查看与定位](../../zh/guides/logs.md)，按故障现象排查见[故障排查](../../zh/guides/troubleshooting.md)。会话持久数据的实现见[状态与存储](state-and-storage.md)，只读查询见[会话记录与 SQLite](../../zh/guides/session-storage.md)。
+这里说明日志写入、脱敏、采集边界及协议 ID 的实现。日志位置、查看命令和轮转使用方法见[查看日志并定位请求](../../zh/guides/logs.md)，按故障现象排查见[故障排查](../../zh/guides/troubleshooting.md)。会话持久数据的实现见[状态与存储](state-and-storage.md)，只读查询见[用 SQLite 检查会话记录](../../zh/guides/session-storage.md)。
 
 ## 日志
 
-文件分工和读取方法统一维护在[日志指南](../../zh/guides/logs.md#log-files)。Python 写入器位于 [logging.py](../../../dataagent/diagnostics/logging.py)，Node 共享写入器位于 [logging.mjs](../../../ui/shared/logging.mjs)。维护这两处实现时，需保持输出格式、轮转和错误降级行为与使用指南一致。
+文件分工和读取方法统一维护在[查看日志并定位请求 · 找到对应进程的日志](../../zh/guides/logs.md#log-files)。Python 写入器位于 [logging.py](../../../dataagent/diagnostics/logging.py)，Node 共享写入器位于 [logging.mjs](../../../ui/shared/logging.mjs)。维护这两处实现时，需保持输出格式、轮转和错误降级行为与使用指南一致。
 
 日志每行是一个 JSON 对象，包含 `timestamp`、`level`、`component`、`message`。有上下文时附带 `stage`、`requestId`、`threadId`、`runId`、`code`。异常堆栈保存为 `stack`（Node 异常在 `error.stack` 中）。文件日志保留换行和完整堆栈；JSON 编码让每个事件仍只占一行。用户可见的 `safe_error` 仍输出不超过 1,500 字符的短摘要。
 
@@ -49,7 +49,7 @@
 
 启用追踪时，Agent 根执行结束后尝试写入本地 OTLP JSON。文件路径、字段、终止时的数据完整性和请求 ID 的对应关系见[执行轨迹与 OTLP 文件格式](execution-traces.md)。运行结果和业务数据分开核对。
 
-本地文件的字段说明及与自有评测框架的映射约定见[轨迹文件与评测框架对接](../../zh/guides/trace-evaluation.md)。需要自有采集端在线接收时，见[轨迹实时导出（OTLP）](../../zh/guides/trace-export.md)。
+本地文件的字段说明及与自有评测框架的映射约定见[用执行轨迹对接评测框架](../../zh/guides/trace-evaluation.md)。需要自有采集端在线接收时，见[实时导出执行轨迹](../../zh/guides/trace-export.md)。
 
 ## 流上的标识
 

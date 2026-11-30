@@ -1,6 +1,6 @@
 # AG-UI 事件与运行契约
 
-Web、TUI 和第三方客户端使用 `POST /api/v1/runs` 提交对话。这里定义请求负载和响应流。路由、HTTP 错误和会话读取见 [REST API](rest-api.md)，可运行示例见 [AG-UI 接入](agent-runtime.md)。
+Web、TUI 和第三方客户端使用 `POST /api/v1/runs` 提交对话。这里定义请求负载和响应流。路由、HTTP 错误和会话读取见 [REST API 参考](rest-api.md)，可运行示例见 [用 HTTP 发起对话并接收 AG-UI 事件](agent-runtime.md)。
 
 <a name="request"></a>
 
@@ -25,7 +25,7 @@ Web、TUI 和第三方客户端使用 `POST /api/v1/runs` 提交对话。这里�
 
 ## SSE 响应
 
-接受请求后返回 HTTP 200 和 `text/event-stream`，并设置 `Cache-Control: no-cache` 与 `X-Accel-Buffering: no`。客户端从 SSE 的 `data:` 帧读取 JSON。流建立后，执行失败通过 `RUN_ERROR` 表达。流建立前的错误返回 [REST 错误响应](rest-api.md#http-errors)。
+接受请求后返回 HTTP 200 和 `text/event-stream`，并设置 `Cache-Control: no-cache` 与 `X-Accel-Buffering: no`。客户端从 SSE 的 `data:` 帧读取 JSON。流建立后，执行失败通过 `RUN_ERROR` 表达。流建立前的错误返回 [REST API 参考 · HTTP 错误](rest-api.md#http-errors)。
 
 <a name="completed"></a>
 
@@ -71,7 +71,7 @@ HITL 暂停也用 `RUN_FINISHED` 结束本轮流，但 `metadata.status="waiting
 
 将 `<id>` 换成事件里的 `interruptId`。多个并行交互可分批回答。等待回答时发送新消息，或提交未知、已解决的交互 ID，会收到 HTTP 409。空白回答会再次暂停，待回答项带有 `validationError`。
 
-刷新客户端或重启服务后，可从 `GET /api/v1/sessions/{threadId}` 的 `pendingInteractions` 恢复待回答项。用户思考期间没有活动 HTTP 流，不计入单轮执行超时。通过 A2A 发起的人工交互须在 [A2A](a2a.md#a2a-hitl) 中恢复。
+刷新客户端或重启服务后，可从 `GET /api/v1/sessions/{threadId}` 的 `pendingInteractions` 恢复待回答项。用户思考期间没有活动 HTTP 流，不计入单轮执行超时。通过 A2A 发起的人工交互须在 [A2A 参考 · 原生 HITL 暂停与恢复](a2a.md#a2a-hitl) 中恢复。
 
 <a name="errors"></a>
 
@@ -125,6 +125,6 @@ HITL 暂停也用 `RUN_FINISHED` 结束本轮流，但 `metadata.status="waiting
 
 根运行的其他事件按 AG-UI 原样转发：`TEXT_MESSAGE_*`、`TOOL_CALL_*`、`REASONING_*`、根图的 `STEP_STARTED` / `STEP_FINISHED`，以及适配器或工具发出的 `CUSTOM` 事件。服务端定义 `human_feedback` 交互事件；客户端应忽略不认识的 `CUSTOM`。服务端丢弃上游的 `RUN_STARTED`、`MESSAGES_SNAPSHOT` 和 `STATE_SNAPSHOT`，自己发出一次 `RUN_STARTED`，在完成或等待回答时发出最终的 `MESSAGES_SNAPSHOT`。
 
-子代理文本、内部工具和状态事件不进入父对话流。最终消息快照仍取自根图。子代理错误消息与根错误一样经过脱敏。产物通过[会话产物接口](rest-api.md#outputs)读取。`after_model` 在每次模型调用返回后于服务内执行，不对应逐 token 的 AG-UI 事件。
+子代理文本、内部工具和状态事件不进入父对话流。最终消息快照仍取自根图。子代理错误消息与根错误一样经过脱敏。产物通过[REST API 参考 · 产物](rest-api.md#outputs)读取。`after_model` 在每次模型调用返回后于服务内执行，不对应逐 token 的 AG-UI 事件。
 
-子代理进度可能早于外层 `TOOL_CALL_START`。客户端按 `parentToolCallId` 关联，不依赖到达顺序。历史进度不由 Checkpoint 重放。客户端适配见[实现索引](../../development/reference/rest-api.md#client-progress)。
+子代理进度可能早于外层 `TOOL_CALL_START`。客户端按 `parentToolCallId` 关联，不依赖到达顺序。历史进度不由 Checkpoint 重放。客户端适配见[HTTP 与协议适配 · 客户端进度适配](../../development/reference/rest-api.md#client-progress)。

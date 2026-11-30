@@ -1,8 +1,8 @@
 <a name="session-storage"></a>
 
-# 查看会话数据库
+# 用 SQLite 检查会话记录
 
-本文说明如何只读检查会话索引、输入输出绑定和 LangGraph 检查点，以及怎样读取已经保存的消息。先确认运行进程实际使用的 [DataAgent Home](home-layout.md)，再检查其中的文件。
+本文说明如何只读检查会话索引、输入输出绑定和 LangGraph 检查点，以及怎样读取已经保存的消息。先确认运行进程实际使用的 [查找 Home 目录与运行文件](home-layout.md)，再检查其中的文件。
 
 <a name="two-databases"></a>
 
@@ -193,7 +193,7 @@ curl --fail-with-body --silent --show-error \
   http://127.0.0.1:8790/api/v1/sessions/replace-with-thread-id
 ```
 
-响应在 `data` 中包含会话信息、AG-UI 格式的 `messages`、`pendingInteractions` 和 `notice`。GET 不发起新的模型运行；它可能打开会话绑定、校验依赖并装配会话图，然后读取图状态。它优先取索引记录的检查点；索引没有 ID 才取该线程的最新根图状态。运行中读取也遵循此规则，可能仍显示前一个续接点。详情接口没有消息条数 `limit` 参数；会话列表的 `limit` 不用于分页消息。404 表示当前服务端用户下未找到会话，绑定无法打开时可返回 409。详见[会话详情契约](../reference/rest-api.md#session-detail)。
+响应在 `data` 中包含会话信息、AG-UI 格式的 `messages`、`pendingInteractions` 和 `notice`。GET 不发起新的模型运行；它可能打开会话绑定、校验依赖并装配会话图，然后读取图状态。它优先取索引记录的检查点；索引没有 ID 才取该线程的最新根图状态。运行中读取也遵循此规则，可能仍显示前一个续接点。详情接口没有消息条数 `limit` 参数；会话列表的 `limit` 不用于分页消息。404 表示当前服务端用户下未找到会话，绑定无法打开时可返回 409。详见[REST API 参考 · 读取会话](../reference/rest-api.md#session-detail)。
 
 在已连接**同一个持久化 checkpointer** 的 SDK 宿主中，可让 LangGraph 重建对应状态，以下代码接续现有 `agent`：
 
@@ -210,11 +210,11 @@ snapshot = await agent.graph_for(thread_id).aget_state(config)
 messages = snapshot.values.get("messages", [])
 ```
 
-索引没有检查点 ID 时，省略 `checkpoint_id` 读取线程头。`graph_for` 及宿主条件见 [Python API](../reference/python-api.md#host-api)。底层 saver 的 `get_tuple` / `aget_tuple` 返回检查点、元数据与待提交写入，并按 `type` 使用对应 serializer；原始 `channel_values` 可能包含需要重建的通道状态，不能把它当成已整理的完整消息列表。
+索引没有检查点 ID 时，省略 `checkpoint_id` 读取线程头。`graph_for` 及宿主条件见 [Python API 参考 · 宿主接口（dataagent.host）](../reference/python-api.md#host-api)。底层 saver 的 `get_tuple` / `aget_tuple` 返回检查点、元数据与待提交写入，并按 `type` 使用对应 serializer；原始 `channel_values` 可能包含需要重建的通道状态，不能把它当成已整理的完整消息列表。
 
 不要为了只读查看而新建 saver 连接运行库：SQLite saver 的首次读取会调用 `setup()`，其中有 WAL 和建表操作。需要离线解码时，对可信、完整的备份使用与写入方一致的 saver、serializer 和图定义。
 
-每个检查点代表一个执行步骤，不一定是一整轮结束；自动摘要、消息裁剪和长正文卸载也会改变有效消息。因此既不能把所有检查点的消息简单拼接，也不能保证最新状态含一份完整聊天全文。被卸载正文应按保存的文件路径查看。图状态、[上下文压缩](../../development/architecture/context-compression.md)和[会话产物](sessions-and-outputs.md)需要一起理解；逐轮执行过程看[运行轨迹](trace-evaluation.md)。
+每个检查点代表一个执行步骤，不一定是一整轮结束；自动摘要、消息裁剪和长正文卸载也会改变有效消息。因此既不能把所有检查点的消息简单拼接，也不能保证最新状态含一份完整聊天全文。被卸载正文应按保存的文件路径查看。图状态、[上下文压缩机制](../../development/architecture/context-compression.md)和[查找会话产物与恢复会话](sessions-and-outputs.md)需要一起理解；逐轮执行过程看[用执行轨迹对接评测框架](trace-evaluation.md)。
 
 <a name="without-sqlite-cli"></a>
 

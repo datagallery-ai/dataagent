@@ -16,7 +16,7 @@
 
 Python 加载器在一次编译内按文件缓存模块。入口必须落在对应根目录内。
 
-宿主先发现 MCP 工具，并以 `BaseTool` 传入编译器。编译器先放入 MCP 和 A2A 工具，再注册本地插件工具。重复注册名会导致装配失败。对外声明与注册名见[扩展声明](../../zh/reference/extension-schema.md)。
+宿主先发现 MCP 工具，并以 `BaseTool` 传入编译器。编译器先放入 MCP 和 A2A 工具，再注册本地插件工具。重复注册名会导致装配失败。对外声明与注册名见[插件与扩展配置参考](../../zh/reference/extension-schema.md)。
 
 ## 指纹
 
@@ -42,7 +42,7 @@ REST 的缓存键是线程 ID 加输入绑定。指纹未变且键存在时直�
 
 Skill 中间件把修订号放进私有状态。修订变化才重新扫描元数据，避免每轮重读全部 Skill 正文。
 
-SDK 调用方自行决定何时重建 Agent。自建宿主可用 [`dataagent.host`](../../zh/reference/python-api.md#host-api) 比较指纹并准备候选运行时，完成工具发现和 Agent 装配后再发布。插件作者可按[插件指南](../../zh/guides/integrate/extensions/plugins.md)更新已安装的扩展。
+SDK 调用方自行决定何时重建 Agent。自建宿主可用 [Python API 参考 · 宿主接口（dataagent.host）](../../zh/reference/python-api.md#host-api) 比较指纹并准备候选运行时，完成工具发现和 Agent 装配后再发布。插件作者可按[编写插件](../../zh/guides/integrate/extensions/plugins.md)更新已安装的扩展。
 
 ## 仍然要重启的变更
 
