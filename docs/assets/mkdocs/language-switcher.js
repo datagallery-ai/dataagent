@@ -220,7 +220,6 @@
     ["AG-UI integration", "AG-UI 接入"],
     ["A2A integration", "用 A2A 连接 Agent 并管理任务"],
     ["A2A protocol", "A2A 参考"],
-    ["AG-UI protocol", "AG-UI 事件与运行契约"],
     ["Extension schema", "扩展声明"],
     ["MCP configuration", "MCP 配置参考"],
     ["Overview", "了解 DataAgent"],
