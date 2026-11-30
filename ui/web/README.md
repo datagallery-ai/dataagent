@@ -2,8 +2,8 @@
 
 Next.js data-task workspace in the datagallery monorepo.
 
-- **User guide:** [Web 工作台指南](../../docs/zh/guides/web.md)
-- **Quick start:** [快速开始](../../docs/zh/quick-start.md)
+- **User guide:** [Web 工作台指南](../../docs/zh/getting-started/4.2-web-workbench.md)
+- **Quick start:** [快速开始](../../docs/zh/getting-started/1.1-quick-start.md)
 
 From the repository root:
 

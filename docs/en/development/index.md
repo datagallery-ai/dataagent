@@ -5,7 +5,7 @@ search:
 
 # Developer documentation
 
-[Developer documentation](overview.md)
+[Developer documentation](1.1-developer-guide.md)
 
 <script>
 (() => {

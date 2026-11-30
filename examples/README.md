@@ -1,7 +1,7 @@
 # YAML 配置说明
 
 [config.yaml](config.yaml) 是覆盖当前全部产品配置字段的可运行示例，并启用两个随附的 Python Hook。
-只需要默认配置时，使用 [config.example.yaml](../config.example.yaml)。YAML 支持注释。本文说明怎样运行示例，完整字段见[配置参考](../docs/zh/reference/configuration.md)。
+只需要默认配置时，使用 [config.example.yaml](../config.example.yaml)。YAML 支持注释。本文说明怎样运行示例，完整字段见[配置参考](../docs/zh/operations/1.2-configuration-fields.md)。
 
 ## 配置文件清单
 
@@ -14,8 +14,8 @@
 | 完整配置示例 | `examples/config.yaml` | 显式指定，随附 `hooks/` |
 | nl2sql 入口 | `examples/nl2sql-entry.yaml` | 显式指定；`dataagent.entry` 为 `nl2sql` |
 | SemanticLayer 交互 | [semantic-service.yaml](semantic-service.yaml) | 配合随附的 [semantic-service 插件](plugins/semantic-service/.plugin.yaml)，通过 TUI 查询语义元数据 |
-| NL2SQL 专用查询：SQLite → CSV | [sqlite-tutorial/config.example.yaml](sqlite-tutorial/config.example.yaml) | [案例脚本](sqlite-tutorial/run.py)默认直接运行 NL2SQL，验证 CSV 产物；见[专用查询案例](../docs/zh/guides/sqlite-tutorial.md) |
-| 主子代理数据分析 | [sqlite-tutorial/config.parent.yaml](sqlite-tutorial/config.parent.yaml) | [主子案例脚本](sqlite-tutorial/run_parent.py)让主代理委派查询、读取 CSV 并生成报告；见[主子代理案例](../docs/zh/guides/nl2sql-parent.md) |
+| NL2SQL 专用查询：SQLite → CSV | [sqlite-tutorial/config.example.yaml](sqlite-tutorial/config.example.yaml) | [案例脚本](sqlite-tutorial/run.py)默认直接运行 NL2SQL，验证 CSV 产物；见[专用查询案例](../docs/zh/data-analysis/3.2-sqlite-tutorial.md) |
+| 主子代理数据分析 | [sqlite-tutorial/config.parent.yaml](sqlite-tutorial/config.parent.yaml) | [主子案例脚本](sqlite-tutorial/run_parent.py)让主代理委派查询、读取 CSV 并生成报告；见[主子代理案例](../docs/zh/data-analysis/3.3-nl2sql-parent.md) |
 | 插件清单 | `<plugin>/.plugin.yaml` | Compiler 读取已启用插件 |
 | 子 Agent 声明 | 如 `subagents/statistics.yaml` | 由插件 `subagents` 引用 |
 | MCP 服务配置 | `<home>/.mcp.yaml`、启用插件的 `<plugin_root>/.mcp.yaml` | 只加载这两处；使用 `mcpServers`，不参与 config.yaml 合并 |
@@ -43,11 +43,11 @@ npm run start:tui -- --config examples/nl2sql-entry.yaml
 示例的 `server.run_timeout_seconds` 是服务端执行时限，`plugins.config.nl2sql.model_call_budget` 是单次任务的模型调用上限。
 这份文件省略的 `hooks`、`model_calls_per_agent`、`tool_calls_per_agent` 和 `input_workspaces` 来自程序默认值，留在配置里，不装进这张图。
 
-配置文件选择、插件依赖顺序、`defaults_file` 与 `plugins.config` 的合并/覆盖规则，以及环境文件优先级统一见 [配置操作](../docs/zh/guides/configuration.md#优先级)。Home 和显式配置二选一，当前内置 nl2sql 没有声明默认配置文件。显式写出的值会覆盖插件默认值，省略项才继承；Hook 数组按相应契约追加。
+配置文件选择、插件依赖顺序、`defaults_file` 与 `plugins.config` 的合并/覆盖规则，以及环境文件优先级统一见 [配置操作](../docs/zh/getting-started/4.1-configuration.md#优先级)。Home 和显式配置二选一，当前内置 nl2sql 没有声明默认配置文件。显式写出的值会覆盖插件默认值，省略项才继承；Hook 数组按相应契约追加。
 
-扩展相关配置可在下一轮请求前刷新；模型、宿主路径、`dataagent.entry` 和服务配置仍需重启，见 [扩展生命周期](../docs/development/architecture/extension-lifecycle.md)。字段定义见 [配置参考](../docs/zh/reference/configuration.md)。
+扩展相关配置可在下一轮请求前刷新；模型、宿主路径、`dataagent.entry` 和服务配置仍需重启，见 [扩展生命周期](../docs/zh/development/2.7-extension-lifecycle.md)。字段定义见 [配置参考](../docs/zh/operations/1.2-configuration-fields.md)。
 
-SDK 的调用示例见[第一次调用](../docs/zh/guides/integrate/sdk.md#without-file-logging)，需要文件日志时见[接入 backend.log](../docs/zh/guides/integrate/sdk.md#backend-log)。A2A 请求参数、等待/异步任务及认证见 [A2A](../docs/zh/reference/a2a.md)。
+SDK 的调用示例见[第一次调用](../docs/zh/reference/1.2-python-sdk.md#without-file-logging)，需要文件日志时见[接入 backend.log](../docs/zh/reference/1.2-python-sdk.md#backend-log)。A2A 请求参数、等待/异步任务及认证见 [A2A](../docs/zh/reference/3.4-a2a-reference.md)。
 
 ## 产品字段
 
@@ -95,7 +95,7 @@ dataagent:
         blocked_tools: []
 ```
 
-复制配置时请一起复制 `hooks/`。按[Hook 指南](../docs/zh/guides/integrate/extensions/hooks.md#hook-signatures)选择事件和函数签名，声明字段见[扩展参考](../docs/zh/reference/extension-schema.md)。
+复制配置时请一起复制 `hooks/`。按[Hook 指南](../docs/zh/reference/2.5-write-hooks.md#hook-signatures)选择事件和函数签名，声明字段见[扩展参考](../docs/zh/operations/1.5-extension-schema.md)。
 
 ## 插件、路径和内部状态
 
@@ -126,7 +126,7 @@ REST 的 Agent 事件迭代时限包含其中的模型请求、重试等待和�
 
 ## MCP
 
-格式与语义见 [MCP 配置](../docs/zh/reference/mcp-configuration.md)。可运行本地示例见
+格式与语义见 [MCP 配置](../docs/zh/operations/1.6-mcp-configuration.md)。可运行本地示例见
 [mcp/.mcp.yaml](mcp/.mcp.yaml) 与 [math_server.py](mcp/math_server.py)。
 MCP 服务声明不写入产品 `config.yaml` 或插件 `.plugin.yaml`。
 覆盖 stdio、HTTP、SSE 全部支持字段的模板见 [mcp/mcp.full.yaml](mcp/mcp.full.yaml)，

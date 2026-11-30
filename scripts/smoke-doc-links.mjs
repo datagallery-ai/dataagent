@@ -81,12 +81,6 @@ function translationCounterpart(file) {
   if (path === "docs/zh/home.md") {
     return "docs/index.md";
   }
-  if (path.startsWith("docs/en/development/")) {
-    return path.replace("docs/en/development/", "docs/development/");
-  }
-  if (path.startsWith("docs/development/")) {
-    return path.replace("docs/development/", "docs/en/development/");
-  }
   const match = /^docs\/(en|zh)\/(.+\.md)$/.exec(path);
   if (!match) {
     return null;

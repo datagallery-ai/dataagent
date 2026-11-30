@@ -103,7 +103,7 @@ NL2SQL 上下文包含三个字段：`schema_str`（本次所选表的完整 sch
 - 静态检查继承原 Suite 的 Hive/平台规范；`check_and_repair_sql` 负责程序检查和有界模型修复；DataOps 验证受配置开关控制。
 - 元数据错误返回可恢复的原生工具错误；不能将超时等同于“表不存在”。
 
-默认 NL2SQL 链只生成 SQL，不代表插件所有工具都不会执行 SQL。DataOps 工具与 checker 的 DataOps 阶段默认启用；只验证文件生成和静态检查时，在产品配置中设置 `plugins.config.de-agent.dataops.enabled: false`，并可显式设置 `sql_checkers.dataops_validation_enabled: false`。完整使用步骤见[de-agent 数据工程案例](../../../docs/zh/guides/de-agent-tutorial.md)。
+默认 NL2SQL 链只生成 SQL，不代表插件所有工具都不会执行 SQL。DataOps 工具与 checker 的 DataOps 阶段默认启用；只验证文件生成和静态检查时，在产品配置中设置 `plugins.config.de-agent.dataops.enabled: false`，并可显式设置 `sql_checkers.dataops_validation_enabled: false`。完整使用步骤见[de-agent 数据工程案例](../../../docs/zh/data-analysis/3.4-de-agent-tutorial.md)。
 
 ## 验证
 

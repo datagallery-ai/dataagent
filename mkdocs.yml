@@ -13,18 +13,16 @@ exclude_docs: |
 
 not_in_nav: |
   /index.md
-  development/*.md
-  development/**/*.md
   en/development/index.md
   en/development/python-project.md
-  en/reference/supported-datasources.md
-  en/reference/configuration-api.md
-  en/community/index.md
-  en/community/contact-us.md
-  en/community/contributing.md
-  en/community/collaboration-policy.md
-  en/guides/compatibility/
-  en/guides/integrate/index.md
+  en/data-analysis/supported-datasources.md
+  en/operations/configuration-api.md
+  en/development/community-index.md
+  en/development/contact-us.md
+  en/development/contributing.md
+  en/development/collaboration-policy.md
+  en/getting-started/legacy-*.md
+  en/reference/integration-index.md
   zh/*.md
   zh/**/*.md
 
@@ -61,6 +59,89 @@ extra:
   source_tree_url: !ENV [DATAAGENT_DOCS_SOURCE_TREE_URL, "https://gitcode.com/datagallery/dataagent/blob/main"]
   navigation:
     default_expanded_depth: 1
+  # Source files share the same permanent page paths in both languages.
+  published_page_paths:
+    getting-started/1.1-quick-start.md: quick-start.md
+    getting-started/1.2-docs-guide.md: index.md
+    getting-started/2.1-product-overview.md: concepts/overview.md
+    getting-started/2.2-capabilities.md: concepts/capabilities.md
+    getting-started/2.3-architecture-overview.md: concepts/architecture.md
+    getting-started/2.4-security.md: concepts/security.md
+    getting-started/3.1-installation-options.md: guides/deploy-source.md
+    getting-started/3.2-deploy-source-linux.md: guides/deploy-source-linux.md
+    getting-started/3.3-deploy-source-manual.md: guides/deploy-source-manual.md
+    getting-started/3.4-deploy-packages.md: guides/deploy-packages.md
+    getting-started/3.5-deploy-mirrors.md: guides/deploy-mirrors.md
+    getting-started/4.1-configuration.md: guides/configuration.md
+    getting-started/4.2-web-workbench.md: guides/web.md
+    getting-started/4.3-tui.md: guides/tui.md
+    data-analysis/1.1-data-sources.md: guides/inputs.md
+    data-analysis/1.2-mcp.md: guides/integrate/extensions/mcp.md
+    data-analysis/1.3-semantic-service.md: guides/integrate/extensions/semantic-service.md
+    data-analysis/2.1-install-skills.md: guides/skills.md
+    data-analysis/2.2-install-plugins.md: guides/plugins.md
+    data-analysis/3.1-scenarios.md: guides/scenarios.md
+    data-analysis/3.2-sqlite-tutorial.md: guides/sqlite-tutorial.md
+    data-analysis/3.3-nl2sql-parent.md: guides/nl2sql-parent.md
+    data-analysis/3.4-de-agent-tutorial.md: guides/de-agent-tutorial.md
+    operations/1.1-cli-and-environment.md: reference/cli-and-environment.md
+    operations/1.2-configuration-fields.md: reference/configuration.md
+    operations/1.3-configuration-merge.md: guides/configuration-merge.md
+    operations/1.4-builtin-plugins.md: reference/builtin-plugins.md
+    operations/1.5-extension-schema.md: reference/extension-schema.md
+    operations/1.6-mcp-configuration.md: reference/mcp-configuration.md
+    operations/2.1-home-layout.md: guides/home-layout.md
+    operations/2.2-sessions-and-outputs.md: guides/sessions-and-outputs.md
+    operations/2.3-session-storage.md: guides/session-storage.md
+    operations/2.4-main-legacy-migration.md: development/archive/main-legacy-migration.md
+    operations/3.1-troubleshooting.md: guides/troubleshooting.md
+    operations/3.2-logs.md: guides/logs.md
+    operations/3.3-trace-evaluation.md: guides/trace-evaluation.md
+    operations/3.4-trace-export.md: guides/trace-export.md
+    reference/1.1-integration-overview.md: guides/integrate/overview.md
+    reference/1.2-python-sdk.md: guides/integrate/sdk.md
+    reference/1.3-http-ag-ui.md: reference/agent-runtime.md
+    reference/1.4-a2a-integration.md: guides/integrate/a2a.md
+    reference/2.1-extension-overview.md: guides/integrate/extensions/overview.md
+    reference/2.2-write-plugins.md: guides/integrate/extensions/plugins.md
+    reference/2.3-write-skills.md: guides/integrate/extensions/skills.md
+    reference/2.4-develop-tools.md: guides/integrate/extensions/tools.md
+    reference/2.5-write-hooks.md: guides/integrate/extensions/hooks.md
+    reference/2.6-develop-subagents.md: guides/integrate/extensions/subagents.md
+    reference/2.7-human-interaction.md: guides/integrate/extensions/hitl.md
+    reference/2.8-de-agent-hitl.md: guides/integrate/extensions/de-agent-hitl.md
+    reference/3.1-python-api.md: reference/python-api.md
+    reference/3.2-rest-api.md: reference/rest-api.md
+    reference/3.3-ag-ui-events.md: reference/events.md
+    reference/3.4-a2a-reference.md: reference/a2a.md
+    development/1.1-developer-guide.md: development/overview.md
+    development/1.2-development-setup.md: development/setup.md
+    development/1.3-testing.md: development/testing.md
+    development/1.4-core-maintenance.md: development/core-maintenance.md
+    development/1.5-release.md: development/release.md
+    development/2.1-source-architecture.md: development/architecture/overview.md
+    development/2.2-bootstrap.md: development/architecture/bootstrap.md
+    development/2.3-execution.md: development/architecture/execution.md
+    development/2.4-http-protocol-adapters.md: development/reference/rest-api.md
+    development/2.5-context-management.md: development/architecture/context-management.md
+    development/2.6-context-compression.md: development/architecture/context-compression.md
+    development/2.7-extension-lifecycle.md: development/architecture/extension-lifecycle.md
+    development/2.8-paths-and-sessions.md: development/architecture/home-layout.md
+    development/2.9-state-and-storage.md: development/architecture/state-and-storage.md
+    development/2.10-observability.md: development/architecture/observability.md
+    development/2.11-execution-traces.md: development/architecture/execution-traces.md
+    development/2.12-security-boundaries.md: development/architecture/security-boundaries.md
+    development/3.1-community.md: community/overview.md
+    development/3.2-submit-scenario.md: community/scenario-cases.md
+    development/community-index.md: community/index.md
+    development/collaboration-policy.md: community/collaboration-policy.md
+    development/contact-us.md: community/contact-us.md
+    development/contributing.md: community/contributing.md
+    reference/integration-index.md: guides/integrate/index.md
+    getting-started/legacy-quickstart.md: guides/compatibility/quickstart.md
+    getting-started/legacy-tui.md: guides/compatibility/tui.md
+    operations/configuration-api.md: reference/configuration-api.md
+    data-analysis/supported-datasources.md: reference/supported-datasources.md
   navigation_labels:
     zh:
       Getting started: 入门指南
@@ -181,94 +262,94 @@ markdown_extensions:
 nav:
   - Getting started:
       - Quick start:
-          - Ask your first question: en/quick-start.md
-          - Documentation guide: en/index.md
+          - Ask your first question: en/getting-started/1.1-quick-start.md
+          - Documentation guide: en/getting-started/1.2-docs-guide.md
       - About DataAgent:
-          - Product overview: en/concepts/overview.md
-          - Capabilities: en/concepts/capabilities.md
-          - Architecture overview: en/concepts/architecture.md
-          - Security: en/concepts/security.md
+          - Product overview: en/getting-started/2.1-product-overview.md
+          - Capabilities: en/getting-started/2.2-capabilities.md
+          - Architecture overview: en/getting-started/2.3-architecture-overview.md
+          - Security: en/getting-started/2.4-security.md
       - Installation and deployment:
-          - Choose an installation path: en/guides/deploy-source.md
-          - Managed Linux deployment: en/guides/deploy-source-linux.md
-          - Manual source deployment: en/guides/deploy-source-manual.md
-          - Package deployment: en/guides/deploy-packages.md
-          - Custom mirrors: en/guides/deploy-mirrors.md
+          - Choose an installation path: en/getting-started/3.1-installation-options.md
+          - Managed Linux deployment: en/getting-started/3.2-deploy-source-linux.md
+          - Manual source deployment: en/getting-started/3.3-deploy-source-manual.md
+          - Package deployment: en/getting-started/3.4-deploy-packages.md
+          - Custom mirrors: en/getting-started/3.5-deploy-mirrors.md
       - Configuration and startup:
-          - Configuration essentials: en/guides/configuration.md
-          - Web workbench: en/guides/web.md
-          - TUI: en/guides/tui.md
+          - Configuration essentials: en/getting-started/4.1-configuration.md
+          - Web workbench: en/getting-started/4.2-web-workbench.md
+          - TUI: en/getting-started/4.3-tui.md
   - Data analysis and examples:
       - Connect data and services:
-          - Data inputs: en/guides/inputs.md
-          - MCP integration: en/guides/integrate/extensions/mcp.md
-          - SemanticLayer integration: en/guides/integrate/extensions/semantic-service.md
+          - Data inputs: en/data-analysis/1.1-data-sources.md
+          - MCP integration: en/data-analysis/1.2-mcp.md
+          - SemanticLayer integration: en/data-analysis/1.3-semantic-service.md
       - Install Skills and plugins:
-          - Install and use Skills: en/guides/skills.md
-          - Install and enable plugins: en/guides/plugins.md
+          - Install and use Skills: en/data-analysis/2.1-install-skills.md
+          - Install and enable plugins: en/data-analysis/2.2-install-plugins.md
       - End-to-end examples:
-          - Scenario overview: en/guides/scenarios.md
-          - Dedicated NL2SQL queries: en/guides/sqlite-tutorial.md
-          - Parent and subagent analysis: en/guides/nl2sql-parent.md
-          - de-agent SQL delivery: en/guides/de-agent-tutorial.md
+          - Scenario overview: en/data-analysis/3.1-scenarios.md
+          - Dedicated NL2SQL queries: en/data-analysis/3.2-sqlite-tutorial.md
+          - Parent and subagent analysis: en/data-analysis/3.3-nl2sql-parent.md
+          - de-agent SQL delivery: en/data-analysis/3.4-de-agent-tutorial.md
   - System administration and operations:
       - Command and configuration reference:
-          - CLI and environment: en/reference/cli-and-environment.md
-          - Configuration fields: en/reference/configuration.md
-          - Configuration loading and merging: en/guides/configuration-merge.md
-          - Built-in plugin parameters: en/reference/builtin-plugins.md
-          - Plugin and extension configuration: en/reference/extension-schema.md
-          - MCP configuration: en/reference/mcp-configuration.md
+          - CLI and environment: en/operations/1.1-cli-and-environment.md
+          - Configuration fields: en/operations/1.2-configuration-fields.md
+          - Configuration loading and merging: en/operations/1.3-configuration-merge.md
+          - Built-in plugin parameters: en/operations/1.4-builtin-plugins.md
+          - Plugin and extension configuration: en/operations/1.5-extension-schema.md
+          - MCP configuration: en/operations/1.6-mcp-configuration.md
       - Runtime directories, sessions and migration:
-          - Home files: en/guides/home-layout.md
-          - Sessions and outputs: en/guides/sessions-and-outputs.md
-          - Session records and SQLite: en/guides/session-storage.md
-          - Legacy migration: en/development/archive/main-legacy-migration.md
+          - Home files: en/operations/2.1-home-layout.md
+          - Sessions and outputs: en/operations/2.2-sessions-and-outputs.md
+          - Session records and SQLite: en/operations/2.3-session-storage.md
+          - Legacy migration: en/operations/2.4-main-legacy-migration.md
       - Troubleshooting and execution traces:
-          - Troubleshooting: en/guides/troubleshooting.md
-          - Logs and diagnostics: en/guides/logs.md
-          - Trace files and evaluation: en/guides/trace-evaluation.md
-          - OTLP live export: en/guides/trace-export.md
+          - Troubleshooting: en/operations/3.1-troubleshooting.md
+          - Logs and diagnostics: en/operations/3.2-logs.md
+          - Trace files and evaluation: en/operations/3.3-trace-evaluation.md
+          - OTLP live export: en/operations/3.4-trace-export.md
   - Application integration and extension development:
       - Integrate DataAgent:
-          - Choose an integration method: en/guides/integrate/overview.md
-          - Python SDK: en/guides/integrate/sdk.md
-          - HTTP and AG-UI integration: en/reference/agent-runtime.md
-          - A2A integration: en/guides/integrate/a2a.md
+          - Choose an integration method: en/reference/1.1-integration-overview.md
+          - Python SDK: en/reference/1.2-python-sdk.md
+          - HTTP and AG-UI integration: en/reference/1.3-http-ag-ui.md
+          - A2A integration: en/reference/1.4-a2a-integration.md
       - Extension development:
-          - Choose an extension: en/guides/integrate/extensions/overview.md
-          - Write plugins: en/guides/integrate/extensions/plugins.md
-          - Write Skills: en/guides/integrate/extensions/skills.md
-          - Develop tools: en/guides/integrate/extensions/tools.md
-          - Write Hooks: en/guides/integrate/extensions/hooks.md
-          - Develop subagents: en/guides/integrate/extensions/subagents.md
-          - Implement human interaction: en/guides/integrate/extensions/hitl.md
-          - de-agent policy example: en/guides/integrate/extensions/de-agent-hitl.md
+          - Choose an extension: en/reference/2.1-extension-overview.md
+          - Write plugins: en/reference/2.2-write-plugins.md
+          - Write Skills: en/reference/2.3-write-skills.md
+          - Develop tools: en/reference/2.4-develop-tools.md
+          - Write Hooks: en/reference/2.5-write-hooks.md
+          - Develop subagents: en/reference/2.6-develop-subagents.md
+          - Implement human interaction: en/reference/2.7-human-interaction.md
+          - de-agent policy example: en/reference/2.8-de-agent-hitl.md
       - API and protocol reference:
-          - Python API: en/reference/python-api.md
-          - REST API: en/reference/rest-api.md
-          - AG-UI protocol: en/reference/events.md
-          - A2A protocol: en/reference/a2a.md
+          - Python API: en/reference/3.1-python-api.md
+          - REST API: en/reference/3.2-rest-api.md
+          - AG-UI protocol: en/reference/3.3-ag-ui-events.md
+          - A2A protocol: en/reference/3.4-a2a-reference.md
   - Contributing to DataAgent:
       - Development, testing and releases:
-          - Developer guide: en/development/overview.md
-          - Development setup: en/development/setup.md
-          - Testing: en/development/testing.md
-          - Core maintenance: en/development/core-maintenance.md
-          - Build and release: en/development/release.md
+          - Developer guide: en/development/1.1-developer-guide.md
+          - Development setup: en/development/1.2-development-setup.md
+          - Testing: en/development/1.3-testing.md
+          - Core maintenance: en/development/1.4-core-maintenance.md
+          - Build and release: en/development/1.5-release.md
       - Source architecture:
-          - Source architecture overview: en/development/architecture/overview.md
-          - Bootstrap: en/development/architecture/bootstrap.md
-          - Execution: en/development/architecture/execution.md
-          - HTTP and protocol adapters: en/development/reference/rest-api.md
-          - Context management: en/development/architecture/context-management.md
-          - Context compression: en/development/architecture/context-compression.md
-          - Extension lifecycle: en/development/architecture/extension-lifecycle.md
-          - Home layout: en/development/architecture/home-layout.md
-          - State and storage: en/development/architecture/state-and-storage.md
-          - Observability: en/development/architecture/observability.md
-          - Execution traces: en/development/architecture/execution-traces.md
-          - Security boundaries: en/development/architecture/security-boundaries.md
+          - Source architecture overview: en/development/2.1-source-architecture.md
+          - Bootstrap: en/development/2.2-bootstrap.md
+          - Execution: en/development/2.3-execution.md
+          - HTTP and protocol adapters: en/development/2.4-http-protocol-adapters.md
+          - Context management: en/development/2.5-context-management.md
+          - Context compression: en/development/2.6-context-compression.md
+          - Extension lifecycle: en/development/2.7-extension-lifecycle.md
+          - Home layout: en/development/2.8-paths-and-sessions.md
+          - State and storage: en/development/2.9-state-and-storage.md
+          - Observability: en/development/2.10-observability.md
+          - Execution traces: en/development/2.11-execution-traces.md
+          - Security boundaries: en/development/2.12-security-boundaries.md
       - Community and contributions:
-          - Contact and contribute: en/community/overview.md
-          - Submit a scenario: en/community/scenario-cases.md
+          - Contact and contribute: en/development/3.1-community.md
+          - Submit a scenario: en/development/3.2-submit-scenario.md

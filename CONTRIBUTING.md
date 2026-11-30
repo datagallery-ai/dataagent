@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve this project. See the [developer docs](docs/development/index.md) for setup, architecture, testing, and releases.
+Thanks for helping improve this project. See the [developer docs](docs/en/development/index.md) for setup, architecture, testing, and releases.
 
 ## Before You Start
 
@@ -10,11 +10,11 @@ Thanks for helping improve this project. See the [developer docs](docs/developme
 
 ## Local Setup
 
-Follow the [development setup guide](docs/development/setup.md) to install dependencies, run the source checkout, and debug a component.
+Follow the [development setup guide](docs/en/development/1.2-development-setup.md) to install dependencies, run the source checkout, and debug a component.
 
 ## Verification
 
-Use the [testing guide](docs/development/testing.md) to select checks for the affected area. For changes to distribution artifacts, follow the [build and release guide](docs/development/release.md).
+Use the [testing guide](docs/en/development/1.3-testing.md) to select checks for the affected area. For changes to distribution artifacts, follow the [build and release guide](docs/en/development/1.5-release.md).
 
 ## Security And Data Hygiene
 
