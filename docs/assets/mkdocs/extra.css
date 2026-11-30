@@ -33,6 +33,26 @@
   font-weight: 500;
 }
 
+.md-content__inner:has(> a[rel="edit"][href*="/getting-started/"]) {
+  container-type: inline-size;
+}
+
+.md-content__inner:has(> a[rel="edit"][href*="/getting-started/"]) > h1 {
+  font-size: clamp(.75rem, 5cqi, 2em);
+  white-space: nowrap;
+  overflow-x: auto;
+}
+
+@media (max-width: 25rem) {
+  .md-content__inner:has(> a[rel="edit"][href*="/getting-started/"]) > h1 {
+    clear: both;
+  }
+}
+
+.md-nav[data-md-level="1"]:has(a[href$="quick-start/"]) a.md-nav__link .md-ellipsis {
+  white-space: nowrap;
+}
+
 .md-typeset h2,
 .md-typeset h3 {
   color: #111827;

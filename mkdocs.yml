@@ -167,11 +167,11 @@ extra:
       Managed Linux deployment: Linux 一键部署
       Manual source deployment: 手动源码部署
       Package deployment: 独立包部署
-      Custom mirrors: 在 Linux 使用自定义下载源部署
+      Custom mirrors: 自定义下载源部署
       Configuration and startup: 配置启动
       Configuration essentials: 配置模型并验证首次调用
-      Web workbench: 用 Web 工作台提问
-      TUI: 在终端使用 DataAgent
+      Web workbench: 通过 Web 使用 DataAgent
+      TUI: 通过 TUI终端使用 DataAgent
       Data analysis and examples: 数据分析与案例
       Connect data and services: 连接数据与服务
       Data inputs: 选择数据来源
