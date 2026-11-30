@@ -23,6 +23,11 @@ not_in_nav: |
   en/development/collaboration-policy.md
   en/getting-started/legacy-*.md
   en/reference/integration-index.md
+  en/reference/3.3-ag-ui-events.md
+  en/reference/3.1.1-python-extension-api.md
+  en/reference/3.1.2-python-hitl-api.md
+  en/reference/3.1.3-python-a2a-client.md
+  en/reference/3.1.4-python-host-api.md
   zh/*.md
   zh/**/*.md
 
@@ -111,6 +116,10 @@ extra:
     reference/2.7-human-interaction.md: guides/integrate/extensions/hitl.md
     reference/2.8-de-agent-hitl.md: guides/integrate/extensions/de-agent-hitl.md
     reference/3.1-python-api.md: reference/python-api.md
+    reference/3.1.1-python-extension-api.md: reference/python-extension-api.md
+    reference/3.1.2-python-hitl-api.md: reference/python-hitl-api.md
+    reference/3.1.3-python-a2a-client.md: reference/python-a2a-client.md
+    reference/3.1.4-python-host-api.md: reference/python-host-api.md
     reference/3.2-rest-api.md: reference/rest-api.md
     reference/3.3-ag-ui-events.md: reference/events.md
     reference/3.4-a2a-reference.md: reference/a2a.md
@@ -197,7 +206,8 @@ extra:
       Application integration and extension development: 应用接入与扩展开发
       Integrate DataAgent: 接入DataAgent
       Choose an integration method: 选择调用方式：Python、HTTP 或 A2A
-      Python SDK: 用 Python SDK 调用 Agent
+      Use the Python SDK: 用 Python SDK 调用 Agent
+      Python SDK: Python SDK
       HTTP and AG-UI integration: 用 HTTP 发起对话并接收 AG-UI 事件
       A2A integration: 用 A2A 连接 Agent 并管理任务
       Extension development: 扩展开发
@@ -210,9 +220,7 @@ extra:
       Implement human interaction: 实现人工交互与恢复
       de-agent policy example: 示例：为 de-agent 的 SQL 任务加入人工复核
       API and protocol reference: API 与协议参考
-      Python API: Python API 参考
       REST API: REST API 参考
-      AG-UI protocol: AG-UI 事件与运行契约
       A2A protocol: A2A 参考
       Contributing to DataAgent: 参与DataAgent项目开发
       Development, testing and releases: 开发、测试与发布
@@ -313,7 +321,7 @@ nav:
   - Application integration and extension development:
       - Integrate DataAgent:
           - Choose an integration method: en/reference/1.1-integration-overview.md
-          - Python SDK: en/reference/1.2-python-sdk.md
+          - Use the Python SDK: en/reference/1.2-python-sdk.md
           - HTTP and AG-UI integration: en/reference/1.3-http-ag-ui.md
           - A2A integration: en/reference/1.4-a2a-integration.md
       - Extension development:
@@ -326,9 +334,8 @@ nav:
           - Implement human interaction: en/reference/2.7-human-interaction.md
           - de-agent policy example: en/reference/2.8-de-agent-hitl.md
       - API and protocol reference:
-          - Python API: en/reference/3.1-python-api.md
+          - Python SDK: en/reference/3.1-python-api.md
           - REST API: en/reference/3.2-rest-api.md
-          - AG-UI protocol: en/reference/3.3-ag-ui-events.md
           - A2A protocol: en/reference/3.4-a2a-reference.md
   - Contributing to DataAgent:
       - Development, testing and releases:

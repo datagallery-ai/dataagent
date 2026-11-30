@@ -7,7 +7,7 @@ This directory in the [DataAgent repository on GitCode](https://gitcode.com/data
 - Developer guides in [English](en/development/1.1-developer-guide.md) and [Chinese](zh/development/1.1-developer-guide.md)
 - [Community](en/development/community-index.md) and [社区](zh/development/community-index.md)
 
-Maintain routes, response envelopes, and HTTP status codes in the bilingual REST references. Keep the AG-UI request and event contract in `docs/zh/reference/3.3-ag-ui-events.md` and the A2A contract in `docs/zh/reference/3.4-a2a-reference.md`. Integration and architecture pages link to those contracts.
+Maintain public HTTP routes, responses, and AG-UI requests and events in the bilingual REST references. Keep the A2A contract in the bilingual A2A references. Integration and architecture pages link to those contracts.
 
 ## Documentation scope
 
