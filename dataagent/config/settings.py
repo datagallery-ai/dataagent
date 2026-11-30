@@ -29,7 +29,6 @@ from dataagent.config.declarations import (
 
 
 class Limits(StrictModel):
-    timeout_seconds: float = Field(default=180, gt=0)
     model_calls_per_agent: int = Field(default=128, gt=0)
     tool_calls_per_agent: int = Field(default=128, gt=0)
 
@@ -81,6 +80,7 @@ class ModelSettings(StrictModel):
     name: str = Field(min_length=1)
     base_url: str = Field(min_length=1)
     api_key: SecretStr = Field(min_length=1)
+    timeout_seconds: float = Field(default=300, gt=0, allow_inf_nan=False)
     max_retries: int = Field(default=2, ge=0, strict=True)
     # Optional call parameters; omitted fields keep the provider defaults instead of
     # being silently dropped when configuration migrates from a plugin-specific format.
@@ -156,10 +156,11 @@ class A2ASettings(StrictModel):
 
 
 class ServerSettings(StrictModel):
-    """Listen address. Web and deploy read these same fields from config.yaml."""
+    """Server listen address and execution deadline."""
 
     host: str = "127.0.0.1"
     port: int = Field(default=8790, ge=1, le=65535)
+    run_timeout_seconds: float = Field(default=900, gt=0, allow_inf_nan=False)
 
     @field_validator("host")
     @classmethod

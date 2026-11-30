@@ -2,7 +2,6 @@ schema_version: 4
 dataagent:
   model: primary
   limits:
-    timeout_seconds: 180
     model_calls_per_agent: 128
     tool_calls_per_agent: 128
   loop_detection:
@@ -31,6 +30,7 @@ models:
     name: $env{LLM_MODEL}
     base_url: $env{LLM_BASE_URL}
     api_key: $env{LLM_API_KEY}
+    timeout_seconds: 300
     max_retries: 2
     temperature: null
     max_tokens: null
@@ -46,3 +46,8 @@ a2a:
     name: DataAgent
     description: 与 DataAgent 对话并获取回答
   remote_agents: []
+
+server:
+  host: 127.0.0.1
+  port: 8790
+  run_timeout_seconds: 900

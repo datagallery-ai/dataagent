@@ -81,7 +81,7 @@ HITL 暂停也用 `RUN_FINISHED` 结束本轮流，但 `metadata.status="waiting
 
 | `code` | 含义 |
 | --- | --- |
-| `TIMEOUT` | 超过 `dataagent.limits.timeout_seconds`，或模型请求超时 |
+| `TIMEOUT` | 超过 `server.run_timeout_seconds`，或模型请求超时 |
 | `CANCELLED` | 客户端调用了 `POST /api/v1/runs/{runId}/cancel` |
 | `LOOP_DETECTED` | 循环检测终止了本轮 |
 | `LIMIT_EXCEEDED` | 超过 `model_calls_per_agent` 或 `tool_calls_per_agent` |
@@ -95,7 +95,7 @@ HITL 暂停也用 `RUN_FINISHED` 结束本轮流，但 `metadata.status="waiting
 
 上游若已经发出 `RUN_ERROR`，服务改写其 message 后再转发，并把会话标为 `error`。上游 code 不在上表时改为 `INTERNAL_ERROR`。
 
-缺少终止事件、超时、扩展以外的执行异常，也编码成 `RUN_ERROR`。超时使用 `dataagent.limits.timeout_seconds`，包住模型重试、退避和工具时间。
+缺少终止事件、超时、扩展以外的执行异常，也编码成 `RUN_ERROR`。超时使用 `server.run_timeout_seconds`，包住模型重试、退避和工具时间。
 
 <a name="terminal-events"></a>
 

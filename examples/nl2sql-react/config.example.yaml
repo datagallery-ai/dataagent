@@ -2,7 +2,6 @@ schema_version: 4
 dataagent:
   model: primary
   limits:
-    timeout_seconds: 1800
     model_calls_per_agent: 32
     tool_calls_per_agent: 64
 models:
@@ -43,3 +42,6 @@ plugins:
         db_id: $env{BIRD_DB_ID}
         description: BIRD SQLite database
         path: $env{NL2SQL_DATABASE_PATH}
+
+server:
+  run_timeout_seconds: 1800

@@ -1,11 +1,13 @@
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
 import httpx
 import pytest
 from conftest import ScriptedModel
 from langchain_core.messages import AIMessage
 
-from dataagent.extensions.a2a import A2ACaller, A2ACallError, remote_agent_tool
+from dataagent.config.settings import A2AAgentSettings, A2ASettings
+from dataagent.extensions.a2a import A2ACaller, A2ACallError, load_a2a_tools, remote_agent_tool
 from dataagent.server.a2a import create_a2a_server
 
 
@@ -70,6 +72,45 @@ async def test_injected_http_client_keeps_its_timeout_settings(runtime):
     assert result.text == "ok"
     assert len(timeouts) >= 2  # Discovery and SendMessage both use the injected client.
     assert all(value["read"] == 0.7 and value["connect"] == 0.3 for value in timeouts)
+
+
+@pytest.mark.parametrize(("configured_timeout", "expected"), [(None, 900), (17, 17)])
+async def test_peer_http_timeout_is_independent_of_run_limit(
+    runtime, monkeypatch, configured_timeout, expected
+):
+    app = create_a2a_server(
+        runtime,
+        host="127.0.0.1",
+        port=9999,
+        model=ScriptedModel(responses=[AIMessage(content="ok")]),
+    )
+    client_cls = httpx.AsyncClient
+    read_timeouts = []
+
+    async def observe(request):
+        read_timeouts.append(request.extensions["timeout"]["read"])
+
+    def client(**kwargs):
+        return client_cls(
+            **kwargs, transport=httpx.ASGITransport(app=app), event_hooks={"request": [observe]}
+        )
+
+    peer_settings = A2AAgentSettings(
+        id="researcher", url="http://127.0.0.1:9999", timeout_seconds=configured_timeout
+    )
+    settings = runtime.settings.model_copy(
+        update={
+            "a2a": A2ASettings(remote_agents=(peer_settings,)),
+            "server": runtime.settings.server.model_copy(update={"run_timeout_seconds": 60}),
+        }
+    )
+    (tool,) = load_a2a_tools(replace(runtime, settings=settings))
+    async with app.router.lifespan_context(app):
+        monkeypatch.setattr(httpx, "AsyncClient", client)
+        assert await tool.ainvoke({"message": "one"}) == "ok"
+
+    assert read_timeouts
+    assert set(read_timeouts) == {expected}
 
 
 async def test_old_peer_without_diagnostic_metadata_still_works():
@@ -138,12 +179,9 @@ async def test_remote_tool_keeps_one_context_per_local_thread(runtime):
 
 
 def test_configured_agents_compile_into_the_graph(runtime):
-    from dataclasses import replace
-
     from pydantic import SecretStr, ValidationError
 
     from dataagent.assembly.graph import load_extensions
-    from dataagent.config.settings import A2AAgentSettings, A2ASettings
 
     with pytest.raises(ValidationError, match="duplicate ids"):
         A2ASettings(

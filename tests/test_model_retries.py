@@ -97,18 +97,16 @@ def provider(*outcomes, retry_after="0.001"):
 async def models(runtime):
     created = []
 
-    def create(url, max_retries=2):
+    def create(url, max_retries=2, *, timeout_seconds=None):
         selected = runtime.settings.dataagent.model
+        model_options = {"base_url": url, "max_retries": max_retries}
+        if timeout_seconds is not None:
+            model_options["timeout_seconds"] = timeout_seconds
         settings = runtime.settings.model_copy(
             update={
                 "models": {
                     **runtime.settings.models,
-                    selected: runtime.settings.models[selected].model_copy(
-                        update={
-                            "base_url": url,
-                            "max_retries": max_retries,
-                        }
-                    ),
+                    selected: runtime.settings.models[selected].model_copy(update=model_options),
                 }
             }
         )
@@ -127,6 +125,15 @@ async def models(runtime):
     for model in created:
         await model.root_async_client.close()
         model.root_client.close()
+
+
+@pytest.mark.parametrize(("timeout_seconds", "expected"), [(None, 300), (75, 75)])
+async def test_model_request_timeout_is_independent_of_run_limit(
+    runtime, models, timeout_seconds, expected
+):
+    model = models("https://example.invalid/v1", timeout_seconds=timeout_seconds)
+    assert runtime.settings.server.run_timeout_seconds == 900
+    assert model.root_client.timeout == model.root_async_client.timeout == expected
 
 
 def test_retry_config_defaults_and_layer_override(tmp_path):
@@ -238,13 +245,7 @@ async def test_whole_run_timeout_includes_native_retry_backoff(runtime, models):
         runtime,
         settings=runtime.settings.model_copy(
             update={
-                "dataagent": runtime.settings.dataagent.model_copy(
-                    update={
-                        "limits": runtime.settings.dataagent.limits.model_copy(
-                            update={"timeout_seconds": 3}
-                        ),
-                    }
-                ),
+                "server": runtime.settings.server.model_copy(update={"run_timeout_seconds": 3}),
             }
         ),
     )

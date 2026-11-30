@@ -19,6 +19,7 @@ from dataagent.config.settings import (
     LoopDetectionSettings,
     ModelSettings,
     PluginSettings,
+    ServerSettings,
     Settings,
 )
 from dataagent.config.strict_yaml import read_yaml as read_json
@@ -29,9 +30,9 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "examples/config.yaml"
 
 def test_full_config_example_explicitly_covers_all_settings_fields():
     raw = read_json(EXAMPLE)
-    assert "server" not in raw
     sections = (
         (raw, Settings),
+        (raw["server"], ServerSettings),
         (raw["dataagent"], AgentSettings),
         (raw["dataagent"]["limits"], Limits),
         (raw["dataagent"]["loop_detection"], LoopDetectionSettings),
@@ -41,10 +42,7 @@ def test_full_config_example_explicitly_covers_all_settings_fields():
         *((model, ModelSettings) for model in raw["models"].values()),
     )
     for values, schema in sections:
-        expected = set(schema.model_fields)
-        if schema is Settings:
-            expected -= {"server"}
-        assert set(values) == expected, schema.__name__
+        assert set(values) == set(schema.model_fields), schema.__name__
     hooks = normalize_hooks(raw["dataagent"]["hooks"])
     assert set().union(*(set(hook) for hook in hooks)) == set(HookSpec.model_fields)
 

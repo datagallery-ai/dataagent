@@ -593,13 +593,12 @@ it("A truncated output preview carries a visible notice", async () => {
   assert.match(preview.content, /^head\n\n\[Preview truncated at 64 KiB/);
 });
 
-it("Health check accepts without filesystem paths", async () => {
+it("Health check accepts without filesystem paths or a run timeout", async () => {
   let rendered = false;
   const code = await connectTui({
     runtimeUrl: "http://127.0.0.1:8790/api/v1/runs",
     fetchImpl: async () => Response.json({
       protocol: "dataagent", ready: true, instanceId: "test", model: "test",
-      timeoutSeconds: 180,
     }),
     renderApp: async () => {
       rendered = true;

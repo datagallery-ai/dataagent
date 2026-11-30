@@ -81,7 +81,7 @@ def test_real_deepseek_reads_semantic_context_after_plugin_refresh(tmp_path):
                         "api_key": "$env{LLM_API_KEY}",
                     }
                 },
-                "dataagent": {"limits": {"timeout_seconds": 120, "model_calls_per_agent": 3}},
+                "dataagent": {"limits": {"model_calls_per_agent": 3}},
                 "plugins": {"enabled": [plugin.name], "paths": [str(plugin)]},
                 "semantic": {
                     "base_url": f"http://127.0.0.1:{server.server_port}",
@@ -204,7 +204,7 @@ def test_real_deepseek_reads_deployed_semantic_types_without_plugins(tmp_path):
                     }
                 },
                 "dataagent": {
-                    "limits": {"timeout_seconds": 120, "model_calls_per_agent": 3},
+                    "limits": {"model_calls_per_agent": 3},
                     "hooks": [
                         {
                             "event": "before_model",
@@ -214,6 +214,7 @@ def test_real_deepseek_reads_deployed_semantic_types_without_plugins(tmp_path):
                     ],
                 },
                 "plugins": {"enabled": [], "paths": []},
+                "server": {"run_timeout_seconds": 120},
                 "semantic": {"base_url": base_url, "timeout_seconds": 15},
             },
             indent=2,
@@ -395,8 +396,9 @@ async def test_real_deployed_context_reaches_child_hooks_and_tools(tmp_path, hos
                         "api_key": "$env{LLM_API_KEY}",
                     }
                 },
-                "dataagent": {"limits": {"timeout_seconds": 120, "model_calls_per_agent": 5}},
+                "dataagent": {"limits": {"model_calls_per_agent": 5}},
                 "plugins": {"enabled": ["semantic-consumer"], "paths": [str(plugin)]},
+                "server": {"run_timeout_seconds": 120},
                 "semantic": {"base_url": base_url, "timeout_seconds": 15},
             },
             indent=2,

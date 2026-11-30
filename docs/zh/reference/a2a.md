@@ -117,7 +117,7 @@ Agent Card 只发布 JSONRPC 绑定，声明 `capabilities.streaming: false`。�
 
 `stage` 区分 `validation`、`queue`、`session_prepare`、`agent_invoke`、`checkpoint_settle` 和 `response`。模型成功但 checkpoint 保存失败时，任务仍失败，阶段为 `checkpoint_settle`。
 
-`dataagent.limits.timeout_seconds` 在入站 A2A 中只限制 Agent 的 `ainvoke`；同 context 排队、会话准备和 Checkpoint 保存发生在这层时限之外。客户端不能用总耗时是否超过该值判断超时机制是否有效。客户端超时后，如有 Task ID，可[查询当前状态](#tasks)。
+`server.run_timeout_seconds` 在入站 A2A 中只限制 Agent 的 `ainvoke`；同 context 排队、会话准备和 Checkpoint 保存发生在这层时限之外。客户端不能用总耗时是否超过该值判断超时机制是否有效。客户端超时后，如有 Task ID，可[查询当前状态](#tasks)。
 
 <a name="tasks"></a>
 

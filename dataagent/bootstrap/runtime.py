@@ -73,10 +73,6 @@ class PreparedRuntime:
             secrets.append(self.a2a_auth_token)
         return tuple(dict.fromkeys(value for value in secrets if value))
 
-    @property
-    def timeout_seconds(self) -> float:
-        return self.settings.dataagent.limits.timeout_seconds
-
 
 @dataclass(frozen=True)
 class StartupReport:

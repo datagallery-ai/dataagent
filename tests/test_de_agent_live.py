@@ -35,7 +35,7 @@ def _live_runtime(tmp_path):
                         "temperature": 0,
                     }
                 },
-                "dataagent": {"limits": {"timeout_seconds": 180, "model_calls_per_agent": 25}},
+                "dataagent": {"limits": {"model_calls_per_agent": 25}},
                 "semantic": {"base_url": semantic_url, "timeout_seconds": 30},
                 "plugins": {
                     "enabled": ["de-agent"],

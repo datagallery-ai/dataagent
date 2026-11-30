@@ -405,13 +405,7 @@ async def test_a2a_real_execution_timeout_saves_trace_and_code(runtime):
         runtime,
         settings=runtime.settings.model_copy(
             update={
-                "dataagent": runtime.settings.dataagent.model_copy(
-                    update={
-                        "limits": runtime.settings.dataagent.limits.model_copy(
-                            update={"timeout_seconds": 0.05}
-                        ),
-                    }
-                ),
+                "server": runtime.settings.server.model_copy(update={"run_timeout_seconds": 0.05}),
             }
         ),
     )

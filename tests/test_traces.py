@@ -159,14 +159,7 @@ async def test_error_or_timeout_still_saves_native_trace(runtime, timeout):
             runtime,
             settings=runtime.settings.model_copy(
                 update={
-                    "dataagent": runtime.settings.dataagent.model_copy(
-                        update={
-                            # Leave room for adapter/session setup: this test needs a running graph to trace.
-                            "limits": runtime.settings.dataagent.limits.model_copy(
-                                update={"timeout_seconds": 1}
-                            ),
-                        }
-                    ),
+                    "server": runtime.settings.server.model_copy(update={"run_timeout_seconds": 1}),
                 }
             ),
         )

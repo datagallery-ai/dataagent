@@ -53,6 +53,6 @@ DataAgent 从 DataAgent Home 和已启用插件根目录中的 `.mcp.yaml` 读�
 
 工具名为 `<服务 ID>__<MCP 工具名>`，例如 `mcp__user__math__add`。适配器调用服务时继续使用其原始工具名。发现后的完整名称必须匹配 `[A-Za-z0-9_-]{1,64}`。重复 MCP 工具名会导致发现失败，与其他已注册的工具重名则会导致编译失败。
 
-一次工具发现的总时限取 20 秒与 `dataagent.limits.timeout_seconds` 中的较小值。调用工具时，适配器也使用该配置字段设置连接传输的等待时限。
+一次工具发现的总时限为 20 秒。调用工具时使用 MCP 适配器的传输默认值。Server Run 内的 MCP 调用计入整轮执行时限。直接用 SDK 调用 stdio 工具时，由调用方控制等待时限。
 
 配置或发现错误的排查方式见 [连接 MCP 服务 · 发现、更新与调用](../guides/integrate/extensions/mcp.md#discovery-and-refresh)。

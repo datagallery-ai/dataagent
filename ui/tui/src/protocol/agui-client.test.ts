@@ -91,13 +91,36 @@ describe("Direct AG-UI transport", () => {
     assert.equal(seen.length, 2);
   });
 
-  it("delivers a real RUN_ERROR, without adding RUN_FINISHED", async () => {
-    const client = new AguiClient("http://127.0.0.1:8787/api/v1/runs", async () => stream([
-      started, { type: "RUN_ERROR", code: "ProviderError", message: "Model unavailable" },
-    ]));
-    const events = [];
-    for await (const event of client.runAgent(input)) events.push(event);
-    assert.deepEqual(events.map((event) => event.type), ["RUN_STARTED", "RUN_ERROR"]);
+  it("waits past the old client deadline and forwards the Server's timeout", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const timeout = { type: "RUN_ERROR", code: "TIMEOUT", message: "Server run timed out" };
+    const encoder = new TextEncoder();
+    let signal: AbortSignal | null | undefined;
+    let endRun!: () => void;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(started)}\n\n`));
+        endRun = () => {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(timeout)}\n\n`));
+          controller.close();
+        };
+      },
+    });
+    const client = new AguiClient("http://127.0.0.1:8787/api/v1/runs", async (_url, options) => {
+      signal = options?.signal;
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    });
+    const run = client.runAgent(input);
+    try {
+      assert.deepEqual((await run.next()).value, started);
+      t.mock.timers.tick(191_000);
+      assert.equal(signal?.aborted, false);
+      endRun();
+      assert.deepEqual((await run.next()).value, timeout);
+      assert.equal((await run.next()).done, true);
+    } finally {
+      await run.return(undefined);
+    }
   });
 
   it("rejects duplicate terminal events before reporting success", async () => {
@@ -152,7 +175,7 @@ for (const status of [401, 403, 409, 422]) it(`preserves HTTP ${status} without 
   assert.equal(attempts, 1);
 });
 
-for (const dispose of [false, true]) it(`cleans reader and timer on ${dispose ? 'dispose' : 'timeout'}`, async () => {
+it('cleans and releases the reader on dispose', async () => {
   let signal: AbortSignal | undefined;
   let body: ReadableStream<Uint8Array> | undefined;
   let readStarted!: () => void;
@@ -164,11 +187,11 @@ for (const dispose of [false, true]) it(`cleans reader and timer on ${dispose ? 
       readStarted();
     } });
     return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
-  }, dispose ? 5000 : 20);
+  });
   const consuming = (async () => { for await (const _event of client.runAgent(input)) {} })();
   await reading;
-  if (dispose) client.dispose();
-  await assert.rejects(consuming, { code: dispose ? 'CANCELLED' : 'TIMEOUT' });
+  client.dispose();
+  await assert.rejects(consuming, { code: 'CANCELLED' });
   assert.equal(signal?.aborted, true);
   assert.equal(body?.locked, false);
 });

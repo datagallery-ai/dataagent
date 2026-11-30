@@ -15,7 +15,6 @@ export class AguiClient implements AgentClient {
   constructor(
     private runtimeUrl: string,
     private fetchImpl: typeof fetch,
-    private timeoutMs = 190_000,
   ) {}
 
   dispose(): void {
@@ -32,8 +31,6 @@ export class AguiClient implements AgentClient {
     if (!user && !input.answers) throw new AguiClientError("A new user message is required", "VALIDATION_ERROR");
     const controller = new AbortController();
     this.controllers.set(input.runId, controller);
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, this.timeoutMs);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       const response = await this.fetchImpl(this.runtimeUrl, {
@@ -90,12 +87,10 @@ export class AguiClient implements AgentClient {
     } catch (error) {
       if (error instanceof AguiClientError) throw error;
       if (controller.signal.aborted) {
-        throw new AguiClientError(timedOut ? "The run timed out before its terminal event" : "The run was cancelled",
-          timedOut ? "TIMEOUT" : "CANCELLED");
+        throw new AguiClientError("The run was cancelled", "CANCELLED");
       }
       throw error;
     } finally {
-      clearTimeout(timer);
       controller.abort();
       await reader?.cancel().catch(() => {});
       reader?.releaseLock();

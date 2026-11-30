@@ -12,7 +12,7 @@ Use strict YAML 1.2. Comments and multiline strings are allowed. Unknown fields,
 | `dataagent` | See below | Model, limits, hooks, inputs, and entry |
 | `models` | Required | Model ID to connection mapping. Must contain the selected model |
 | `plugins` | `enabled: []`, `paths: []` | Enabled IDs and extra candidate paths |
-| `server` | See below | Listen settings for both servers, Web, and deploy. Standalone A2A may override them |
+| `server` | See below | Execution deadline and listen settings for both servers. Web and deploy use the listen fields |
 | `semantic` | Omitted | Optional semantic client |
 | `a2a` | Omitted | Agent Card and outbound agents |
 
@@ -23,7 +23,6 @@ Use strict YAML 1.2. Comments and multiline strings are allowed. Unknown fields,
 | Field | Default | Constraint |
 | --- | --- | --- |
 | `model` | `"primary"` | Key in `models` |
-| `limits.timeout_seconds` | 180 | Positive number. Bounds REST event iteration, A2A agent `ainvoke`, model and shell calls, and MCP reads. MCP discovery uses the smaller of this and 20 seconds. It is also the outbound A2A default. A2A queueing, session preparation, and checkpoint settlement occur outside the agent deadline |
 | `limits.model_calls_per_agent` | 128 | Positive integer, model loop limit per agent per invocation |
 | `limits.tool_calls_per_agent` | 128 | Positive integer, tool call limit per agent per invocation |
 | `loop_detection.enabled` | `true` | Detect repeated text and stagnant tool loops. Text aborts immediately, tool repeats are allowed one correction |
@@ -61,6 +60,7 @@ Set `enabled: false` to disable both checks. Restart the server or recreate the 
 | `name` | Required | Nonempty provider model name. May use `$env{...}` |
 | `base_url` | Required | Nonempty API root, usually ending in `/v1` |
 | `api_key` | Required | Nonempty, preferably `$env{LLM_API_KEY}` |
+| `timeout_seconds` | 300 (5 minutes) | Positive finite number. Sets the model SDK’s HTTP request timeout. REST/AG-UI and inbound A2A execution also use `server.run_timeout_seconds`. Direct Python SDK callers control the overall deadline |
 | `max_retries` | 2 | Nonnegative HTTP retries in addition to the first request. 0 disables retries |
 | `temperature` | Omitted | Number from 0 to 2 |
 | `max_tokens` | Omitted | Positive integer |
@@ -82,6 +82,13 @@ The npm launcher, Web proxy, and TUI without arguments read the explicit YAML or
 | --- | --- | --- |
 | `host` | `"127.0.0.1"` | Bind address, such as `127.0.0.1` or `0.0.0.0` |
 | `port` | 8790 | Integer from 1 to 65535. Occupied ports fail startup |
+| `run_timeout_seconds` | 900 (15 minutes) | Positive finite number. Bounds REST/AG-UI event execution and inbound A2A agent `ainvoke` |
+
+Each Server execution starts a new deadline, including when it resumes after HITL. Model retries and tool waits count toward it. Time spent waiting for a human answer does not. Inbound A2A queueing, session preparation, and checkpoint settlement are outside the execution deadline. Direct Python SDK callers control their own deadline.
+
+When upgrading existing YAML, remove `dataagent.limits.timeout_seconds`. Move the Server execution deadline to `server.run_timeout_seconds`. Configuration loading rejects the old key.
+
+Tools use their own timeouts. Shell commands default to 120 seconds and accept a per-command `execute` timeout. MCP uses its adapter’s transport defaults. A2A supports a per-peer HTTP timeout.
 
 ## `a2a`
 
@@ -93,7 +100,7 @@ The npm launcher, Web proxy, and TUI without arguments read the explicit YAML or
 | `url` | Required | Service root beginning with HTTP or HTTPS |
 | `description` | `""` | Empty uses the default tool description |
 | `auth_token` | Omitted | Bearer token, redacted from errors |
-| `timeout_seconds` | Host timeout | Positive when set |
+| `timeout_seconds` | `900` | HTTP timeout for calls to this peer. Calls made during a Server Run count toward its execution deadline |
 
 Remote contexts are separated by local thread. See [A2A](a2a.md).
 

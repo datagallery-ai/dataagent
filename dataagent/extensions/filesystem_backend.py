@@ -15,7 +15,6 @@ def build_filesystem_backend(runtime: PreparedRuntime, session: SessionPaths) ->
     backend = LocalShellBackend(
         root_dir=session.outputs,
         virtual_mode=False,
-        timeout=runtime.timeout_seconds,
         inherit_env=True,
     )
     return CompositeBackend(default=backend, routes={}, artifacts_root=str(session.artifacts))

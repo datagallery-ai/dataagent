@@ -112,7 +112,7 @@ async def test_health_derives_model_and_plugins_from_replaced_settings(runtime):
             "home": str(runtime.paths.home),
             "entry": None,
             "user": runtime.paths.user_id,
-            "timeoutSeconds": runtime.timeout_seconds,
+            "timeoutSeconds": runtime.settings.server.run_timeout_seconds,
         }
 
 
@@ -467,13 +467,7 @@ async def test_deadline_covers_iteration_and_releases_session(runtime):
         runtime,
         settings=runtime.settings.model_copy(
             update={
-                "dataagent": runtime.settings.dataagent.model_copy(
-                    update={
-                        "limits": runtime.settings.dataagent.limits.model_copy(
-                            update={"timeout_seconds": 0.1}
-                        ),
-                    }
-                )
+                "server": runtime.settings.server.model_copy(update={"run_timeout_seconds": 0.1})
             }
         ),
     )

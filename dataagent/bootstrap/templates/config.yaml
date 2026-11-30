@@ -3,7 +3,6 @@ dataagent:
   model: primary
   input_workspaces: []
   limits:
-    timeout_seconds: 180
     model_calls_per_agent: 128
     tool_calls_per_agent: 128
   hooks:
@@ -27,3 +26,4 @@ plugins:
 server:
   host: 127.0.0.1
   port: 8790
+  run_timeout_seconds: 900

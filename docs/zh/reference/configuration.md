@@ -14,7 +14,7 @@
 | `dataagent` | 对象 | 见下表 | 模型选择、限额、Hook、只读输入、入口 |
 | `models` | 对象 | 必填 | 模型 ID 到连接。至少要能解析 `dataagent.model` |
 | `plugins` | 对象 | `enabled: []`，`paths: []` | 启用列表和额外插件目录 |
-| `server` | 对象 | 见下表 | 后端监听地址。`dataagent serve`、`dataagent serve-a2a`（可用 `--host`、`--port` 覆盖）、网页和部署读同一字段 |
+| `server` | 对象 | 见下表 | 后端监听地址和执行时限。`dataagent serve`、`dataagent serve-a2a`（可用 `--host`、`--port` 覆盖）、网页和部署读取监听字段 |
 | `semantic` | 对象或省略 | 省略 | 省略时不创建语义客户端 |
 | `a2a` | 对象或省略 | 省略 | 本服务的 Agent Card 和本进程要调用的远端 Agent。见下文 `a2a` 一节 |
 
@@ -23,7 +23,6 @@
 | 字段 | 类型 | 默认 | 约束 |
 | --- | --- | --- | --- |
 | `model` | 字符串 | `"primary"` | 必须是 `models` 的键 |
-| `limits.timeout_seconds` | 数 | `180` | 大于 0。用于 REST 的 Agent 事件迭代时限、A2A 的 Agent `ainvoke` 时限、模型请求超时、shell 命令超时、MCP 读超时、MCP 工具发现时限（取它和 20 秒中的较小值），以及远端 A2A 调用的默认超时。A2A 排队、会话准备和 Checkpoint 保存不在 `ainvoke` 的时限内，不是客户端请求总耗时上限 |
 | `limits.model_calls_per_agent` | 整数 | `128` | 大于 0。每个 Agent 每次调用的模型循环上限 |
 | `limits.tool_calls_per_agent` | 整数 | `128` | 大于 0。每个 Agent 每次调用的工具次数上限 |
 | `loop_detection.enabled` | 布尔 | `true` | 检测模型输出复读和无进展工具循环。复读命中后终止本轮；工具循环第一次命中先提示模型换方法，第二次命中再终止 |
@@ -43,7 +42,7 @@
 | `path` | 字符串 | 必须是已存在且可读的目录，解析后唯一 |
 | `read_only` | `true` | 只能是 `true` |
 
-`entry` 在所选产品 YAML 中指定，省略时装配默认的 Deep Agents 根图。改它要重启进程，扩展刷新不更新这个字段。`/healthz` 返回这个配置值，未设置时为 `null`；错误的名字不会让它失败。`POST /api/v1/runs` 第一次装配图时返回 HTTP 409。设了 `entry` 之后，`dataagent.hooks`、`model_calls_per_agent`、`tool_calls_per_agent`、`loop_detection.ignored_tools` 和 `input_workspaces` 不装进入口图，装配不因此失败。`limits.timeout_seconds` 仍约束宿主执行阶段，边界见上表。
+`entry` 在所选产品 YAML 中指定，省略时装配默认的 Deep Agents 根图。改它要重启进程，扩展刷新不更新这个字段。`/healthz` 返回这个配置值，未设置时为 `null`；错误的名字不会让它失败。`POST /api/v1/runs` 第一次装配图时返回 HTTP 409。设了 `entry` 之后，`dataagent.hooks`、`model_calls_per_agent`、`tool_calls_per_agent`、`loop_detection.ignored_tools` 和 `input_workspaces` 不装进入口图，装配不因此失败。`server.run_timeout_seconds` 仍约束宿主执行阶段，边界见 [Server 配置](#server-settings)。
 
 ### 复读与循环检测
 
@@ -69,6 +68,7 @@ dataagent:
 | `name` | 字符串 | 必填 | 非空。服务商模型名。可用 `$env{...}` |
 | `base_url` | 字符串 | 必填 | 非空。填写服务商要求的 API 根地址，通常以 `/v1` 结尾 |
 | `api_key` | 字符串 | 必填 | 非空。建议 `$env{LLM_API_KEY}` |
+| `timeout_seconds` | 数 | `300`（5 分钟） | 正的有限数。设置模型 SDK 的 HTTP 请求超时。REST/AG-UI 和入站 A2A 的执行还受 `server.run_timeout_seconds` 约束。直接用 Python SDK 时，由调用方控制整轮时限 |
 | `max_retries` | 整数 | `2` | 大于等于 0。HTTP 重试次数，首次请求另计。`0` 关闭 |
 | `temperature` | 数或省略 | 省略 | 0 到 2。省略时用服务商默认值 |
 | `max_tokens` | 整数或省略 | 省略 | 大于 0。省略时用服务商默认值 |
@@ -98,6 +98,13 @@ dataagent:
 | --- | --- | --- | --- |
 | `host` | 字符串 | `"127.0.0.1"` | 绑定地址，例如 `127.0.0.1` 或 `0.0.0.0` |
 | `port` | 整数 | `8790` | 1 到 65535。占用则启动失败 |
+| `run_timeout_seconds` | 数 | `900`（15 分钟） | 正的有限数。限制 REST/AG-UI 的事件执行和入站 A2A 的 Agent `ainvoke` |
+
+Server 每次开始或恢复执行时都重新计时。模型重试与工具等待计入执行时限，HITL 等待回复的时间不计入。入站 A2A 的排队、会话准备和 Checkpoint 收尾发生在这层时限之外。直接用 Python SDK 时，由调用方控制整轮时限。
+
+升级已有 YAML 时，删除旧 `dataagent.limits.timeout_seconds`。将 Server 执行时限移到 `server.run_timeout_seconds`。配置加载会拒绝旧键。
+
+工具调用使用各自的超时。Shell 命令默认 120 秒，可以通过单条 `execute` 的 `timeout` 参数指定。MCP 使用适配器的传输默认值，A2A 可按对端设置 HTTP 超时。
 
 ## `a2a`
 
@@ -115,7 +122,7 @@ dataagent:
 | `url` | 字符串 | 必填 | 以 `http://` 或 `https://` 开头的服务根地址 |
 | `description` | 字符串 | `""` | 工具说明。空字符串用默认说明 |
 | `auth_token` | 字符串或省略 | 省略 | Bearer 令牌。进入错误信息脱敏 |
-| `timeout_seconds` | 数或省略 | 省略 | 大于 0。省略时用 `dataagent.limits.timeout_seconds` |
+| `timeout_seconds` | 数或省略 | `900` | 本地调用该对端的 HTTP 超时。Server Run 内的 A2A 调用仍计入整轮时限 |
 
 远端对话按本地 `thread_id` 分开。声明和调用约定见 [A2A 参考](a2a.md)。
 

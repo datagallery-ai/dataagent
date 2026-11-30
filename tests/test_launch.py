@@ -54,6 +54,7 @@ def test_home_preview_uses_startup_template_without_creating_home(tmp_path, monk
 
     started = prepare_runtime(replace(options, init_home=True))
     assert preview.settings == started.settings
+    assert started.settings.server.run_timeout_seconds == 900
     assert (home / "config.yaml").is_file()
 
 
@@ -62,7 +63,7 @@ def test_prepare_has_no_sdk_initialization_or_workspace_writes(tmp_path):
     assert not runtime.paths.home.exists()
     assert runtime.paths.state_dir == tmp_path / "home/runtime"
     assert runtime.model_name == "test-model"
-    assert runtime.timeout_seconds == 180
+    assert runtime.settings.server.run_timeout_seconds == 900
     assert "private-test-value" not in repr(runtime)
     with pytest.raises(FrozenInstanceError):
         runtime.paths = None
@@ -228,11 +229,10 @@ def test_explicit_config_replaces_home_config(tmp_path):
                 },
             },
             "dataagent": {
-                "limits": {"timeout_seconds": 90},
                 "hooks": [{"entrypoint": "hooks/audit.py:handle", "event": "after_agent"}],
             },
             "plugins": {"enabled": ["common"], "paths": ["./user-extra"]},
-            "server": {"host": "10.0.0.1"},
+            "server": {"host": "10.0.0.1", "run_timeout_seconds": 90},
         },
     )
     config(
@@ -256,7 +256,7 @@ def test_explicit_config_replaces_home_config(tmp_path):
     assert runtime.model_name == "explicit-model"
     assert runtime.settings.server.host == "127.0.0.1"
     assert runtime.settings.server.port == 8801
-    assert runtime.timeout_seconds == 180
+    assert runtime.settings.server.run_timeout_seconds == 900
     assert "unused" not in runtime.settings.models
     assert runtime.settings.plugins.enabled == ()
     assert runtime.settings.plugins.paths == ()
@@ -719,15 +719,13 @@ def test_explicit_config_without_hooks_does_not_keep_home_hooks(tmp_path):
         tmp_path / "explicit/config.yaml",
         {
             **MODEL,
-            "dataagent": {
-                "limits": {"timeout_seconds": 60},
-            },
+            "server": {"run_timeout_seconds": 60},
         },
     )
     runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=cli))
     assert runtime.settings.dataagent.hooks == ()
     assert runtime.extensions.hooks == ()
-    assert runtime.timeout_seconds == 60
+    assert runtime.settings.server.run_timeout_seconds == 60
 
 
 def test_rest_cli_and_sdk_prepare_same_launch_options(tmp_path, monkeypatch):

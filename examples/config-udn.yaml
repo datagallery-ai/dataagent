@@ -1,8 +1,6 @@
 schema_version: 4
 dataagent:
   model: primary
-  limits:
-    timeout_seconds: 180
   entry: nl2sql
 models:
   primary:
@@ -38,3 +36,4 @@ plugins:
 server:
   host: 127.0.0.1
   port: 8790
+  run_timeout_seconds: 180

@@ -77,7 +77,7 @@ Reload pending items from `GET /api/v1/sessions/{threadId}` and its `pendingInte
 
 | Code | Meaning |
 | --- | --- |
-| `TIMEOUT` | Turn limit `dataagent.limits.timeout_seconds` or model request timeout |
+| `TIMEOUT` | Turn limit `server.run_timeout_seconds` or model request timeout |
 | `CANCELLED` | Explicit `POST /api/v1/runs/{runId}/cancel` |
 | `LOOP_DETECTED` | Loop detection stopped the turn |
 | `LIMIT_EXCEEDED` | `model_calls_per_agent` or `tool_calls_per_agent` exceeded |

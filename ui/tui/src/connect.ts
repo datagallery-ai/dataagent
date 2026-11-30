@@ -123,7 +123,7 @@ export async function connectTui(options: {
       name: z.string().min(1), path: z.string().refine(isBackendAbsolutePath),
     }).strict()).optional(),
     user: z.string().optional(),
-    stateDir: z.string().refine(isBackendAbsolutePath).optional(), timeoutSeconds: z.number().positive(),
+    stateDir: z.string().refine(isBackendAbsolutePath).optional(),
   }).safeParse(healthPayload(await response.json()));
   if (!parsed.success) throw new Error("Invalid health response");
   const health = parsed.data;
@@ -136,7 +136,7 @@ export async function connectTui(options: {
   store.setWorkspaceConfig({ llm: [], db: [], skill: [], kb: [], mcp: [] });
   store.startNewSession(randomUUID());
   store.setConnectionStatus("connected");
-  const client = new AguiClient(runtimeUrl, transport, (health.timeoutSeconds + 10) * 1000);
+  const client = new AguiClient(runtimeUrl, transport);
   try {
     await options.renderApp({
       client, datasourceId: undefined, initialDatasourceId: undefined, onExit: () => {},
