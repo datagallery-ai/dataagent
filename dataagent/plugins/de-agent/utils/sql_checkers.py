@@ -311,7 +311,7 @@ class SQLCheckerPipeline:
     async def _cleanup_round_temp_tables(self, candidate: dict[str, str]) -> None:
         """Clean scratch tables without replacing the verdict or swallowing cancellation."""
         try:
-            with dataops_settings(self.context):
+            with dataops_settings(self.context, "sql_checkers"):
                 job_ids = await dataops_validate_tool.cleanup_temp_tables(
                     list(candidate.values()),
                     context=self.context,
@@ -471,7 +471,7 @@ class SQLCheckerPipeline:
                 )
                 self._write_report()
                 try:
-                    with dataops_settings(self.context):
+                    with dataops_settings(self.context, "sql_checkers"):
                         result = await dataops_validate_tool.dataops_validate_sql_with_log_analysis(
                             candidate.get(kind, ""),
                             attempt=attempt,

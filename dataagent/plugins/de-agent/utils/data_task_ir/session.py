@@ -325,6 +325,33 @@ def collect_feedback(context, state):
             )
             known.add(feedback["reply_id"])
             changed = True
+    reviews = state.get("ir_caliber_feedback")
+    review = reviews.get(session["snapshot"].get("task_id")) if isinstance(reviews, dict) else None
+    if review is not None:
+        valid = (
+            isinstance(review, dict)
+            and isinstance(review.get("id"), str)
+            and bool(review["id"])
+            and isinstance(review.get("content"), str)
+            and bool(review["content"].strip())
+            and type(review.get("query_index")) is int
+            and review["query_index"] >= 0
+        )
+        if not valid:
+            logger.warning(
+                "Ignoring malformed IR caliber feedback; continuing other feedback collection"
+            )
+        elif review["id"] not in known:
+            session["feedback"].append(
+                {
+                    "content": review["content"],
+                    "query_index": review["query_index"],
+                    "turn_id": session["turn_id"],
+                    "tool_call_id": review["id"],
+                }
+            )
+            known.add(review["id"])
+            changed = True
     clarification = state.get("ir_clarification", {})
     if clarification.get("task_id") == session["snapshot"].get("task_id"):
         known = {item.get("tool_call_id") for item in session["feedback"]}

@@ -127,10 +127,30 @@ uv run pytest tests/test_de_agent_live.py -q
 - !677、!681：IR 模板升级到 1.2.0，增加关联键/统计主体、透传/序列与小时分区语义检查；用户明确拒绝的数据源在本会话后续检索中被过滤，schema 对照仍允许并附拒绝注记。口径复核通过原生 HITL policy 执行，不依赖旧 Flex auto resolver。
 - !648、!649：metadata-recall 默认温度 0.4，使用独立模型副本；新增会话 outputs 内的 `rename_file`，拒绝路径越界及覆盖。
 
-IR 与交付约束按任务类型配置：`plugins.config.de-agent.data_task_ir.semantic_check_policy` 为 `warn`（默认）或 `enforce`；`enable_ir_caliber_review: true` 开启生成 SQL 前的一次口径复核。`plugins.config.de-agent.delivery.require_sql_pair: true` 开启成对 SQL 交付检查；`task_wall_budget_seconds`、`max_model_calls` 非零时开启对应预算收口。预算使用会话输出目录的任务标记；交付检查最多补充一轮模型请求，不会无限阻止结束。这些强制交付选项默认关闭，命名、查重或解释类任务可保持关闭。
+IR 按任务类型配置：`plugins.config.de-agent.data_task_ir.semantic_check_policy` 为 `warn`（默认）或 `enforce`；`enable_ir_caliber_review: true` 开启生成 SQL 前的一次口径复核。交付守卫沿用旧版启用条件：本插件 `.plugin.yaml` 的 `hitl.enabled` 和 `hitl.hitl_auto_resolve` 同时为 `true` 时自动启用，不再提供 `delivery.require_sql_pair` 开关。守卫在模型准备结束时核对每个 `create_*` / `alter_*` 的配套写入脚本（支持 `insert_*` / `modified_insert_*`），排除空文件、仅注释/分号的 SQL，并核对用户已确认源表是否用于交付 SQL。两类问题共用每会话输出工作区最多两次拦截计数，追问或重建上下文不重置，达到上限后放行；人工 HITL 或关闭 HITL 时跳过交付守卫。`delivery.task_wall_budget_seconds`、`max_model_calls` 非零时单独开启预算收口提醒，不受上述 HITL 条件影响。
 
 metadata-recall 的模型槽位和温度在 `subagents/metadata-recall.yaml` 的 `model`、`temperature` 中声明；普通子 Agent 也支持这两个可选字段。它们不改变根 Agent 或其他子 Agent 的模型。修改内置声明后，现有持久化 runtime 需要刷新扩展才能接入新资源。
 
+
+## DataTaskIR 配置迁移
+
+以下对照旧版 `runtime/dataagent/dataagent/core/flex/examples/deagent_config.yaml` 的 `DATA_TASK_IR`。业务参数默认值列在 `.plugin.yaml` 的 `params.data_task_ir`，实例覆盖写在 `plugins.config.de-agent.data_task_ir`；HITL 策略参数写在插件 `.plugin.yaml` 的 `hitl.policies`，不能混入业务参数。
+
+| 旧版参数 | 新版位置、默认值与差异 |
+| --- | --- |
+| `refresh_policy` | `data_task_ir.refresh_policy: eager`；可选 `on_consume`。旧计划工具 hook 改为原生 `write_todos` 与消费者边界刷新。 |
+| `failure_policy` | `data_task_ir.failure_policy: fallback_without_ir`；可选 `strict`，刷新失败时阻断消费者。 |
+| `consistency_policy` | `data_task_ir.consistency_policy: warn`；可选 `enforce`，一致性问题进入修复/阻断。 |
+| `semantic_check_policy` | `data_task_ir.semantic_check_policy: warn`；可选 `enforce`，确定性语义问题即使一致性策略为 `warn` 也会阻断。 |
+| `enable_ir_hitl: true` | `data_task_ir.enable_ir_hitl: true`；沿用旧版总开关，设为 `false` 同时关闭逐项澄清和整体口径复核，保留 IR 提取、上下文注入及其他 HITL。启用仍需 IR、插件 HITL 开启并装配对应策略。 |
+| `hitl_blocking_fields` | `ir_question_guard.params.hitl_blocking_fields`；默认 `[identity, sources, time_context, output_features]`，另支持 `pipeline`、`sequence`。仅未确认且有问题的白名单字段参与澄清。 |
+| `hitl_max_same_fingerprint_asks` | `ir_question_guard.params.hitl_max_same_fingerprint_asks: 2`。 |
+| `hitl_max_same_field_asks` | `ir_question_guard.params.hitl_max_same_field_asks: 2`；新版已收到显式回答的字段会先排除，不因增加上限而自动重复追问。 |
+| `hitl_question_guard_max_fires` | `ir_question_guard.params.hitl_question_guard_max_fires: 2`；与策略 `budget: 8` 取更低上限，耗尽后按已确认口径 best-effort 消费。策略预算与自动答复预算 `hitl.hitl_budget` 分开。 |
+| `enable_ir_caliber_review` | `data_task_ir.enable_ir_caliber_review: false`；开启还需 IR、HITL、`enable_ir_hitl` 启用并保留 `ir_caliber_review` 策略。 |
+| `hitl_caliber_review_max_fires: 1` | `data_task_ir.hitl_caliber_review_max_fires: 1`；限制每个 IR 任务的最终检视 HITL 触发次数。非法值回退为 1，小于 1 按 1 处理。达到上限不再触发；收到一次回答也会提前完成，设为 3 不代表连续复核三轮。新版暂停等待回答，恢复重放不重复计数。 |
+
+新版 IR 默认关闭，`data_task_ir.enabled: true` 替代旧版成对装配 `create_ir` / `update_ir`，不能仅复制旧 `DATA_TASK_IR` 段就视为启用。其余新版调参也已列在 `.plugin.yaml`：`model: primary`、`max_concurrency: 8`、`completion_batch_size: 1`、`concise_rationale: false`、`compact_json: false`、`field_order: template`、`semantic_field_reuse: false`。新增原生会话参数 `multi_turn: true` 控制任务多轮继承，`evidence_ttl_seconds: 86400` 控制继承证据的有效时长（秒）。上述声明保留现有运行默认值；`enable_ir_hitl` 未配置时默认 `true`。配置开关使用 YAML 布尔值 `true` / `false`。
 
 ## HITL 自动答复
 
@@ -162,3 +182,29 @@ hitl:
 自动答复规则和 Prompt 迁移自 `main_legacy@7b2abeff`，保留程序化优先、复合问题补答、模型兜底、假确认纠正和标识符防泄露。模型使用宿主的 primary 槽位及其网络超时。源表确认和拒绝台账写入当前会话输出目录，拒绝记录同时接入当前召回过滤。
 
 索引路径配置缺失或不存在会在装配时失败；没有匹配项、无法生成答案或普通服务异常则自动返回旧版降级答复。取消和图控制流异常正常传播。自动结果与模式选择通过 checkpoint 任务记录，恢复时复用；handler 只接收答案，人工和自动共用同一恢复逻辑。`hitl_answers` 记录来源、答复方式和原因，作为私有状态不向模型暴露 golden 路径或 SQL。
+
+
+## DataOps 工具独立配置
+
+连接、环境、认证与执行基础参数继续位于 `plugins.config.de-agent.dataops`，由探查、试算和数据校验共用。业务参数恢复按工具独立配置：
+
+```yaml
+plugins:
+  config:
+    de-agent:
+      trial_compute_table:
+        model: primary
+        enable_thinking: false
+        quality_check:
+          sample_size: 1000
+      dataops_validate_data:
+        model: primary
+        enable_thinking: false
+        quality_check:
+          sample_size: 10000
+          self_correct_max_rounds: 3
+```
+
+完整默认参数（包括字段规则、六项阈值、流程采样、自修正配置）分别列于 `.plugin.yaml` 的两个同名段。实例配置分别覆盖，代码默认值和原有容错保持。数据校验内部调用试算以及每一轮修正复检始终使用 `dataops_validate_data` 配置，不读取独立试算工具的业务参数。
+
+迁移已有配置时，将原 `dataops.quality_check`、`dataops.model` 和 `dataops.enable_thinking` 移到两个工具段，按需分别填写；旧共享业务段不再作为回退。不要移动公共 MCP URL、认证或环境参数。`dataops_probe_table` 不新增配置段，仍通过调用参数控制采样量和超时；旧 `default_sample_size` 并未实际读取，不新增该功能。

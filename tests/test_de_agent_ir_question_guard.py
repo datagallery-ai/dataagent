@@ -168,9 +168,13 @@ async def test_trigger_filters_and_caps(domain, setting):
         assert len(domain[-1]) == refresh_count, "disabled IR must not run extraction"
 
 
-async def test_ir_guard_uses_policy_registration_instead_of_the_legacy_enable_flag(domain):
-    cls, _, options, _, host, _ = domain
+async def test_ir_hitl_switch_disables_clarification_without_disabling_ir(domain):
+    cls, module, options, _, host, refreshes = domain
     options["enable_ir_hitl"] = False
+    assert not (await cls().trigger_policy(ctx(host), params={})).triggered
+    assert not refreshes
+    assert module["core"].ir_enabled(host)
+    options["enable_ir_hitl"] = True
     assert (await cls().trigger_policy(ctx(host), params={})).triggered
 
 
@@ -191,17 +195,19 @@ async def test_ir_hitl_settings_are_not_read_from_business_config(domain):
 
 
 @pytest.mark.parametrize(
-    "enabled,include_policy,expected",
+    "enabled,include_policy,ir_hitl,expected",
     [
-        (True, True, True),
-        (True, False, False),
-        (False, True, False),
+        (True, True, True, True),
+        (True, False, True, False),
+        (False, True, True, False),
+        (True, True, False, False),
     ],
 )
 async def test_ir_guard_is_controlled_by_policy_registration(
-    domain, enabled, include_policy, expected
+    domain, enabled, include_policy, ir_hitl, expected
 ):
-    cls, _, _, _, host, _ = domain
+    cls, _, options, _, host, _ = domain
+    options["enable_ir_hitl"] = ir_hitl
     policy = {
         "id": "ir_question_guard",
         "at": "after_model",
@@ -290,3 +296,38 @@ def test_completion_guard_reply_is_collected_once_as_raw_feedback(domain, monkey
     session_module.collect_feedback(host, state)
     assert len(writes) == 1
     assert session["feedback"][0]["content"] == "仅统计 user_id"
+
+
+async def test_questions_follow_priority_and_hide_raw_diagnostics(domain):
+    cls, _, _, cache, host, _ = domain
+    cache["ir_field_values"] = [
+        {
+            "field_id": "sources",
+            "unresolved": ["sources.internal.path"],
+            "question": "使用哪张表？",
+        },
+        {
+            "field_id": "identity",
+            "unresolved": ["identity.components.secret"],
+            "question": "user_id还是device_id？",
+        },
+    ]
+    guard = cls()
+    first = await guard.trigger_policy(ctx(host), params={})
+    assert [q["field_id"] for q in first.payload["queue"]] == ["identity"]
+    question = guard.interaction_builder(replace(ctx(host), decision=first), params={}).question
+    assert "secret" not in question and "identity.components" not in question
+    assert "可选：" in question
+    assert not cache["ir_hitl_best_effort"]
+    state = {
+        "ir_clarification": {
+            "task_id": "task1",
+            "turns": 1,
+            "fields": {"identity": 1},
+            "fingerprints": {},
+            "answers": [],
+        }
+    }
+    second = await guard.trigger_policy(ctx(host, state=state), params={})
+    assert [q["field_id"] for q in second.payload["queue"]] == ["sources"]
+    assert not cache["ir_hitl_best_effort"]

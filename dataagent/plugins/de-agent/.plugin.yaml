@@ -80,8 +80,9 @@ hooks:
   before_agent:
   - entrypoint: hooks/ir.py:prepare_turn
   after_model:
-  - entrypoint: hooks/delivery.py:require_pair
+  - entrypoint: hooks/delivery.py:delivery_guard
   before_model:
+  - entrypoint: hooks/delivery.py:selection_feedback
   - entrypoint: hooks/delivery.py:deadline
   - entrypoint: hooks/ir.py:prepare_context
 hitl:
@@ -98,15 +99,18 @@ hitl:
     handler: hitl/completion_guards.py:TextQuestionGuard
     params:
       text_question_max_fires: 2
+  # Requires data_task_ir.enable_ir_hitl and hitl.enabled.
   - id: ir_question_guard
     version: '1'
     at: after_model
     handler: hitl/ir_question_guard.py:IRQuestionGuard
     params:
-      budget: 8
+      budget: 8  # IR clarification cap; separate from hitl.hitl_budget (auto answers).
+      # Migrated from legacy DATA_TASK_IR (same names and defaults).
       hitl_question_guard_max_fires: 2
       hitl_max_same_fingerprint_asks: 2
       hitl_max_same_field_asks: 2
+      # Other supported fields: pipeline / sequence; unresolved + question required.
       hitl_blocking_fields:
       - identity
       - sources
@@ -114,6 +118,8 @@ hitl:
       - output_features
       consumerTools:
       - de-agent__check_and_repair_sql
+  # Requires data_task_ir.enable_ir_hitl, enable_ir_caliber_review and hitl.enabled.
+  # Also bounded by data_task_ir.hitl_caliber_review_max_fires.
   - id: ir_caliber_review
     version: '1'
     at: after_model
@@ -135,30 +141,56 @@ params:
     special_type_value: 特殊词根
     llm_model: primary
   data_task_ir:
-    enabled: false
+    enabled: true
     model: primary
+    # eager: refresh after write_todos; on_consume: refresh before IR consumers.
     refresh_policy: eager
+    # fallback_without_ir: continue without IR on refresh failure; strict: block.
+    failure_policy: fallback_without_ir
+    # warn: consume with consistency diagnostics; enforce: repair / block.
+    consistency_policy: warn
     max_concurrency: 8
     completion_batch_size: 1
     concise_rationale: false
     compact_json: false
     field_order: template
     semantic_field_reuse: false
+    # enforce also blocks deterministic semantic errors when consistency_policy=warn.
     semantic_check_policy: warn
+    # Native session settings (not present in legacy DATA_TASK_IR example).
+    multi_turn: true
+    evidence_ttl_seconds: 86400
+    # Legacy IR -> HITL master switch: clarification AND caliber review.
+    # false retains IR extraction / context injection and other HITL policies.
+    enable_ir_hitl: true
     enable_ir_caliber_review: false
+    # Maximum review HITL triggers per IR task; any reply completes review early.
+    hitl_caliber_review_max_fires: 1
+    # Clarification limits / blocking fields moved to hitl.policies above.
   delivery:
-    require_sql_pair: false
     task_wall_budget_seconds: 0
     max_model_calls: 0
     forcing_window_seconds: 60
     iteration_window: 2
+  # Shared DataOps transport and execution configuration (all three tools).
   dataops:
     enabled: true
-    model: primary
     timeout_s: 3600
     poll_interval_ms: 30000
     drop_before_create: true
-    auto_trial_compute: true
+    # Optional process-environment fallbacks; uncomment to override explicitly.
+    # environment: integration  # DATAOPS_ENV; default integration
+    # integration_url: ""       # DATAOPS_MCP_URL; default empty
+    # url: ""                   # DATAOPS_MCP_URL; default empty
+    # authorization: ""         # DATAOPS_AUTHORIZATION; default empty
+    # request_timeout_seconds: 300  # DATAOPS_MCP_TIMEOUT; default 300
+    # exec_user: ""             # DATAOPS_EXEC_USER / runtime user
+    # table_suffix: ""          # default empty
+    # disable_temp_cleanup: false  # DATAOPS_DISABLE_TEMP_CLEANUP
+  # Independent business settings; neither tool inherits from the other.
+  trial_compute_table:
+    model: primary
+    enable_thinking: false
     quality_check:
       enabled: true
       checks:
@@ -166,15 +198,108 @@ params:
       - single_value_ratio
       - outlier_ratio
       - row_count
+      correctness_checks:
+      - pk_duplicate_rate
+      - negative_count
       sample_size: 10000
+      partition_col: pt_d
       thresholds:
         null_rate_threshold: 0.8
         single_value_threshold: 0.95
         outlier_ratio_threshold: 0.0
         row_count_threshold: 1
+        pk_duplicate_rate_threshold: 0.0
+        negative_count_threshold: 0.0
+      exclude_fields:
+      - pt_d
+      - pt
+      - pt_h
+      - create_time
+      - update_time
+      - modify_time
+      - id
+      - uuid
+      - udid
+      - guid
+      - row_key
+      ratio_fields: []
       ratio_field_patterns:
       - ratio
+      primary_key_columns: []
+      count_fields: []
+      count_field_patterns:
+      - cnt
+      - count
+      - _num
+      - times
+      - _times
+      negative_exclude_patterns:
+      - diff
+      - delta
+      - change
+      - chg
+      common_sense_sample_size: 20
+      reconcile_sample_size: 3
+      relative_tolerance: 0.000001
+      absolute_tolerance: 0.000000001
+      self_correct_enabled: true
+      self_correct_max_rounds: 3
+  dataops_validate_data:
+    model: primary
     enable_thinking: false
+    quality_check:
+      enabled: true
+      checks:
+      - null_rate
+      - single_value_ratio
+      - outlier_ratio
+      - row_count
+      correctness_checks:
+      - pk_duplicate_rate
+      - negative_count
+      sample_size: 10000
+      partition_col: pt_d
+      thresholds:
+        null_rate_threshold: 0.8
+        single_value_threshold: 0.95
+        outlier_ratio_threshold: 0.0
+        row_count_threshold: 1
+        pk_duplicate_rate_threshold: 0.0
+        negative_count_threshold: 0.0
+      exclude_fields:
+      - pt_d
+      - pt
+      - pt_h
+      - create_time
+      - update_time
+      - modify_time
+      - id
+      - uuid
+      - udid
+      - guid
+      - row_key
+      ratio_fields: []
+      ratio_field_patterns:
+      - ratio
+      primary_key_columns: []
+      count_fields: []
+      count_field_patterns:
+      - cnt
+      - count
+      - _num
+      - times
+      - _times
+      negative_exclude_patterns:
+      - diff
+      - delta
+      - change
+      - chg
+      common_sense_sample_size: 20
+      reconcile_sample_size: 3
+      relative_tolerance: 0.000001
+      absolute_tolerance: 0.000000001
+      self_correct_enabled: true
+      self_correct_max_rounds: 3
   sql_checkers:
     model: primary
     max_model_calls: 6

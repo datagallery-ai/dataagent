@@ -49,6 +49,7 @@ from typing import Any
 
 from dataagent import AgentContext
 from utils.dataops_correctness_flow import resolve_llm
+from utils.dataops_mcp import dataops_settings
 from utils.dataops_quality_check import (
     _SCOPE_TABLE,
     format_flow_note,
@@ -60,10 +61,19 @@ from utils.dataops_quality_report_format import (
     render_fixed_report,
 )
 from utils.dataops_self_correct import run_self_correct
+from utils.dataops_sql_identifiers import (
+    UnsafeIdentifierError,
+    quote_table,
+    validate_partition_filter,
+)
 from utils.dataops_table_schema import (
     SchemaResolutionError,
+    UserFieldError,
     exclude_columns,
+    extract_ddl_target_table,
     fetch_semantic_columns,
+    fetch_semantic_primary_key_columns,
+    resolve_columns,
 )
 from utils.dataops_trial_compute_tool import trial_compute_table
 from utils.validation_model import validation_llm_kwargs
@@ -96,6 +106,8 @@ async def validate_data(
     target_table: str = "",
     dml_path: str | None = None,
     partition_filter: str = "",
+    fields: list[str] | None = None,
+    ddl: str = "",
     context: AgentContext,
 ) -> dict[str, Any]:
     """对一份交付物做**试算 + 数据正确性校验**（必要时自修正）。
@@ -113,6 +125,14 @@ async def validate_data(
             直连真实目标表的兜底路径生效** —— 试算链路查的是临时表，里面
             只有本次试算的数据，不需要（也不能）加分区过滤。留空时直连模式
             查「一周之前」那一天。
+        fields: **显式指定**要校验的字段名列表（如 ``["udid", "pay_cnt_7d"]``）。
+            **元数据里查不到这张表时的兜底** —— 用户亲眼看着这张表，直接把
+            字段告诉工具就能做校验，不必等元数据同步。
+            只在**直连兜底路径**生效（试算链路的字段来自交付物的 SELECT 投影）。
+            也接受逗号/空格分隔的字符串。
+        ddl: 建表 DDL（如 ``CREATE TABLE biads.x (a STRING, b BIGINT)``）。
+            提供它就等于同时给了**字段名 + 列类型 + 分区列** —— 比只给
+            ``fields`` 更完整（列类型决定判空写法）。同样只在直连兜底路径生效。
         context: 工具执行上下文。
 
     Returns:
@@ -120,16 +140,18 @@ async def validate_data(
         ``skipped``、``reason``、``quality_check``、``markdown`` 等。
     """
     try:
-        return await _run_validation(
-            sql=sql,
-            sql_file_path=sql_file_path,
-            target_table=target_table,
-            dml_path=dml_path,
-            partition_filter=partition_filter,
-            context=context,
-        )
+        with dataops_settings(context, "dataops_validate_data"):
+            return await _run_validation(
+                sql=sql,
+                sql_file_path=sql_file_path,
+                target_table=target_table,
+                dml_path=dml_path,
+                partition_filter=partition_filter,
+                fields=fields,
+                ddl=ddl,
+                context=context,
+            )
     except Exception as exc:  # noqa: BLE001
-        # 本工具的契约是**永不抛异常** —— 校验挂了也要变成友好结论。
         logger.warning(f"[validate_data] validation failed: {exc!r}")
         return _fmt(
             f"{_REPORT_PREFIX}数据校验执行失败：{exc}。本次未产出质量结论。",
@@ -151,17 +173,14 @@ async def _run_validation(
     target_table: str,
     dml_path: str | None,
     partition_filter: str,
+    fields: list[str] | None,
+    ddl: str,
     context: AgentContext,
 ) -> dict[str, Any]:
     """试算 + 校验 + 自修正的主流程。"""
-    # --- 0) 定位交付物 ---------------------------------------------------
-    resolved_path, inline_sql = _resolve_dml_path(
-        dml_path=dml_path,
-        sql_file_path=sql_file_path,
-        sql=sql,
-        runtime=context,
+    (resolved_path, inline_sql) = _resolve_dml_path(
+        dml_path=dml_path, sql_file_path=sql_file_path, sql=sql, runtime=context
     )
-
     if resolved_path is not None:
         try:
             sql_text = resolved_path.read_text(encoding="utf-8").strip()
@@ -180,76 +199,45 @@ async def _run_validation(
         if not sql_text:
             return _fmt(
                 f"{_REPORT_PREFIX}交付物内容为空，没有可校验的 SQL。",
-                {
-                    "ok": True,
-                    "skipped": True,
-                    "reason": "empty_sql",
-                    "warnings": [],
-                    "details": {},
-                },
+                {"ok": True, "skipped": True, "reason": "empty_sql", "warnings": [], "details": {}},
             )
     else:
         sql_text = inline_sql
         if not sql_text:
-            # --- 兜底：workspace 里没有交付物，但用户给了表名 ----------------
-            # 只知道表名 → 没有「这份交付物」可试算 → 走**直连真实目标表**
-            # 的校验路径（只读，不建表不插入）。
-            if target_table.strip():
+            if target_table.strip() or fields or ddl:
                 return await _validate_direct_table(
                     target_table=target_table.strip(),
                     partition_filter=partition_filter,
+                    fields=fields,
+                    ddl=ddl,
                     context=context,
                 )
             return _fmt(
-                f"{_REPORT_PREFIX}未找到可校验的交付物，已跳过。"
-                "请先完成 SQL 交付（workspace 里要有 `insert_*.sql`），"
-                "或显式传入 `dml_path` / `sql_file_path` / `target_table`。",
-                {
-                    "ok": True,
-                    "skipped": True,
-                    "reason": "no_dml",
-                    "warnings": [],
-                    "details": {},
-                },
+                f"{_REPORT_PREFIX}未找到可校验的交付物，已跳过。请先完成 SQL 交付（workspace 里要有 `insert_*.sql`），或显式传入 `dml_path` / `sql_file_path` / `target_table`。",
+                {"ok": True, "skipped": True, "reason": "no_dml", "warnings": [], "details": {}},
             )
-
-    # --- 1) 试算 + 校验 --------------------------------------------------
     result = await _invoke_trial_compute(
-        sql=sql_text,
-        target_table=target_table or _guess_target_table(sql_text),
-        context=context,
+        sql=sql_text, target_table=target_table or _guess_target_table(sql_text), context=context
     )
-
-    # --- 2) 自修正闭环 ---------------------------------------------------
-    # 自修正要**写回交付文件** —— 没有文件就没有底稿可改，自修正会被跳过
-    # （报告里会注明「自修正未执行」，不会伪装成修好了）。
     if resolved_path is not None:
         result = await _maybe_self_correct(
-            dml_path=resolved_path,
-            original_sql=sql_text,
-            result=result,
-            context=context,
+            dml_path=resolved_path, original_sql=sql_text, result=result, context=context
         )
     else:
         _mark_self_correct_unavailable(result)
-
-    # --- 3) 落盘 ---------------------------------------------------------
     workspace = _resolve_workspace(context)
     persisted = (
         _persist_quality_report(workspace=workspace, result=result)
         if workspace is not None
         else None
     )
-
-    # --- 4) 渲染 ---------------------------------------------------------
     report = _render_report(result=result)
     if persisted is not None:
         report = f"{report}\n\n（校验结论已落盘：`{persisted}`，可据此复核）"
-
     return _fmt(
         report,
         {
-            "ok": bool(result.get("passed")) and not _has_error_violations(result),
+            "ok": bool(result.get("passed")) and (not _has_error_violations(result)),
             "skipped": bool(result.get("skipped")),
             "reason": result.get("reason") or "",
             "target_table": result.get("target_table"),
@@ -261,7 +249,6 @@ async def _run_validation(
             "table_metrics": (result.get("quality_check") or {}).get("table_metrics") or {},
             "skipped_checks": (result.get("quality_check") or {}).get("skipped_checks") or [],
             "failed_checks": (result.get("quality_check") or {}).get("failed_checks") or [],
-            # 空表 → 字段级校验是空跑 → 必须要求人工复核（阻断交付）。
             "needs_manual_review": bool(result.get("needs_manual_review"))
             or _has_error_violations(result),
             "persisted_report": str(persisted) if persisted else None,
@@ -298,6 +285,8 @@ async def _validate_direct_table(
     *,
     target_table: str,
     partition_filter: str,
+    fields: list[str] | None = None,
+    ddl: str = "",
     context: AgentContext,
 ) -> dict[str, Any]:
     """直连真实目标表做只读校验（兜底路径）。
@@ -305,13 +294,45 @@ async def _validate_direct_table(
     **只读**：不建表、不插入、不删表、不改真实数据。
     """
     config = resolve_config(context)
-
-    # --- 字段解析：只有表名 → 走 semantic 元数据 -------------------------
+    if not target_table.strip() and ddl.strip():
+        target_table = extract_ddl_target_table(ddl) or ""
+    if not target_table.strip():
+        return _fmt(
+            f"{_REPORT_PREFIX}缺少目标表名，无法直连校验，已跳过。请传入 `target_table`（形如 `db.table`）；若只提供了 DDL，请确保 DDL 里写的是带库名的表名。",
+            {
+                "ok": True,
+                "skipped": True,
+                "reason": "missing_target_table",
+                "target_table": target_table,
+                "warnings": [],
+                "details": {},
+            },
+        )
     try:
-        fields, column_types = fetch_semantic_columns(target_table, context=context)
+        (resolved_fields, column_types, semantic_primary_keys, source) = resolve_columns(
+            target_table=target_table,
+            user_fields=fields,
+            ddl_sql=ddl,
+            context=context,
+            semantic_columns_fetcher=fetch_semantic_columns,
+            semantic_primary_keys_fetcher=fetch_semantic_primary_key_columns,
+        )
+    except UserFieldError as exc:
+        return _fmt(
+            f"{_REPORT_PREFIX}{exc}",
+            {
+                "ok": True,
+                "skipped": True,
+                "reason": "invalid_fields",
+                "target_table": target_table,
+                "error": str(exc),
+                "warnings": [],
+                "details": {},
+            },
+        )
     except SchemaResolutionError as exc:
         return _fmt(
-            f"{_REPORT_PREFIX}{exc} 请提供 `insert_*.sql` 或建表 DDL 以便校验交付物。",
+            f"{_REPORT_PREFIX}{exc} 请提供 `insert_*.sql` 或建表 DDL 以便校验交付物；也可以直接用 `fields` 列出这张表的字段名（即使元数据里查不到这张表）。",
             {
                 "ok": True,
                 "skipped": True,
@@ -323,8 +344,7 @@ async def _validate_direct_table(
             },
         )
     except Exception as exc:  # noqa: BLE001
-        # 本工具的契约是**永不抛异常**。
-        logger.warning(f"[validate_data] semantic column lookup failed: {exc!r}")
+        logger.warning(f"[validate_data] column lookup failed: {exc!r}")
         return _fmt(
             f"{_REPORT_PREFIX}查询表 `{target_table}` 的字段元数据时发生未预期的错误：{exc}。",
             {
@@ -337,17 +357,12 @@ async def _validate_direct_table(
                 "details": {},
             },
         )
-
-    # 排除名单只影响「覆盖率统计」的字段集 —— **主键匹配要用未排除的字段**
-    # （``udid`` / ``id`` 这些恰恰经常就是主键本身）。
-    unexcluded_fields = list(fields)
-    fields = exclude_columns(fields, config.exclude_fields)
-    # 表级校验（数据行数）不依赖字段 —— 字段解析不出来时它仍然可以跑。
-    has_table_checker = any(c.scope == _SCOPE_TABLE for c in config.checkers)
-    if not fields and not has_table_checker:
+    unexcluded_fields = list(resolved_fields)
+    resolved_fields = exclude_columns(resolved_fields, config.exclude_fields)
+    has_table_checker = any((c.scope == _SCOPE_TABLE for c in config.checkers))
+    if not resolved_fields and (not has_table_checker):
         return _fmt(
-            f"{_REPORT_PREFIX}无法解析出可校验的字段，已跳过。"
-            "请确认输入里有具名的输出列，或换一张字段更明确的表。",
+            f"{_REPORT_PREFIX}无法解析出可校验的字段，已跳过。请确认输入里有具名的输出列，或换一张字段更明确的表。",
             {
                 "ok": True,
                 "skipped": True,
@@ -357,22 +372,36 @@ async def _validate_direct_table(
                 "details": {},
             },
         )
-
-    # --- 直连校验（只读） -------------------------------------------------
+    invalid_reason = "invalid_target_table"
+    try:
+        quote_table(target_table)
+        invalid_reason = "invalid_partition_filter"
+        safe_partition_filter = validate_partition_filter(partition_filter)
+    except UnsafeIdentifierError as exc:
+        return _fmt(
+            f"{_REPORT_PREFIX}{exc}",
+            {
+                "ok": True,
+                "skipped": True,
+                "reason": invalid_reason,
+                "target_table": target_table,
+                "error": str(exc),
+                "warnings": [],
+                "details": {},
+            },
+        )
     result = await run_quality_check(
         "",
         context=context,
         config=config,
         direct_table=target_table,
-        partition_filter=partition_filter or None,
-        # 空的字段列表也是「显式指定」—— 表级校验项（数据行数）仍要跑。
-        fields=fields,
+        partition_filter=safe_partition_filter or None,
+        fields=resolved_fields,
         column_types=column_types,
-        # 主键匹配用「未排除」的字段集（与试算链路同一口径）。
         unexcluded_fields=unexcluded_fields,
-        # semantic 元数据里的主键标记 —— 直连模式没有 DDL、没有 IR 声明，
-        # 这是**唯一**能拿到主键的来源（不传 → 主键重复率与回源比对整项跳过）。
-        # 查不到时由校验器内部兜底（按 ``direct_table`` 再查一次）。
+        semantic_primary_keys=semantic_primary_keys,
+        ddl_sql=ddl,
+        field_source=source,
     )
     if result is None:
         return _fmt(
@@ -386,9 +415,7 @@ async def _validate_direct_table(
                 "details": {},
             },
         )
-
     if not result.get("sampled", True):
-        # 校验没跑起来 —— 不能报成「全部通过」，也不能报成「0 处告警」。
         reason = result.get("error") or "未知原因"
         return _fmt(
             f"{_REPORT_PREFIX}数据验证未能执行（{reason}），本次未产出质量结论。",
@@ -402,13 +429,11 @@ async def _validate_direct_table(
                 "details": {},
             },
         )
-
     report = _render_direct_report(result=result, target_table=target_table)
-
     return _fmt(
         report,
         {
-            "ok": bool(result.get("ok")) and not _has_error_violations(result),
+            "ok": bool(result.get("ok")) and (not _has_error_violations(result)),
             "skipped": False,
             "reason": "",
             "target_table": target_table,
@@ -1077,18 +1102,29 @@ def _render_summary_samples(quality: dict[str, Any]) -> list[str]:
     看出「常识检测 / 回源比对这两项到底跑没跑」。标题在，结论和抽样行在，
     截断窗口里就完整了。
     """
+    lines: list[str] = []
+    examples = quality.get("check_examples") or {}
+    if isinstance(examples, dict) and examples:
+        lines.append("各校验项实际查出来的值：")
+        for name, item in examples.items():
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or name)
+            summary = str(item.get("summary") or "").strip()
+            if summary:
+                lines.append(f"- {label}：{summary}")
+            sample_text = str(item.get("sample_text") or "").strip()
+            if sample_text:
+                lines.append(f"  {label}抽样明细：{sample_text}")
     flow_notes = quality.get("flow_notes") or {}
     if not isinstance(flow_notes, dict) or not flow_notes:
-        return []
-
-    lines: list[str] = ["流程型校验明细："]
+        return lines
+    lines.append("流程型校验明细：")
     for name, notes in flow_notes.items():
         if not isinstance(notes, dict):
             continue
         label = _FLOW_CHECK_LABELS.get(str(name), str(name))
         lines.append(f"- {label}：{format_flow_note(notes)}")
-
-    # 每条流程型校验的抽样行 —— 结论后面紧跟数据。
     for name, notes in flow_notes.items():
         if not isinstance(notes, dict):
             continue
@@ -1103,8 +1139,6 @@ def _render_summary_samples(quality: dict[str, Any]) -> list[str]:
         remaining = len(rows) - _SUMMARY_SAMPLE_ROWS
         if remaining > 0:
             lines.append(f"- （另有 {remaining} 行未展示）")
-
-    # 统一口径的样本 —— 覆盖全部字段（含主键）。
     sample_rows = quality.get("sample_rows") or []
     if isinstance(sample_rows, list) and sample_rows:
         lines.append(f"数据示例（共 {len(sample_rows)} 行）：")

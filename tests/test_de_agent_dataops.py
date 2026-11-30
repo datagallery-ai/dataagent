@@ -36,7 +36,18 @@ def runtime(tmp_path, **config):
     return SimpleNamespace(
         context=SimpleNamespace(
             session=SimpleNamespace(outputs=tmp_path),
-            get_plugin_config=lambda _: {"dataops": config},
+            get_plugin_config=lambda _: {
+                "dataops": {
+                    key: value
+                    for key, value in config.items()
+                    if key not in {"quality_check", "model", "enable_thinking"}
+                },
+                "trial_compute_table": {
+                    key: value
+                    for key, value in config.items()
+                    if key in {"quality_check", "model", "enable_thinking"}
+                },
+            },
         ),
         state={"messages": [HumanMessage(content="requirement", id="turn1")]},
     )

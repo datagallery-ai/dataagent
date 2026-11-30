@@ -41,7 +41,7 @@ async def dataops_probe_table(
     partition_filter accepts only pt_d='YYYYMMDD'; omit it to use seven days ago.
     Do not pass scheduler placeholders. Failure does not prove that a table is absent.
     """
-    with dataops_settings(runtime.context) as context:
+    with dataops_settings(runtime.context, "dataops_probe_table") as context:
         if dataops_options(context).get("enabled", True) is False:
             return {"ok": False, "skipped": True, "reason": "dataops_disabled", "table": table}
         try:
@@ -69,7 +69,7 @@ async def trial_compute_table(
     dml_path identifies a session output file. Uses the delivered CREATE artifact
     and a partition from seven days ago. Quality warnings do not block delivery.
     """
-    with dataops_settings(runtime.context) as context:
+    with dataops_settings(runtime.context, "trial_compute_table") as context:
         if dataops_options(context).get("enabled", True) is False:
             return {"passed": False, "skipped": True, "reason": "dataops_disabled"}
         try:
@@ -91,13 +91,15 @@ async def dataops_validate_data(
     target_table: str = "",
     partition_filter: str = "",
     dml_path: str | None = None,
+    fields: list[str] | None = None,
+    ddl: str = "",
 ) -> dict:
     """Validate an INSERT deliverable with scratch-table trial and quality checks.
 
     May repair the session INSERT artifact after complete rechecks. Prefer dml_path
-    or sql_file_path. A target table alone uses read-only metadata-based checks.
+    or sql_file_path. A target table alone uses read-only checks; fields/ddl can supply schema when metadata is unavailable.
     """
-    with dataops_settings(runtime.context) as context:
+    with dataops_settings(runtime.context, "dataops_validate_data") as context:
         if dataops_options(context).get("enabled", True) is False:
             return {"ok": False, "skipped": True, "reason": "dataops_disabled"}
         try:
@@ -111,5 +113,7 @@ async def dataops_validate_data(
             dml_path=dml,
             target_table=target_table,
             partition_filter=partition_filter,
+            fields=fields,
+            ddl=ddl,
             context=context,
         )

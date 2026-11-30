@@ -2,43 +2,52 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from conftest import ScriptedModel
+import pytest
+from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.runnables import RunnableLambda
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
-from dataagent.config.declarations import HookSpec
+from dataagent.config.declarations import HITLConfig, HookSpec
 from dataagent.core.graph import create_deep_agent
-from dataagent.extensions.hitl import HITLContext
+from dataagent.extensions.hitl import HITLContext, HITLMiddleware
 from dataagent.extensions.hooks import compile_hook
 from dataagent.extensions.loading import PythonLoader
 
 ROOT = Path(__file__).resolve().parents[1] / "dataagent/plugins/de-agent"
 
 
-def host(tmp_path, config):
+def host(tmp_path, config, *, hitl_enabled=True, auto=False):
     cache = {}
     return SimpleNamespace(
         session=SimpleNamespace(outputs=tmp_path),
         get_plugin_config=lambda _: config,
+        get_plugin_hitl_config=lambda _: HITLConfig(enabled=hitl_enabled, hitl_auto_resolve=auto),
         get_plugin_state=lambda _: cache,
     )
 
 
-async def test_delivery_pair_replans_once_on_native_graph(tmp_path):
-    fn = PythonLoader().load(ROOT, "hooks/delivery.py:require_pair")
+async def test_delivery_guard_replans_twice_on_native_graph(tmp_path):
+    fn = PythonLoader().load(ROOT, "hooks/delivery.py:delivery_guard")
     mw = compile_hook(
-        HookSpec(event="after_model", entrypoint="hooks/delivery.py:require_pair"),
+        HookSpec(event="after_model", entrypoint="hooks/delivery.py:delivery_guard"),
         fn,
         name="delivery",
     )
     model = ScriptedModel(
-        responses=[AIMessage(content="done"), AIMessage(content="cannot deliver")]
+        responses=[
+            AIMessage(content="done"),
+            AIMessage(content="retry"),
+            AIMessage(content="cannot deliver"),
+        ]
     )
     graph = create_deep_agent(model=model, middleware=[mw])
     result = await graph.ainvoke(
         {"messages": [HumanMessage(content="开发特征")]},
-        context=host(tmp_path, {"delivery": {"require_sql_pair": True}}),
+        context=host(tmp_path, {}, auto=True),
     )
-    assert model.cursor == 2
+    assert model.cursor == 3
     assert result["messages"][-1].content == "cannot deliver"
 
 
@@ -63,7 +72,8 @@ def test_rejected_sources_are_session_scoped(tmp_path):
     assert filter_(host(other, {}), [{"table": "db.old"}]) == [{"table": "db.old"}]
 
 
-async def test_caliber_review_is_once_per_ir_task(tmp_path, monkeypatch):
+@pytest.mark.parametrize("limit", ["default", 1, 3, "2", 0, -1, "invalid", None])
+async def test_caliber_review_is_once_per_ir_task(tmp_path, monkeypatch, limit):
     cls = PythonLoader().load(ROOT, "hitl/caliber_review.py:CaliberReview")
     module = cls.trigger_policy.__globals__
     fields = [
@@ -74,11 +84,16 @@ async def test_caliber_review_is_once_per_ir_task(tmp_path, monkeypatch):
         }
     ]
     cache = {"session": {"snapshot": {"task_id": "task1"}}, "ir_field_values": fields}
-    ctx = host(tmp_path, {"data_task_ir": {"enabled": True, "enable_ir_caliber_review": True}})
+    options = {"enabled": True, "enable_ir_caliber_review": True}
+    if limit != "default":
+        options["hitl_caliber_review_max_fires"] = limit
+    ctx = host(tmp_path, {"data_task_ir": options})
     ctx.get_plugin_state = lambda _: {"data_task_ir": cache}
 
+    refreshes = []
+
     async def ready(*args):
-        pass
+        refreshes.append(True)
 
     monkeypatch.setattr(module["core"], "ensure_ir_ready", ready)
     state = {
@@ -93,12 +108,94 @@ async def test_caliber_review_is_once_per_ir_task(tmp_path, monkeypatch):
         state, SimpleNamespace(context=ctx), None, "de-agent/review", event="after_model"
     )
     guard = cls()
+    options["enable_ir_hitl"] = False
+    assert not (await guard.trigger_policy(context, params={})).triggered
+    assert not refreshes
+    options.pop("enable_ir_hitl")  # Default remains enabled for existing configurations.
+    cap = int(limit) if limit in (1, 3, "2") else 1
+    state["ir_caliber_review_fires"] = {"task1": cap, "other": 99}
+    assert not (await guard.trigger_policy(context, params={})).triggered
+    if cap > 1:
+        state["ir_caliber_review_fires"]["task1"] = cap - 1
+        assert (await guard.trigger_policy(context, params={})).payload["fire_count"] == cap
+    # Another task's exhausted budget must not prevent this task's review.
+    state["ir_caliber_review_fires"] = {"other": 99}
     decision = await guard.trigger_policy(context, params={})
     assert decision.triggered
+    assert decision.payload["fire_count"] == 1
     context = replace(context, decision=decision, answer="按 user_id")
     resume = guard.resume_handler(context, params={})
+    assert resume.state_update["ir_caliber_review_fires"] == {"task1": 1}
     state.update(resume.state_update)
+    assert guard.resume_handler(context, params={}).state_update == resume.state_update
     assert not (await guard.trigger_policy(context, params={})).triggered
+    cache["session"]["snapshot"]["task_id"] = "task2"
+    next_task = await guard.trigger_policy(context, params={})
+    assert next_task.triggered and next_task.payload["fire_count"] == 1
+
+
+async def test_caliber_review_count_survives_native_interrupt_replay(tmp_path, monkeypatch):
+    cls = PythonLoader().load(ROOT, "hitl/caliber_review.py:CaliberReview")
+    cache = {
+        "session": {"snapshot": {"task_id": "task1"}},
+        "ir_field_values": [
+            {"field_id": "identity", "value": {"components": [{"field_ref": "user_id"}]}}
+        ],
+    }
+    context = host(tmp_path, {"data_task_ir": {"enabled": True, "enable_ir_caliber_review": True}})
+    context.get_plugin_state = lambda _: {"data_task_ir": cache}
+
+    async def ready(*args):
+        pass
+
+    monkeypatch.setattr(cls.trigger_policy.__globals__["core"], "ensure_ir_ready", ready)
+    middleware = HITLMiddleware.from_config(
+        {
+            "policies": [
+                {
+                    "id": "ir_caliber_review",
+                    "at": "after_model",
+                    "handler": "hitl/caliber_review.py:CaliberReview",
+                }
+            ]
+        },
+        root=ROOT,
+        namespace="de-agent",
+    )
+    middleware.policies = {
+        key: replace(policy, handler=cls()) for key, policy in middleware.policies.items()
+    }
+    graph = create_deep_agent(
+        model=ScriptedModel(
+            responses=[
+                call("task", {"subagent_type": "nl2sql", "description": "SQL"}, "sql1"),
+                call("task", {"subagent_type": "nl2sql", "description": "SQL"}, "sql2"),
+                AIMessage(content="done"),
+            ]
+        ),
+        middleware=[middleware],
+        state_schema=cls.state_schema,
+        subagents=[
+            {
+                "name": "nl2sql",
+                "description": "SQL",
+                "runnable": RunnableLambda(lambda s: {"messages": [AIMessage(content="SQL")]}),
+            }
+        ],
+        checkpointer=InMemorySaver(),
+    )
+    config = {"configurable": {"thread_id": "review-replay"}}
+    result = await graph.ainvoke({"messages": [("user", "SQL")]}, config, context=context)
+    interrupt_id = result["__interrupt__"][0].id
+    replay = await graph.ainvoke(None, config, context=context)
+    assert replay["__interrupt__"][0].id == interrupt_id
+    result = await graph.ainvoke(Command(resume={interrupt_id: "确认"}), config, context=context)
+    assert not result.get("__interrupt__")
+    saved = (await graph.aget_state(config)).values
+    assert saved["ir_caliber_review_fires"] == {"task1": 1}
+    assert saved["ir_caliber_reviews"] == {"task1": True}
+    records = list(saved["hitl_history"].values())
+    assert len(records) == 1 and records[0]["decision"]["payload"]["fire_count"] == 1
 
 
 async def test_semantic_enforcement_overrides_warn_consistency(tmp_path, monkeypatch):
@@ -129,3 +226,140 @@ async def test_semantic_enforcement_overrides_warn_consistency(tmp_path, monkeyp
     assert core.ir_consistency_policy(context) == "enforce"
     options["data_task_ir"]["semantic_check_policy"] = "warn"
     assert core.ir_consistency_policy(context) == "warn"
+
+
+async def test_best_effort_review_and_feedback_record(tmp_path, monkeypatch):
+    cls = PythonLoader().load(ROOT, "hitl/caliber_review.py:CaliberReview")
+    cache = {
+        "session": {"snapshot": {"task_id": "task1", "queries": ["SQL"]}},
+        "ir_field_values": [
+            {
+                "field_id": "identity",
+                "value": {},
+                "unresolved": ["主键未定"],
+                "question": "用哪个主键？",
+            }
+        ],
+    }
+    host_context = host(
+        tmp_path, {"data_task_ir": {"enabled": True, "enable_ir_caliber_review": True}}
+    )
+    host_context.get_plugin_state = lambda _: {"data_task_ir": cache}
+
+    async def ready(*args):
+        pass
+
+    monkeypatch.setattr(cls.trigger_policy.__globals__["core"], "ensure_ir_ready", ready)
+    state = {
+        "messages": [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "task", "args": {"subagent_type": "nl2sql"}, "id": "sql"}],
+            )
+        ]
+    }
+    context = HITLContext(
+        state, SimpleNamespace(context=host_context), None, "de-agent/review", event="after_model"
+    )
+    guard = cls()
+    assert not (await guard.trigger_policy(context, params={})).triggered
+    cache["ir_hitl_best_effort"] = True
+    decision = await guard.trigger_policy(context, params={})
+    assert decision.triggered and "尚有未确认项" in decision.payload["question"]
+    resume = guard.resume_handler(
+        replace(context, decision=decision, answer="只统计有效事件"), params={}
+    )
+    assert resume.state_update["ir_caliber_feedback"]["task1"]["content"] == "只统计有效事件"
+    assert resume.state_update["ir_caliber_feedback"]["task1"]["query_index"] == 1
+
+
+@pytest.mark.parametrize(
+    "enabled,auto,expected",
+    [(False, False, False), (False, True, False), (True, False, False), (True, True, True)],
+)
+def test_delivery_guard_requires_unattended_hitl(tmp_path, enabled, auto, expected):
+    guard = PythonLoader().load(ROOT, "hooks/delivery.py:delivery_guard")
+    context = host(tmp_path, {}, hitl_enabled=enabled, auto=auto)
+    state = {"messages": [AIMessage(content="done")]}
+    result = guard(state, SimpleNamespace(context=context), params={})
+    assert (result is not None) is expected
+    assert (tmp_path / ".runtime/delivery-guard.json").exists() is expected
+
+
+@pytest.mark.parametrize(
+    "files,issue",
+    [
+        (
+            {
+                "create_a.sql": "CREATE TABLE db.a (id INT)",
+                "insert_b.sql": "INSERT INTO db.b SELECT 1",
+            },
+            True,
+        ),
+        (
+            {
+                "create_a.sql": "CREATE TABLE db.a (id INT)",
+                "insert_other.sql": "INSERT INTO db.a SELECT 1",
+            },
+            False,
+        ),
+        (
+            {
+                "create_a.sql": "CREATE TABLE `db`.`a` (id INT)",
+                "insert_a.sql": "INSERT OVERWRITE TABLE db.a SELECT 1",
+            },
+            False,
+        ),
+        (
+            {
+                "alter_a.sql": "ALTER TABLE db.a ADD COLUMNS (id INT)",
+                "modified_insert_a.sql": "INSERT INTO db.a SELECT 1",
+            },
+            False,
+        ),
+        (
+            {
+                "create_a.sql": "CREATE TABLE db.a (id INT)",
+                "create_b.sql": "CREATE TABLE db.b (id INT)",
+                "insert_a.sql": "INSERT INTO db.a SELECT 1",
+            },
+            True,
+        ),
+        (
+            {
+                "create_a.sql": "-- comment\n/* comment */ ;",
+                "insert_a.sql": "INSERT INTO db.a SELECT 1",
+            },
+            True,
+        ),
+        ({"create_a.sql": "CREATE TABLE db.a (id INT)", "insert_a.sql": "/* comment */;"}, True),
+    ],
+)
+def test_delivery_guard_legacy_pairing(tmp_path, files, issue):
+    guard = PythonLoader().load(ROOT, "hooks/delivery.py:delivery_guard")
+    for name, content in files.items():
+        (tmp_path / name).write_text(content)
+    result = guard(
+        {"messages": [AIMessage(content="done")]},
+        SimpleNamespace(context=host(tmp_path, {}, auto=True)),
+        params={},
+    )
+    assert (result is not None) is issue
+
+
+def test_delivery_guard_shares_cap_between_pairing_and_sources_across_contexts(tmp_path):
+    guard = PythonLoader().load(ROOT, "hooks/delivery.py:delivery_guard")
+    state = {
+        "messages": [AIMessage(content="done")],
+        "hitl_answers": {"one": {"question": "确认 db.source？", "answer": "确认"}},
+    }
+    assert (
+        guard(state, SimpleNamespace(context=host(tmp_path, {}, auto=True)), params={}) is not None
+    )
+    (tmp_path / "create_a.sql").write_text("CREATE TABLE db.a (id INT)")
+    (tmp_path / "insert_a.sql").write_text("INSERT INTO db.a SELECT * FROM db.other")
+    result = guard(state, SimpleNamespace(context=host(tmp_path, {}, auto=True)), params={})
+    assert "db.source" in result.update["messages"][0].content
+    assert "最后一次" in result.update["messages"][0].content
+    state["messages"].insert(0, HumanMessage(content="follow up"))
+    assert guard(state, SimpleNamespace(context=host(tmp_path, {}, auto=True)), params={}) is None

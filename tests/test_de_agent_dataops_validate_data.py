@@ -578,7 +578,10 @@ class TestSelfCorrection:
         assert "没有交付文件可供写回" in result["frontend_msg"]
 
     @pytest.mark.asyncio
-    async def test_error_violation_triggers_self_correction(self, tmp_path):
+    @pytest.mark.parametrize(
+        "rule", ["pk_duplicate_rate", "negative_count", "common_sense", "source_reconciliation"]
+    )
+    async def test_error_violation_triggers_self_correction(self, tmp_path, rule):
         _deliverable(tmp_path)
 
         first = _trial_result(
@@ -586,7 +589,7 @@ class TestSelfCorrection:
                 ok=False,
                 violations=[
                     {
-                        "rule": "pk_duplicate_rate",
+                        "rule": rule,
                         "field": "主键",
                         "severity": "error",
                         "message": "重复率 0.5 超过阈值 0.0",
@@ -891,3 +894,37 @@ class TestToolRegistration:
         collect_tools(PLUGIN, spec, PythonLoader(), tools)
         assert "de-agent__dataops_validate_data" in tools
         assert "de-agent__validate_data" not in tools
+
+
+@pytest.mark.asyncio
+async def test_explicit_fields_and_ddl_work_without_semantic_metadata(tmp_path):
+    checker = AsyncMock(return_value=_quality())
+    with patch.object(tool, "run_quality_check", checker):
+        result = await tool.validate_data(
+            target_table="db.real",
+            fields=["event_cnt"],
+            ddl="CREATE TABLE db.real (event_cnt BIGINT)",
+            context=_ctx(tmp_path),
+        )
+    assert result["data"]["mode"] == "direct_table"
+    assert checker.await_args.kwargs["fields"] == ["event_cnt"]
+    assert checker.await_args.kwargs["column_types"] == {"event_cnt": "bigint"}
+    assert checker.await_args.kwargs["field_source"] == "user_fields"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields,partition", [(["x;DROP TABLE y"], ""), (["cnt"], "pt_d='20260101' OR 1=1")]
+)
+async def test_invalid_direct_inputs_do_not_execute(tmp_path, fields, partition):
+    checker = AsyncMock()
+    with patch.object(tool, "run_quality_check", checker):
+        result = await tool.validate_data(
+            target_table="db.real",
+            fields=fields,
+            partition_filter=partition,
+            context=_ctx(tmp_path),
+        )
+    assert result["data"]["skipped"]
+    assert result["data"]["reason"] in {"invalid_fields", "invalid_partition_filter"}
+    checker.assert_not_awaited()

@@ -358,6 +358,8 @@ async def test_native_task_reads_corpus_without_semantic_calls(tmp_path, is_enab
                         "de-agent": {
                             "history_sql": {"enabled": is_enabled, "corpus_path": str(root)},
                             "dataops": {"enabled": False},
+                            # This script covers history retrieval only, not IR extraction.
+                            "data_task_ir": {"enabled": False},
                         }
                     },
                 },

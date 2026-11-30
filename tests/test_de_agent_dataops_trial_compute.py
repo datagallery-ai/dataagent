@@ -31,7 +31,9 @@ tct = sys.modules[
 def _ctx(sample_size=10000):
     return SimpleNamespace(
         session=SimpleNamespace(outputs=None),
-        get_plugin_config=lambda _: {"dataops": {"quality_check": {"sample_size": sample_size}}},
+        get_plugin_config=lambda _: {
+            "trial_compute_table": {"quality_check": {"sample_size": sample_size}}
+        },
     )
 
 

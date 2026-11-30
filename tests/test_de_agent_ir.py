@@ -234,7 +234,10 @@ def test_inputs_exclude_model_inference_and_generated_reports(harness, tmp_path)
 
 def test_plugin_state_is_private_and_isolated_between_agent_handles(tmp_path):
     runtime = SimpleNamespace(
-        settings=SimpleNamespace(plugins=SimpleNamespace(enabled=("de-agent",)))
+        settings=SimpleNamespace(
+            plugins=SimpleNamespace(enabled=("de-agent",), paths=(PLUGIN, PLUGIN.parent / "nl2sql"))
+        ),
+        extensions=SimpleNamespace(plugin_roots=()),
     )
     session = SimpleNamespace(outputs=tmp_path)
     first = AgentContext(runtime, session=session)

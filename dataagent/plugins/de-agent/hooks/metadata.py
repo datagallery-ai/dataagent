@@ -5,8 +5,8 @@ import json
 import httpx
 from langchain_core.messages import HumanMessage, ToolMessage
 from utils.evidence import evidence_turn
-from utils.feedback import load_rejections
-from utils.recall import load_semantic_context
+from utils.feedback import load_rejections, sync_selection
+from utils.recall import recall_candidates
 
 
 def prepare_recall(request, *, params):
@@ -20,9 +20,8 @@ def prepare_recall(request, *, params):
     try:
         if not query:
             raise ValueError("The original user query is required for metadata recall")
-        ledger = load_rejections(context)
-        expanded_query = query + "\n" + arguments.get("description", "") if ledger else query
-        result = load_semantic_context(context, expanded_query, turn=turn)
+        sync_selection(request.runtime.context, request.state)
+        result = recall_candidates(context, query, arguments.get("description", ""), turn=turn)
     except (httpx.HTTPError, ValueError) as exc:
         return ToolMessage(
             content=(
@@ -44,6 +43,8 @@ def prepare_recall(request, *, params):
         + "\n</semantic_retrieve_context>\n"
         + "以上候选表已由前置 Hook 按原始用户问题召回并缓存。"
         + "按需补充 schema、UDF、Join 证据；证据不足可用不同业务词补充检索。用户已拒绝的数据源不得再次提案。"
+        + "\n"
+        + result.get("caliber_note", "")
         + ("\n用户拒绝口径：" + str(rejected.get("feedback")) if rejected else "")
     )
     return request.override(

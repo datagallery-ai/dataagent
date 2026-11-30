@@ -68,6 +68,11 @@ from utils.dataops_correctness_flow import (
 from utils.dataops_flow_checkers import build_flow_checkers
 from utils.dataops_mcp import IntegrationClient, dataops_options, getenv
 from utils.dataops_prod_adapter import prod_collect_result, prod_execute_sql, prod_get_query_result
+from utils.dataops_quality_examples import (
+    MAX_DUPLICATE_GROUPS,
+    build_check_examples,
+    capture_duplicate_keys,
+)
 from utils.dataops_table_schema import extract_ddl_table_ref, fetch_semantic_primary_key_columns
 
 # Reused, do not redeclare. 导入方向固定为 validate_tool -> quality_check，
@@ -1543,10 +1548,7 @@ def _resolve_config_locked(
     # --- 阈值（支持 {"thresholds": {...}} 嵌套与扁平两种写法） ---
     raw_thresholds: dict[str, Any] = {}
     for source in (tool_cfg, resource_cfg):
-        candidate = source.get("thresholds")
-        if isinstance(candidate, dict):
-            raw_thresholds.update(candidate)
-    for source in (tool_cfg, resource_cfg):
+        values = dict(source["thresholds"]) if isinstance(source.get("thresholds"), dict) else {}
         for key in (
             "null_rate_threshold",
             "single_value_threshold",
@@ -1556,7 +1558,9 @@ def _resolve_config_locked(
             "negative_count_threshold",
         ):
             if key in source:
-                raw_thresholds[key] = source[key]
+                values[key] = source[key]
+        for key, value in values.items():
+            raw_thresholds.setdefault(key, value)
 
     thresholds = {c.threshold_key: c.default_threshold for c in _BUILTIN_CHECKERS}
     for checker in _BUILTIN_CHECKERS:
@@ -2680,6 +2684,7 @@ def render_metrics_table(
     warnings: Sequence[str] | None = None,
     failed_metrics: dict[str, Sequence[str]] | None = None,
     empty_table: bool = False,
+    field_examples: dict[str, str] | None = None,
 ) -> str:
     """把质量校验的 ``details`` 渲染成 Markdown 表格（前端可直接渲染）。
 
@@ -2694,26 +2699,29 @@ def render_metrics_table(
             **「无数据」**而不是 ``—`` —— ``—`` 读起来像「该指标不适用」，
             而空表下所有指标都是 ``0/0 = NULL``，真实语义是「**一行数据都
             没校验到**」。两者的区别就是「没查」和「不用查」。
+        field_examples: ``{字段名: 取值示例文本}``。渲染成一列 —— 指标表说
+            「覆盖率 0.95」，这一列说「实际抽到的取值长什么样」。
 
     Returns:
         Markdown 表格文本；``details`` 为空时返回一句占位说明。
     """
     if not details:
         return "（无可展示的指标）"
-
     warned_fields = _warned_field_names(details, warnings or [])
-    failed_by_field = {k: set(v or []) for k, v in (failed_metrics or {}).items()}
-    lines = [
-        "| 字段名 | 非空率(覆盖率) | 单一值比率 | 异常值占比 | 状态 |",
-        "|---|---|---|---|---|",
-    ]
+    failed_by_field = {k: set(v or []) for (k, v) in (failed_metrics or {}).items()}
+    examples = field_examples or {}
+    has_examples = bool(examples)
+    header = "| 字段名 | 非空率(覆盖率) | 单一值比率 | 异常值占比 | 状态 |"
+    separator = "|---|---|---|---|---|"
+    if has_examples:
+        header += " 实际取值示例 |"
+        separator += "---|"
+    lines = [header, separator]
     for field_name, metrics in details.items():
         metrics = metrics if isinstance(metrics, dict) else {}
         missing = failed_by_field.get(field_name, set())
         status = "⚠️ 告警" if field_name in warned_fields else "✅ 通过"
-        # 该字段的所有指标都不适用（非比率类字段 / 对应 checker 没生成 SQL）
-        # → 状态列不标「通过」，避免读成「查过了，没问题」。
-        if not metrics or all(value is None for value in metrics.values()):
+        if not metrics or all((value is None for value in metrics.values())):
             status = "—"
 
         def _cell(metric_key: str, *, _field: str = field_name, _metrics: dict = metrics) -> str:
@@ -2721,24 +2729,17 @@ def render_metrics_table(
             if metric_key in failed_by_field.get(_field, ()):
                 return "未完成"
             if empty_table:
-                # 空表：所有字段级指标都是 0/0 = NULL —— 「无数据」而非「—」。
                 return "无数据"
             return format_ratio(_metrics.get(metric_key))
 
-        # 该字段有指标没算出来 → 状态列标「部分未完成」，不能标「通过」。
         if missing and field_name not in warned_fields:
             status = "⚠️ 部分未完成"
         elif empty_table and status != "⚠️ 告警":
-            # 空表 → 状态列明说「无数据」，不能留「通过」或「—」。
             status = "⚠️ 无数据"
-
-        lines.append(
-            f"| {field_name} "
-            f"| {_cell('null_rate')} "
-            f"| {_cell('single_value_ratio')} "
-            f"| {_cell('outlier_ratio')} "
-            f"| {status} |"
-        )
+        row = f"| {field_name} | {_cell('null_rate')} | {_cell('single_value_ratio')} | {_cell('outlier_ratio')} | {status} |"
+        if has_examples:
+            row += f" {_escape_cell(examples.get(field_name) or '—')} |"
+        lines.append(row)
     return "\n".join(lines)
 
 
@@ -3402,6 +3403,8 @@ async def run_quality_check(
     column_types: dict[str, str] | None = None,
     unexcluded_fields: list[str] | None = None,
     semantic_primary_keys: Sequence[str] = (),
+    ddl_sql: str = "",
+    field_source: str = "",
 ) -> dict[str, Any] | None:
     """对 INSERT 落地的表跑一轮数据正确性校验。
 
@@ -3443,6 +3446,13 @@ async def run_quality_check(
             解析出来的原始列名）。用于**主键匹配** —— 排除名单里有 ``udid`` /
             ``id`` / ``uuid`` / ``guid``，而这些恰恰经常就是主键本身；拿
             「已排除」的字段去匹配主键会匹配不上 → 主键重复率整项被跳过。
+        ddl_sql: **用户显式给的建表 DDL**。直连模式下用户手上可能就有这张表
+            的 DDL（元数据里查不到这张表时）—— 它提供**分区列名**（分区列名
+            错了就查不到行 → 报「空表」）与**字段注释**（常识判定靠它给依据）。
+            非空时**优先于** workspace 里匹配到的 DDL。
+        field_source: 字段来源标记（``"user_fields"`` / ``"ddl"`` /
+            ``"semantic"``）。报告的「校验概况」小节用它说明字段是从哪来的
+            —— 用户显式给字段时，结论的口径由用户负责，必须说清楚。
 
     Returns:
         ``None`` 表示跳过；否则返回
@@ -3463,6 +3473,8 @@ async def run_quality_check(
             column_types=column_types,
             unexcluded_fields=unexcluded_fields,
             semantic_primary_keys=semantic_primary_keys,
+            ddl_sql=ddl_sql,
+            field_source=field_source,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"[quality_check] unexpected failure (ignored): {exc}")
@@ -3483,34 +3495,16 @@ async def _run_quality_check_impl(
     column_types: dict[str, str] | None = None,
     unexcluded_fields: list[str] | None = None,
     semantic_primary_keys: Sequence[str] = (),
+    ddl_sql: str = "",
+    field_source: str = "",
 ) -> dict[str, Any] | None:
     if not config.enabled:
         logger.debug("[quality_check] disabled by config")
         return None
-    # ``fields is not None`` 表示「调用方已经自己解析好字段了」（DDL / semantic /
-    # DML 三条来源）—— 此时**不再要求 SQL 是 INSERT**。
-    #
-    # 注意：空的字段列表（``[]``）也算「显式指定」—— 只有表级校验项（数据行数）
-    # 在启用时，字段一个都没有也应该能跑。
     explicit_fields = list(fields) if fields is not None else None
-    if explicit_fields is None and not _is_insert_sql(sql or ""):
+    if explicit_fields is None and (not _is_insert_sql(sql or "")):
         return None
-
-    # 注意：这里不做 CTE 展开。
-    #
-    # ``sql`` 是**交付物原文**（落盘的文件），它会流向三处：
-    # ``source_sql``（自修正的增量修改底稿）、回源比对的 prompt（模型理解
-    # 口径的依据）、字段/源表解析。这些都必须看到交付物的原貌 —— 展开后的
-    # SQL 排版被重排（``PARTITION(pt_d=...)`` 少空格、多行折成一行），会让
-    # 自修正在错误的基础上改。
-    #
-    # CTE 展开只发生在**提交给 DataOps 的那一步**（见
-    # ``_execute_check_sql_prod`` / ``_execute_check_sql_integration``），
-    # 以及回源比对生成即席 SQL 之后（见 ``dataops_source_reconciliation``）。
-    # 那里提交的 SQL 是派生出来的，不是交付物本身。
-
     runtime = context
-
     coordinator = None
     if _get_dataops_env() == "prod":
         user_account = _get_user_account(context) if context is not None else "anonymous"
@@ -3536,113 +3530,54 @@ async def _run_quality_check_impl(
         timeout_sec = min(
             int(options.get("timeout_s", _MAX_MAIN_TIMEOUT_SEC)), _MAX_MAIN_TIMEOUT_SEC
         )
-        poll_interval = max(30.0, float(options.get("poll_interval_ms", 30_000)) / 1000.0)
-
+        poll_interval = max(30.0, float(options.get("poll_interval_ms", 30000)) / 1000.0)
     pt_date = partition_date or default_partition_date()
-
-    # 临时表模式下由「交付物 INSERT 的分区声明」推导出来的分区字面量。
-    # 直连模式下用不到（那里查的是真实表的历史分区）。
     temp_partition_literals: dict[str, str] = {}
-
-    # 直连模式：直接查真实目标表 —— 不建表、不插入、不用临时表替换。
     if direct_table:
         target_table = direct_table
-        # 分区列名在下面按 DDL 解析（``resolved_partition_col``），这里先用
-        # 配置的默认值占位；真正的 filter 在解析完分区列**之后**才拼。
         filter_expr = (partition_filter or "").strip()
     else:
-        # 临时表名里嵌了同一个日期,所以推导目标表时必须用同一个 pt_date ——
-        # 否则会拼出一个不存在的表名,校验静默返回空结果。
         if temp_table is None:
             temp_table = _extract_insert_target_table(sql, user_account, table_suffix, pt_date)
         if not temp_table:
             logger.debug("[quality_check] skipped: cannot extract temp table from sql")
             return None
         target_table = temp_table
-        # **临时表模式的分区过滤：用这次 INSERT 实际写入的分区值。**
-        #
-        # 临时表是**分区表**（DDL 的 ``PARTITIONED BY`` 被原样保留），
-        # Spark / Hive 的分析器会拒绝扫描分区表却没有分区条件的语句
-        # （``partition condition not found in where or on node``）。
-        # 所以临时表模式**不能简单地「不过滤」**。
-        #
-        # 但也**不能**用拼出来的基准日去过滤：临时表里只有这一次 INSERT
-        # 写进去的数据，它落在哪个分区取决于**交付物自己的分区声明**：
-        #
-        #   INSERT OVERWRITE TABLE t PARTITION (pt_d = '20261020')  ← 数据在 20261020
-        #   INSERT OVERWRITE TABLE t PARTITION (pt_d)                ← 动态分区，值来自 SELECT
-        #
-        # 用基准日（today-7）去过滤 → COUNT(1) 恒为 0 → 报「空表」→
-        # 一次**成功的**试算被误判成「一行数据都没校验过」。
-        #
-        # 所以：**解析交付物 INSERT 里静态写死的分区字面量**，用它当过滤条件 ——
-        # 口径与数据完全一致，既满足分区裁剪，又能查到行。
-        # 真正的条件在下面「分区列解析」之后拼（那时才知道 DDL 声明的分区列）。
         temp_partition_literals = derive_insert_partition_literals(sql, pt_date)
-
     checkers = config.checkers
-    # 字段来源：显式传入（DDL / semantic 层解析）优先于从 INSERT 投影解析。
     if explicit_fields is not None:
         resolved_fields = list(explicit_fields)
-        # 显式传入的字段已经是最终口径 —— 不做二次排除。
-        #
-        # **主键匹配用「未排除」的字段集** —— 与试算链路同一口径。直连模式
-        # 传进来的 ``fields`` 是「已排除」的（``udid`` / ``id`` 这些被滤掉了），
-        # 而它们恰恰经常就是主键本身 → 匹配不上 → 主键重复率整项被跳过，
-        # 报告却写成「跳过」，读起来像「查过了，没问题」。
         projection_fields = (
             list(unexcluded_fields) if unexcluded_fields is not None else list(explicit_fields)
         )
     else:
-        # 延迟导入避免循环依赖（dataops_table_schema → dataops_quality_check）。
-
         projection_fields = _extract_fields_from_insert_sql(sql, frozenset())
         resolved_fields = exclude_columns(projection_fields, config.exclude_fields)
-    # 表级 checker（数据行数）不依赖字段 —— 字段解析不出来时它仍然可以跑。
-    if not resolved_fields and not any(c.scope == _SCOPE_TABLE for c in checkers):
+    if not resolved_fields and (not any((c.scope == _SCOPE_TABLE for c in checkers))):
         logger.debug("[quality_check] skipped: no checkable fields")
         return None
-
-    # 字段类型决定判空写法（STRING 用 bicoredata.IsEmpty，数值等用 IS NOT NULL）。
-    # 优先级：显式传入 > 交付的 DDL > 读不到（退回 IS NOT NULL）。
-    #
-    # **临时表模式要用「真实目标表」去找 DDL，不能用临时表名。**
-    # 临时表名是 ``adhoctemp.tmp_{user}_{date}_{table}`` —— workspace 里的 DDL
-    # 声明的却是真实表（``biads.b``），两者永远匹配不上 → 匹配失败 →
-    # 退回「按 mtime 取最新」→ **可能拿到另一张表的 DDL** → 把 A 表的列类型
-    # 套到 B 表上（STRING 被当成数值 → 判空口径直接错），分区列也认错。
     ddl_lookup_table = target_table
     if not direct_table:
         real_target = extract_insert_target_table(sql)
         if real_target:
             ddl_lookup_table = real_target
-    ddl_sql = _find_ddl_in_workspace(runtime, ddl_lookup_table)
+    if ddl_sql:
+        effective_ddl = ddl_sql
+    elif direct_table:
+        effective_ddl = _column_types_ddl_for_table(runtime, direct_table)
+    else:
+        effective_ddl = _column_types_ddl_for_table(runtime, ddl_lookup_table)
     if column_types is not None:
         resolved_column_types = dict(column_types)
-        _, resolved_column_comments = parse_ddl_columns_with_comments(ddl_sql)
-    elif direct_table:
-        # 直连模式：workspace 里的 DDL **可能是另一张表的** —— 拿它的类型套到
-        # 目标表的同名列上，会把 STRING 列判成数值（判空口径直接错）。
-        # 所以只认「表名对得上」的那份 DDL。
-        resolved_column_types = _column_types_for_table(runtime, direct_table)
-        _, resolved_column_comments = parse_ddl_columns_with_comments(ddl_sql)
+        (_, resolved_column_comments) = parse_ddl_columns_with_comments(effective_ddl)
+    elif ddl_sql:
+        resolved_column_types = parse_ddl_column_types(ddl_sql)
+        (_, resolved_column_comments) = parse_ddl_columns_with_comments(ddl_sql)
     else:
-        # 临时表模式：临时表就是按 workspace 的 DDL 建的，那份 DDL 是权威来源。
-        #
-        # 但**仍然要按目标表名校验** —— 万一匹配不上（DDL 缺失 / 裸表名解析不出），
-        # 宁可退回 ``IS NOT NULL``（对所有类型都成立），也不要把**别张表**的
-        # 类型套上来（STRING 被当成数值 → 判空口径直接错）。
-        resolved_column_types = _column_types_for_table(runtime, ddl_lookup_table)
-        _, resolved_column_comments = parse_ddl_columns_with_comments(ddl_sql)
-
-    # --- 分区列解析（**不能硬编码 pt_d**）--------------------------------
-    #
-    # 交付物按 ``ds`` / ``dt`` / ``p_date`` 分区是常态。分区列名错了，
-    # 直连模式的分区过滤就查不到行 → 报「空表」。
-    #
-    # 优先级：DDL 里声明的分区列 > 配置的 ``partition_col``。
+        resolved_column_types = parse_ddl_column_types(effective_ddl)
+        (_, resolved_column_comments) = parse_ddl_columns_with_comments(effective_ddl)
     resolved_partition_col = config.partition_col
-    ddl_partition_cols = parse_ddl_partition_columns(ddl_sql)
+    ddl_partition_cols = parse_ddl_partition_columns(effective_ddl)
     if ddl_partition_cols:
         resolved_partition_col = ddl_partition_cols[0]
         if len(ddl_partition_cols) > 1:
@@ -3652,34 +3587,11 @@ async def _run_quality_check_impl(
                 resolved_partition_col,
             )
     elif direct_table and config.partition_col == _DEFAULT_PARTITION_COL:
-        # 直连模式读不到 DDL 时，semantic 元数据不给分区列信息 ——
-        # 保留配置的默认值，但**明确记一笔**，别让它静默变成假空表。
         logger.debug(
             "[quality_check] direct mode: no DDL for %s, falling back to partition col %s",
             direct_table,
             resolved_partition_col,
         )
-
-    # --- 主键 / 源表解析（新增正确性校验的输入）--------------------------
-    # 主键只认 TASKIR 的声明（identity.components / output_features.grain）
-    # 或显式配置 —— 不从 INSERT 的 GROUP BY 反推。
-    #
-    # 主键匹配用「未排除」的投影列（``projection_fields``），不用
-    # ``resolved_fields``：排除名单里有 ``udid`` / ``id`` / ``uuid`` /
-    # ``guid`` —— 这些恰恰经常就是主键本身。先排除再匹配，主键列被滤掉 →
-    # 匹配不上 → 主键重复率整项被跳过，需求里「主键重复率必须为 0」这条
-    # 最硬的规则根本没跑，报告却写成「跳过」，读起来像「查过了，没问题」。
-    #
-    # 排除名单的本意是「这些字段做**覆盖率**统计没有业务含义」，不是「这些
-    # 字段不能当主键」—— 两个语义必须分开。
-    #
-    # semantic 元数据兜底：独立数据校验链路（用户输入「执行数据校验」）没建
-    # DataTaskIR → ``identity.components`` / ``output_features.grain`` 都拿不到
-    # → 主键重复率与回源比对整项跳过。semantic-service 的列元数据里带着主键
-    # 标记（``is_primary_key``），是物理表层面的权威声明。
-    #
-    # 只在前三个来源都拿不到时才去查 semantic（多一次 HTTP 调用）—— 试算链路
-    # 里 IR 通常都在，没必要多花这一跳。
     semantic_primary_keys: tuple[str, ...] = tuple(semantic_primary_keys or ())
     primary_key_columns = resolve_primary_key_columns(runtime, projection_fields, config)
     if not primary_key_columns:
@@ -3692,50 +3604,28 @@ async def _run_quality_check_impl(
             )
         if semantic_primary_keys:
             primary_key_columns = resolve_primary_key_columns(
-                runtime,
-                projection_fields,
-                config,
-                semantic_primary_keys=semantic_primary_keys,
+                runtime, projection_fields, config, semantic_primary_keys=semantic_primary_keys
             )
             logger.debug(
                 "[quality_check] primary key resolved from semantic metadata: %s",
                 list(primary_key_columns),
             )
     source_tables = extract_insert_source_tables(sql)
-
-    # --- 分区过滤条件 -----------------------------------------------------
-    #
-    # **直连模式**：真实表里有**历史分区**，必须限定查哪一天；没给分区条件
-    # 就用「解析出的分区列 + 一周前的日期」。
-    #
-    # **临时表模式**：用**交付物 INSERT 里静态写死的分区值**（见上面
-    # ``temp_partition_literals``）。这是临时表**唯一**正确的口径：
-    #
-    # - 用基准日（today-7）→ 查不到行 → 报「空表」（假空表）；
-    # - 完全不过滤 → 分区表扫描被 Spark/Hive 拒绝
-    #   （``partition condition not found in where or on node``）。
     if direct_table:
         if not filter_expr:
             filter_expr = f"{resolved_partition_col} = '{pt_date}'"
     else:
         filter_expr = build_temp_table_partition_filter(
-            temp_partition_literals,
-            resolved_partition_col,
+            temp_partition_literals, resolved_partition_col
         )
         if filter_expr:
             logger.debug(
-                "[quality_check] temp-table partition filter derived from INSERT: %s",
-                filter_expr,
+                "[quality_check] temp-table partition filter derived from INSERT: %s", filter_expr
             )
         else:
             logger.debug(
-                "[quality_check] temp-table partition filter: none "
-                "(dynamic/unspecified partition in INSERT); scanning without filter"
+                "[quality_check] temp-table partition filter: none (dynamic/unspecified partition in INSERT); scanning without filter"
             )
-
-    # --- 组装统一的校验上下文 --------------------------------------------
-    # 历史 checker 与正确性 checker **共用同一个上下文** —— 否则主键、列类型、
-    # 计数型字段的判定会在「生成 SQL」与「解析结果」两个环节各算各的。
     ctx = build_check_context(
         temp_table=target_table,
         fields=resolved_fields,
@@ -3746,9 +3636,6 @@ async def _run_quality_check_impl(
         ratio_fields=config.ratio_fields,
         ratio_field_patterns=config.ratio_field_patterns,
         column_types=resolved_column_types,
-        # **三态要原样传下去** —— ``""`` 表示「明确不过滤」（临时表模式），
-        # ``None`` 表示「用默认条件」。写成 ``filter_expr or None`` 会把
-        # ``""`` 变成 ``None`` → 又变回默认分区过滤 → 假空表。
         partition_filter=filter_expr,
         primary_key_columns=primary_key_columns,
         source_tables=source_tables,
@@ -3759,8 +3646,6 @@ async def _run_quality_check_impl(
         negative_exclude_patterns=config.negative_exclude_patterns,
     )
     statements = build_statements_from_context(ctx)
-
-    # --- 正确性 checker 的 SQL（独立于历史 checker）------------------------
     correctness_ctx = CheckContext(
         **{
             **{f.name: getattr(ctx, f.name) for f in ctx.__dataclass_fields__.values()},
@@ -3770,25 +3655,18 @@ async def _run_quality_check_impl(
     correctness_statements = build_statements_from_context(correctness_ctx)
     skipped_checks: list[dict[str, str]] = []
     for checker in config.correctness_checkers:
-        if checker.name in {name for name, _ in correctness_statements}:
+        if checker.name in {name for (name, _) in correctness_statements}:
             continue
-        # 不生成 SQL = **信息不足**，不是失败 —— 记 skipped，报告里注明。
         skipped_checks.append(
             {
                 "name": checker.name,
                 "reason": _skip_reason(
-                    checker,
-                    primary_key_columns,
-                    resolved_fields,
-                    ctx,
-                    runtime=runtime,
+                    checker, primary_key_columns, resolved_fields, ctx, runtime=runtime
                 ),
             }
         )
-
-    if not statements and not correctness_statements:
+    if not statements and (not correctness_statements):
         return None
-
     check_timeout = min(timeout_sec, _MAX_CHECK_TIMEOUT_SEC)
     checker_by_name = {c.name: c for c in checkers}
 
@@ -3810,28 +3688,10 @@ async def _run_quality_check_impl(
                 )
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"[quality_check] {checker_name} raised: {exc!r}")
-            return checker_name, "error", None, None, f"{exc!r}"
+            return (checker_name, "error", None, None, f"{exc!r}")
         return (checker_name, *outcome)
 
-    # 所有校验 SQL **并发**提交 —— DataOps 不支持把多个校验项合并成一条语句，
-    # 顺序跑的话一条挂了后面全不跑；并发提交后各自独立轮询，互不影响。
     all_statements = [*statements, *correctness_statements]
-
-    # --- 抽样数据（**每一项校验的「查出来的数据」都要进报告**）------------
-    #
-    # 为什么必须单独抽一次：确定性 checker（空值率 / 单一值比率 / 异常值占比）
-    # 只返回**聚合值**，不带任何原始行 —— 报告里只有「非空率 0.9500」，
-    # 用户看不到「这批数据长什么样」。而流程型校验（常识 / 回源比对）
-    # 虽然抽样了，但那是**各自的抽样口径**（20 行 / 3 行，且列不同）。
-    #
-    # 这里抽一次**统一口径**的样本（主键列 + 全部校验字段），作为
-    # 「本次校验查到的数据示例」—— 报告的「数据示例」小节渲染它。
-    #
-    # **与校验项并发跑** —— 抽样只是一条额外的 SELECT，不该让整轮校验
-    # 多等一个 DataOps 往返。
-    #
-    # **抽不到不算失败** —— 抽样是「锦上添花」的证据，缺了只影响报告完整度，
-    # 不影响任何校验结论。所以它**不**进 ``failed_checks``。
     sample_task = asyncio.create_task(
         _capture_sample_rows(
             execute=_sample_executor(coordinator, timeout_sec, poll_interval),
@@ -3842,36 +3702,43 @@ async def _run_quality_check_impl(
             limit=_SAMPLE_EXAMPLE_ROWS,
         )
     )
+    duplicate_task: asyncio.Task | None = None
+    if primary_key_columns and any((name == "pk_duplicate_rate" for (name, _) in all_statements)):
+        duplicate_task = asyncio.create_task(
+            _capture_duplicate_key_rows(
+                execute=_sample_executor(coordinator, timeout_sec, poll_interval),
+                target_table=target_table,
+                primary_key_columns=primary_key_columns,
+                partition_filter=filter_expr,
+            )
+        )
     outcomes = await asyncio.gather(
-        *(_run_one(name, sql) for name, sql in all_statements),
-        return_exceptions=True,
+        *(_run_one(name, sql) for (name, sql) in all_statements), return_exceptions=True
     )
     sample_rows_payload = await sample_task
-
+    (duplicate_ok, duplicate_rows_payload) = (False, [])
+    if duplicate_task is not None:
+        (duplicate_ok, duplicate_rows_payload) = await duplicate_task
     parsed_results: list[tuple[str, dict[str, Any]]] = []
     correctness_parsed: list[tuple[str, dict[str, Any]]] = []
     job_ids: list[str] = []
     failed_checks: list[dict[str, Any]] = []
     correctness_by_name = {c.name: c for c in config.correctness_checkers}
     for outcome in outcomes:
-        if isinstance(outcome, BaseException):  # pragma: no cover - _run_one 已兜底
+        if isinstance(outcome, BaseException):
             logger.warning(f"[quality_check] check raised: {outcome!r}")
             continue
-        # 执行层可能返回 3 元组（无 error 字段）或 4 元组（带 error 字段）。
         if len(outcome) == 5:
-            checker_name, status, job_id, result, error_text = outcome
+            (checker_name, status, job_id, result, error_text) = outcome
         else:
-            checker_name, status, job_id, result = outcome
+            (checker_name, status, job_id, result) = outcome
             error_text = ""
         if job_id:
             job_ids.append(job_id)
         if status != "completed" or not result:
             logger.debug(
-                f"[quality_check] {checker_name} did not complete "
-                f"status={status!r} job_id={job_id!r}"
+                f"[quality_check] {checker_name} did not complete status={status!r} job_id={job_id!r}"
             )
-            # 一条挂了**不牵连其它条** —— 已经跑出来的结果照样要展示。
-            # 这里只把这一条记成 failed，继续收集其它 checker 的结果。
             failed_checks.append(
                 {
                     "name": checker_name,
@@ -3895,46 +3762,30 @@ async def _run_quality_check_impl(
             )
             continue
         checker = checker_by_name.get(checker_name)
-        if checker is None:  # pragma: no cover - 理论上不会发生
+        if checker is None:
             continue
         parsed_results.append(
             (checker_name, parse_checker_result(result, checker, resolved_fields, config, ctx))
         )
-
-    if not parsed_results and not correctness_parsed:
-        # 一条都没跑成 → 确实没有质量结论可言。
+    if not parsed_results and (not correctness_parsed):
         return _empty_result(
             job_ids[-1] if job_ids else None,
             config.sample_size,
             reason="; ".join(
-                f"{item['name']} check did not complete: {item['reason']}" for item in failed_checks
+                (
+                    f"{item['name']} check did not complete: {item['reason']}"
+                    for item in failed_checks
+                )
             )
             or "no check completed",
         )
-
     merged = merge_checker_results(parsed_results, resolved_fields, config, checkers)
     correctness_merged = merge_correctness_results(
         correctness_parsed, resolved_fields, config, config.correctness_checkers, correctness_ctx
     )
-
-    # --- 空表守卫：0 行 → 字段级指标全部无意义 ---------------------------
-    #
-    # 表里 0 行时，字段级指标算出来是 ``SUM(IF(...)) / COUNT(1)`` = ``0/0`` =
-    # **NULL**。解析层拿不到值 → ``details[field][metric] = None`` → 渲染成
-    # ``—``（"该指标不适用"）。**这是错的**：不适用是"这个字段没有这种指标"，
-    # 而空表是"一行数据都没校验到" —— 两者必须区分开。
-    #
-    # 更糟的是：空表下 ``row_count`` 会报一条 warning，但**字段级校验全被
-    # 静默放过**，报告看起来"只有 1 处告警、其余都通过"，读成"数据没问题"。
-    # 实际上一行都没验过。
-    #
-    # 所以：0 行 → 判 **error 级违规**，阻断交付（用户选定的语义）。
     empty_table_violation = _detect_empty_table(
-        merged=merged,
-        correctness_merged=correctness_merged,
+        merged=merged, correctness_merged=correctness_merged
     )
-
-    # --- 流程型校验（常识违规 / 抽样回源比对）-----------------------------
     flow_result = await _run_flow_checks(
         sql=sql,
         target_table=target_table,
@@ -3943,9 +3794,6 @@ async def _run_quality_check_impl(
         source_tables=source_tables,
         column_types=resolved_column_types,
         column_comments=resolved_column_comments,
-        # 直连模式：``filter_expr`` 已经有内容（显式指定或默认拼出来的）；
-        # 临时表模式：``filter_expr`` 是 ``""`` —— 临时表里只有本次试算的
-        # 数据，不需要分区过滤（过滤会查不到行 → 假空表）。
         partition_filter=filter_expr,
         config=config,
         runtime=runtime,
@@ -3954,103 +3802,91 @@ async def _run_quality_check_impl(
         timeout_sec=timeout_sec,
         poll_interval=poll_interval,
     )
-
-    # 失败的 checker 覆盖到的字段，其对应指标是「未知」而不是「不适用」——
-    # 单独记一份，供渲染时把状态列标成「未完成」，避免读成「查过了，通过」。
     failed_metrics: dict[str, list[str]] = {}
     for item in failed_checks:
         checker = checker_by_name.get(item["name"])
         if checker is None:
             continue
         if checker.scope == _SCOPE_TABLE:
-            # 表级指标不挂在字段上 —— 它失败就是「整表行数未知」。
             continue
         for field_name in resolved_fields:
             if checker.applies_to_field(field_name, config):
                 failed_metrics.setdefault(field_name, []).append(checker.metric_key)
-
     failed_names = {str(item["name"]) for item in failed_checks}
-    completed_checks = [name for name, _ in all_statements if name not in failed_names]
-
-    # --- 汇总告警与违规 ---------------------------------------------------
-    # ``warnings`` 由 violations 派生 —— 保证「告警文案」与「结构化违规」
-    # 永远一致（每条告警都能追溯到唯一一条违规）。
+    completed_checks = [name for (name, _) in all_statements if name not in failed_names]
     all_violations: list[CorrectnessViolation] = [
         *(merged.get("violations") or []),
         *(correctness_merged.get("violations") or []),
         *(flow_result.get("violations") or []),
     ]
-    # 空表 → error 级违规（阻断交付）。放在最后 —— 它是**总括性**结论，
-    # 应该排在具体字段违规之后。
     if empty_table_violation is not None:
         all_violations.append(empty_table_violation)
     warnings = [item.to_warning_text() for item in all_violations]
-    # 流程型校验「未完成」不算违规，但它必须出现在报告里。
     incomplete_checks = [*failed_checks, *(flow_result.get("incomplete") or [])]
     for item in incomplete_checks:
         if not item.get("reason"):
             item["reason"] = item.get("status") or "未完成"
-
+    check_fields = _applicable_fields_by_check(
+        checkers=[*checkers, *config.correctness_checkers],
+        fields=resolved_fields,
+        config=config,
+        ctx=ctx,
+    )
+    check_examples = _build_check_examples(
+        check_sqls=dict(all_statements),
+        fields=resolved_fields,
+        check_fields=check_fields,
+        sample_rows=sample_rows_payload,
+        table_metrics={
+            **(merged.get("table_metrics") or {}),
+            **(correctness_merged.get("table_metrics") or {}),
+        },
+        duplicate_rows=duplicate_rows_payload,
+        duplicate_ok=duplicate_ok,
+        primary_key_columns=primary_key_columns,
+        flow_notes=flow_result.get("notes") or {},
+        check_names=[name for (name, _) in all_statements],
+    )
     return {
-        # 有 checker 没跑完就不能说「全部通过」——但**已经跑出来的指标照常给结论**。
-        "ok": not warnings and not incomplete_checks,
+        "ok": not warnings and (not incomplete_checks),
         "warnings": warnings,
-        # 结构化违规 —— 自修正闭环的输入。
         "violations": [item.to_dict() for item in all_violations],
         "details": merged["details"],
-        # 表级指标（如数据行数）—— 不在逐字段的 details 里，单独一层。
         "table_metrics": {
             **(merged.get("table_metrics") or {}),
             **(correctness_merged.get("table_metrics") or {}),
         },
-        # 本轮表内 0 行 —— 字段级校验全是空跑，报告要据此改口径
-        # （「无数据」而不是「不适用」），并已产出 error 级违规。
         "empty_table": empty_table_violation is not None,
-        # 字段级正确性指标（不进 details —— details 的形状是历史契约）。
         "correctness_metrics": correctness_merged.get("metrics") or {},
         "sampled": True,
         "sample_size": config.sample_size,
         "job_id": job_ids[-1] if job_ids else None,
         "job_ids": job_ids,
-        # 实际执行了的校验项（没有比率类字段时异常值占比那条 SQL 不会生成）。
-        "checks": [name for name, _ in all_statements],
-        # **正确性校验项**（主键重复率 / 计数型字段负值）—— 与「质量校验项」
-        # 分开列，报告的「校验概况」小节要能说清「哪些是硬约束」。
-        #
-        # **含被跳过的** —— 「配了但没跑」（信息不足）与「配了且跑了」是
-        # 两回事，概况里必须把前者也列出来，否则用户以为只查了跑成的那些。
-        "correctness_checks": [name for name, _ in correctness_statements]
+        "checks": [name for (name, _) in all_statements],
+        "correctness_checks": [name for (name, _) in correctness_statements]
         + [item["name"] for item in skipped_checks],
-        # 跑成了的校验项（failed_checks 的补集）。
         "completed_checks": completed_checks,
-        # 没跑成的校验项（超时 / 失败 / 抛异常），每项带原因。
         "failed_checks": incomplete_checks,
-        # ``{字段名: [该字段上没算出来的 metric_key]}`` —— 用于渲染时区分
-        # 「不适用」（None）和「没算出来」。
         "failed_metrics": failed_metrics,
-        # 因信息不足而**跳过**的校验项（不是失败）。
         "skipped_checks": skipped_checks,
-        # 流程型校验的旁路记录（「无法验证」的行等）。
         "flow_notes": flow_result.get("notes") or {},
-        # **本次校验查到的数据示例**（统一口径抽样）—— 报告的「数据示例」
-        # 小节渲染它。空列表表示抽样没成功（不影响任何校验结论）。
         "sample_rows": sample_rows_payload,
-        # 本轮是部分完成（有的跑成了、有的没跑成）。
+        "check_examples": check_examples,
+        "duplicate_key_rows": duplicate_rows_payload,
         "partial": bool(incomplete_checks),
         "temp_table": target_table,
         "partition_date": pt_date,
-        # 直连模式额外标记：本轮校验的是真实目标表（没走临时表）。
         "direct": bool(direct_table),
-        # 主键列（主键重复率校验用了哪几列）。
+        "field_source": _resolve_field_source(
+            explicit_fields=explicit_fields,
+            ddl_sql=ddl_sql,
+            direct_table=direct_table,
+            declared_source=field_source,
+        ),
         "primary_key_columns": list(primary_key_columns),
-        # 试算链路写入被截断（只写了前 N 行）—— 此时行数只是**下界**，
-        # 真实数据可能更多。直连真实表时这个标记恒为 False。
-        "row_count_truncated": bool(row_limit and row_limit > 0 and not direct_table),
-        "row_limit": row_limit if row_limit and row_limit > 0 and not direct_table else None,
-        # 主键重复率的口径标记：主键重复率**全表算，不采样** —— 但试算链路的
-        # 临时表本身只有前 N 行（写入被截断），所以算的是「临时表这 N 行里的
-        # 重复率」，不是全量数据的重复率。直连真实目标表时恒为 False。
-        "pk_duplicate_truncated": bool(row_limit and row_limit > 0 and not direct_table),
+        "row_count_truncated": bool(row_limit and row_limit > 0 and (not direct_table)),
+        "row_limit": row_limit if row_limit and row_limit > 0 and (not direct_table) else None,
+        "pk_duplicate_truncated": bool(row_limit and row_limit > 0 and (not direct_table)),
     }
 
 
@@ -4370,3 +4206,108 @@ _REASONABLE_CHECK_DEFAULT_EXCLUDE_COLS = DEFAULT_EXCLUDE_FIELDS
 
 def exclude_columns(fields, excluded):
     return [name for name in fields if name.lower() not in excluded]
+
+
+def _column_types_ddl_for_table(runtime: Any, target_table: str) -> str:
+    """从 workspace 里取**指定那张表**匹配的 DDL 原文（表名对不上就返回空串）。
+
+    与 :func:`_column_types_for_table` 同源，但返回 **DDL 原文**而不是解析后的
+    类型映射 —— 原文里还有**分区列声明**与**字段注释**，这两样分别决定
+    「分区过滤用哪一列」与「常识判定有没有依据」，都��要。
+
+    直连真实目标表时，workspace 里的 ``create_*.sql`` 可能是**另一张表**的
+    （比如 agent 这次只交付了 DML，或者同时交付了多张表的 DDL）。拿别表的
+    DDL 套到目标表上，分区列会认错 → 直连查询查不到行 → 报「空表」。
+    """
+    ddl_sql = _find_ddl_in_workspace(runtime, target_table)
+    if not ddl_sql:
+        return ""
+    ddl_table = extract_ddl_table_ref(ddl_sql)
+    if not ddl_table or not _table_refs_match(ddl_table, str(target_table or "")):
+        return ""
+    return ddl_sql
+
+
+def _resolve_field_source(
+    *,
+    explicit_fields: list[str] | None,
+    ddl_sql: str,
+    direct_table: str | None,
+    declared_source: str = "",
+) -> str:
+    """本轮校验的字段是从哪来的（报告的「校验概况」小节用）。
+
+    **说清楚来源很重要**：字段由用户显式指定时，结论的口径取决于**用户给的
+    字段**（可能写错、可能表结构后来变了），跟「从元数据解析出来的」不是
+    一回事。用户看到「字段来源：用户显式指定的字段」才知道这一轮该由他
+    自己负责。
+
+    ``declared_source`` 是调用方**已经知道**的来源（``resolve_columns`` 的
+    返回值）—— 有它就直接用，没它才按下面的线索推断。
+    """
+    if declared_source:
+        return declared_source
+    if explicit_fields is not None:
+        return "user_fields"
+    if ddl_sql and direct_table:
+        return "ddl"
+    return "insert_projection"
+
+
+def _applicable_fields_by_check(
+    *,
+    checkers: list[QualityChecker],
+    fields: list[str],
+    config: QualityCheckConfig,
+    ctx: CheckContext,
+) -> dict[str, list[str]]:
+    """每一项校验**实际适用于**哪些字段。
+
+    异常值占比只对比率类字段、负值校验只对计数型字段 —— 取值示例必须按
+    同样的口径过滤，否则「计数字段 3 > 1」会被当成越界取值报给用户。
+    """
+    result: dict[str, list[str]] = {}
+    for checker in checkers:
+        if checker.scope != _SCOPE_FIELD:
+            continue
+        result[checker.name] = [
+            name for name in fields if checker.applies_to_field_ctx(name, config, ctx)
+        ]
+    return result
+
+
+def _build_check_examples(**kwargs: Any) -> dict[str, Any]:
+    """组装「每一项校验的实际查出来的值」。
+
+    委托给 :mod:`dataops_quality_examples` —— 这里只做一层薄封装，把模块级
+    的延迟导入（避免循环依赖）收在一处。
+    """
+    return build_check_examples(**kwargs)
+
+
+async def _capture_duplicate_key_rows(
+    *,
+    execute: Any,
+    target_table: str,
+    primary_key_columns: tuple[str, ...],
+    partition_filter: str,
+    limit: int = 0,
+) -> tuple[bool, list[dict[str, Any]]]:
+    """查「哪些主键重复了」—— 主键重复率这项校验的**实际取值示例**。
+
+    Returns:
+        ``(是否查到, 明细行)`` —— 「查过了没重复」与「没查成」必须能区分。
+    """
+    if execute is None or not target_table or (not primary_key_columns):
+        return (False, [])
+    try:
+        return await capture_duplicate_keys(
+            execute=execute,
+            table=target_table,
+            primary_key_columns=primary_key_columns,
+            partition_filter=partition_filter,
+            limit=limit or MAX_DUPLICATE_GROUPS,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[quality_check] duplicate key capture failed: {exc!r}")
+        return (False, [])
