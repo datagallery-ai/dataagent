@@ -1,8 +1,6 @@
 schema_version: 4
 dataagent:
   model: primary
-  limits:
-    timeout_seconds: 180
   entry: nl2sql
 models:
   primary:
@@ -24,3 +22,6 @@ plugins:
         path: $env{NL2SQL_DATABASE_PATH}
 semantic:
   base_url: $env{SEMANTIC_BASE_URL}
+
+server:
+  run_timeout_seconds: 180

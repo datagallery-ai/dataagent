@@ -108,7 +108,7 @@ MCP and SemanticLayer are optional by default. Without `semantic`, the runtime c
 | --- | --- |
 | Default model | Define an ID under `models`, set `dataagent.model`, and restart; there is no automatic fallback |
 | Listener | Change `server.host` or `server.port` in the selected YAML, restart, and update the TUI URL |
-| Execution limits | Adjust `dataagent.limits`; [field definitions](../reference/configuration.md#dataagent) distinguish model/tool counts and host timeouts; SDK hosts control the whole turn |
+| Execution limits | Set [`server.run_timeout_seconds`](../reference/configuration.md#server-settings) for the Server execution deadline and [`dataagent.limits`](../reference/configuration.md#dataagent) for per-agent model and tool call counts. Direct Python SDK callers control the overall deadline |
 | Inputs | Change `dataagent.input_workspaces` and restart; resumed sessions retain saved bindings |
 | Output root | Change `dataagent.output_root` and restart; this affects new sessions only |
 | Compiled entry | Change `dataagent.entry`, restart, and use a new session; see [entry mode](integrate/extensions/subagents.md#entry-mode) |

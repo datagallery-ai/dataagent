@@ -30,7 +30,7 @@ uv run --no-sync dataagent serve \
 
 本次产品配置来自 `/srv/demo/config.yaml`，环境文件来自 `/srv/demo/model.env`。Home 仍由 `DATAAGENT_HOME` 或默认值确定，会话状态和用户扩展仍在这个 Home 中。
 
-**产品 YAML 只选一份。** 指定 `--config` 后，Home `config.yaml` 中的模型、插件、Hook、监听地址都不参与本次配置。所选文件省略的产品字段使用程序默认值。例如 Home 写了 `server.host: 0.0.0.0` 和超时 90 秒，而所选文件省略这两项，最终取 `127.0.0.1` 和 180 秒。所选文件需要自行提供必需的模型连接。
+**产品 YAML 只选一份。** 指定 `--config` 后，Home `config.yaml` 中的模型、插件、Hook、监听地址都不参与本次配置。所选文件省略的产品字段使用程序默认值。例如 Home 的 `server` 段写了 `host: 0.0.0.0` 和 `run_timeout_seconds: 90`，而所选文件省略这两项，最终取 `127.0.0.1` 和 900 秒（15 分钟）。所选文件需要自行提供必需的模型连接。
 
 `--config` 和 `--env-file` 分别选择。只指定 `--config` 时，环境文件仍取 Home `.env`。工作目录里的 `config.yaml`、输入目录里的配置，以及 `--config` 旁边的 `.env` 都不会因此自动加入。
 
@@ -210,7 +210,7 @@ run_hooks:
 | 三条 `before_run` | 来源一、二、四依次追加，产品的空列表追加零项 |
 | 一条 `after_run` | 来源五添加 |
 
-最终启用顺序为 `[base, app]`，`plugins.config.app` 为 `{mode: batch}`。省略的 `server.host`、`server.port` 和 `dataagent.limits.timeout_seconds` 分别补为 `127.0.0.1`、`8790`、`180`。
+最终启用顺序为 `[base, app]`，`plugins.config.app` 为 `{mode: batch}`。省略的 `server.host`、`server.port` 和 `server.run_timeout_seconds` 分别补为 `127.0.0.1`、`8790`、`900`。
 
 <a name="hook"></a>
 

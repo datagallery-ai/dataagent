@@ -349,7 +349,7 @@ Client classes import from `dataagent.extensions.a2a`. Server factories import f
 
 | Name | Purpose |
 | --- | --- |
-| `A2ACaller(base_url, *, auth_token=None, timeout=180, context_id=None, http_client=None)` | Call an A2A 1.0 agent. `await send(text, *, thread_id=None)` returns `A2AResult` |
+| `A2ACaller(base_url, *, auth_token=None, timeout=None, context_id=None, http_client=None)` | Call an A2A 1.0 agent. `await send(text, *, thread_id=None)` returns `A2AResult`. Omitting `timeout` uses an HTTP timeout of 900 seconds |
 | `A2AResult` | `text`, `context_id`, `task_id`, `state`, plus optional `request_id` and `root_run_id` |
 | `A2ACallError` | Remote failure, cancellation, or rejection. Local code `TOOL_ERROR`; optional remote and correlation fields `remote_code`, `request_id`, `task_id`, `context_id`, `root_run_id` |
 | `create_a2a_server(runtime, *, host, port, auth_token=None, model=None, task_store=None, executor=None)` | Build a standalone Starlette app with replaceable model, TaskStore, or executor |

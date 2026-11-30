@@ -1,7 +1,5 @@
 schema_version: 4
 dataagent:
-  limits:
-    timeout_seconds: 3600
   entry: nl2sql
   model: primary
 models:
@@ -48,3 +46,6 @@ plugins:
       selector:
         shortcut: 1
         sel_retries: 0
+
+server:
+  run_timeout_seconds: 3600

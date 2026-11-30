@@ -130,7 +130,7 @@ def live_backend(runtime, tmp_path):
             max_retries=0,
             max_tokens=512,
         )
-        config["dataagent"] = {"limits": {"timeout_seconds": 75}}
+        config["server"] = {"run_timeout_seconds": 75}
         config_file.write_text(json.dumps(config))
         yield runtime, config, controls, calls, report
     (tmp_path / "a2a-live-report.json").write_text(
@@ -472,7 +472,7 @@ def test_live_a2a_error_codes_and_correlation(live_backend, tmp_path, monkeypatc
     tag = "A2ALIVE_" + uuid4().hex
     release = threading.Event()
     if failure == "timeout":
-        config["dataagent"]["limits"]["timeout_seconds"] = 3
+        config["server"]["run_timeout_seconds"] = 3
         controls[tag] = {"release": release}
         (runtime.paths.home / "config.yaml").write_text(json.dumps(config))
     else:

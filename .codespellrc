@@ -1,6 +1,6 @@
 [codespell]
 # Exclude specific files or directories (supports wildcards, comma-separated)
-skip = .git,thirdparty,node_modules,.lock,*.json
+skip = .git,thirdparty,node_modules,*.lock,*.json
 
 # Path to whitelist words
 ignore-words = .codespell.allow

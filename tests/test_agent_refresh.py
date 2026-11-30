@@ -216,7 +216,7 @@ async def test_explicit_env_file_is_preserved_and_host_settings_are_not_hot_chan
             await ask(client)
             home_config(
                 runtime,
-                {"server": {"port": 9000}, "dataagent": {"limits": {"timeout_seconds": 999}}},
+                {"server": {"port": 9000, "run_timeout_seconds": 999}},
             )
             (runtime.paths.home / ".mcp.yaml").write_text(
                 json.dumps(
@@ -239,7 +239,6 @@ async def test_explicit_env_file_is_preserved_and_host_settings_are_not_hot_chan
                 == "Bearer second"
             )
             assert candidate.settings.server == runtime.settings.server
-            assert candidate.timeout_seconds == runtime.timeout_seconds
             assert candidate.paths.home == runtime.paths.home
 
 

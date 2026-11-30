@@ -355,7 +355,7 @@ graph = create_deep_agent(
 
 | 名称 | 给谁 | 作用 |
 | --- | --- | --- |
-| `A2ACaller(base_url, *, auth_token=None, timeout=180, context_id=None, http_client=None)` | 调用方 | 调用另一个 A2A 1.0 Agent。`await send(text, *, thread_id=None)` 返回 `A2AResult` |
+| `A2ACaller(base_url, *, auth_token=None, timeout=None, context_id=None, http_client=None)` | 调用方 | 调用另一个 A2A 1.0 Agent。`await send(text, *, thread_id=None)` 返回 `A2AResult`。省略 `timeout` 时 HTTP 默认超时为 900 秒 |
 | `A2AResult` | 调用方 | 结果：`text`、`context_id`、`task_id`、`state`，以及可选的 `request_id`、`root_run_id` |
 | `A2ACallError` | 调用方 | 远端任务失败、取消或拒绝；本地 `error_code` 为 `TOOL_ERROR`，可选的 `remote_code`、`request_id`、`task_id`、`context_id`、`root_run_id` 用于远端诊断 |
 | `create_a2a_server(runtime, *, host, port, auth_token=None, model=None, task_store=None, executor=None)` | 宿主 | 创建独立的 Starlette 应用。可替换模型、任务存储或执行器 |

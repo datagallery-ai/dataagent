@@ -175,7 +175,7 @@ def agentkit_health_body(runtime: PreparedRuntime, instance_id: str) -> dict:
         "home": str(runtime.paths.home),
         "entry": runtime.settings.dataagent.entry,
         "user": runtime.paths.user_id,
-        "timeoutSeconds": runtime.timeout_seconds,
+        "timeoutSeconds": runtime.settings.server.run_timeout_seconds,
     }
 
 
@@ -623,7 +623,7 @@ def register_conversation_routes(
             upstream = None
             try:
                 yield encoder.encode(RunStartedEvent(thread_id=thread_id, run_id=body.run_id))
-                async with asyncio.timeout(run_runtime.timeout_seconds):
+                async with asyncio.timeout(run_runtime.settings.server.run_timeout_seconds):
                     if body.answers is not None:
                         from ag_ui.core import ResumeEntry
 

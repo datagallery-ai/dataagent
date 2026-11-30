@@ -58,7 +58,7 @@ def test_native_model_configuration_and_unknown_alias(tool_runtime):
             "api_key": settings.models["fast"].api_key,
             "use_responses_api": False,
             "max_retries": 0,
-            "timeout": settings.dataagent.limits.timeout_seconds,
+            "timeout": settings.models["fast"].timeout_seconds,
         }
         with pytest.raises(ValueError, match="Unknown model alias"):
             build_model(tool_runtime, "missing")
@@ -414,12 +414,8 @@ async def test_http_deadline_cancels_internal_model(tool_runtime):
         tool_runtime,
         settings=tool_runtime.settings.model_copy(
             update={
-                "dataagent": tool_runtime.settings.dataagent.model_copy(
-                    update={
-                        "limits": tool_runtime.settings.dataagent.limits.model_copy(
-                            update={"timeout_seconds": 0.5}
-                        ),
-                    }
+                "server": tool_runtime.settings.server.model_copy(
+                    update={"run_timeout_seconds": 0.5}
                 ),
             }
         ),

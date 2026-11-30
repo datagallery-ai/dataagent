@@ -40,7 +40,7 @@ npm run start:tui -- --config examples/nl2sql-entry.yaml
 
 除模型的 `LLM_MODEL`、`LLM_BASE_URL`、`LLM_API_KEY` 外，再设置 `SEMANTIC_BASE_URL` 和 `NL2SQL_DATABASE_PATH`。
 `NL2SQL_DATABASE_PATH` 是 sqlite 文件路径。这一层会把 `plugins.enabled` 换成 `["nl2sql"]`。
-它只写入口会用到的限额：`limits.timeout_seconds` 是宿主执行阶段时限，`plugins.config.nl2sql.model_call_budget` 是单次任务的模型调用上限。
+示例的 `server.run_timeout_seconds` 是服务端执行时限，`plugins.config.nl2sql.model_call_budget` 是单次任务的模型调用上限。
 这份文件省略的 `hooks`、`model_calls_per_agent`、`tool_calls_per_agent` 和 `input_workspaces` 来自程序默认值，留在配置里，不装进这张图。
 
 配置文件选择、插件依赖顺序、`defaults_file` 与 `plugins.config` 的合并/覆盖规则，以及环境文件优先级统一见 [配置操作](../docs/zh/guides/configuration.md#优先级)。Home 和显式配置二选一，当前内置 nl2sql 没有声明默认配置文件。显式写出的值会覆盖插件默认值，省略项才继承；Hook 数组按相应契约追加。
@@ -55,7 +55,7 @@ SDK 的调用示例见[第一次调用](../docs/zh/guides/integrate/sdk.md#witho
 | --- | --- |
 | `schema_version` | `4` |
 | `dataagent.model` | `"primary"`；引用 `models` 的配置 ID，不是服务端模型名 |
-| `dataagent.limits.timeout_seconds` | `180`；正数，用于宿主执行阶段及模型请求等超时；A2A 排队与 Checkpoint 保存不计入调用时限，SDK 自行控制整轮时限 |
+| `server.run_timeout_seconds` | 默认 `900` 秒，限制 Server 执行阶段。SDK 调用方自行控制整轮时限 |
 | `dataagent.limits.model_calls_per_agent` | `128`；每个 Agent 每次调用的模型循环上限，非整棵子 Agent 树的预算；不覆盖摘要器所有内部调用 |
 | `dataagent.limits.tool_calls_per_agent` | `128`；每个 Agent 每次调用的工具次数上限；主/子 Agent 独立计数，新一轮重置；超限抛错 |
 | `dataagent.input_workspaces` | `[]`；可选只读输入列表，在 Home 或显式配置声明；空列表不创建默认输入目录 |
@@ -65,6 +65,7 @@ SDK 的调用示例见[第一次调用](../docs/zh/guides/integrate/sdk.md#witho
 | `models.<id>.name` | 必填非空；服务商实际模型名 |
 | `models.<id>.base_url` | 必填非空；API 根地址，是否带 `/v1` 按服务商要求，不填到 `/chat/completions` |
 | `models.<id>.api_key` | 必填非空；建议引用 `"$env{LLM_API_KEY}"` |
+| `models.<id>.timeout_seconds` | `300`（5 分钟），模型 SDK 的 HTTP 请求超时。REST/AG-UI 和入站 A2A 的执行还受 `server.run_timeout_seconds` 约束。直接用 Python SDK 时，由调用方控制整轮时限 |
 | `models.<id>.max_retries` | `2`；非负整数，模型 SDK 单次请求的最大重试次数（首次请求不计）；`0` 禁用 |
 | `plugins.enabled` | 默认 `[]`；本示例为 `["common"]`，需先把 `examples/plugins/common` 完整复制到 `<home>/plugins/common`；按顺序装配，不允许重复 ID；`[]` 不禁用独立 Skills/Hooks 和宿主工具 |
 | `plugins.paths` | `[]`；填写每个插件自身目录，不是插件集合父目录；添加路径不等于启用 |

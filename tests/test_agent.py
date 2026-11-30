@@ -796,14 +796,6 @@ def test_unknown_compiled_name_lists_only_compiled_subagents(runtime, tmp_path):
 
 async def test_entry_graph_checkpoints_and_keeps_the_cached_model(runtime, tmp_path):
     prepared, evidence = _runtime_with_entry(runtime, tmp_path, "direct")
-    dataagent = prepared.settings.dataagent.model_copy(
-        update={
-            "limits": prepared.settings.dataagent.limits.model_copy(update={"timeout_seconds": 30}),
-        }
-    )
-    prepared = replace(
-        prepared, settings=prepared.settings.model_copy(update={"dataagent": dataagent})
-    )
     model = ScriptedModel(responses=[])
     context = AgentContext(prepared, model=model)
     graph = build_graph(prepared, context=context, checkpointer=InMemorySaver())

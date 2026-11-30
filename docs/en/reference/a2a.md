@@ -105,7 +105,7 @@ Success omits `error`. Polling or canceling does not replace the creation correl
 | `INTERNAL_ERROR` | Other failures, including checkpoint persistence |
 | `CANCELLED` | Task canceled, state `TASK_STATE_CANCELED` |
 
-Stages include `validation`, `queue`, `session_prepare`, `agent_invoke`, `checkpoint_settle`, and `response`. A checkpoint write failure can fail a successful model run. Inbound `dataagent.limits.timeout_seconds` bounds agent `ainvoke` only. Queueing, preparation, and settlement are outside the limit. After a client timeout, [poll](#tasks) if you have the ID.
+Stages include `validation`, `queue`, `session_prepare`, `agent_invoke`, `checkpoint_settle`, and `response`. A checkpoint write failure can fail a successful model run. Inbound `server.run_timeout_seconds` bounds agent `ainvoke` only. Queueing, preparation, and settlement are outside the limit. After a client timeout, [poll](#tasks) if you have the ID.
 
 <a name="tasks"></a>
 

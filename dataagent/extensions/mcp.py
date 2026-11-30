@@ -2,7 +2,6 @@
 
 import asyncio
 import re
-from datetime import timedelta
 
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -25,13 +24,10 @@ async def load_mcp_tools(runtime: PreparedRuntime) -> list[BaseTool]:
             connection.update(
                 args=list(connection["args"]),
                 env=dict(connection["env"]),
-                session_kwargs={"read_timeout_seconds": timedelta(seconds=runtime.timeout_seconds)},
             )
         else:
             connection.update(
                 headers=dict(connection["headers"]),
-                timeout=runtime.timeout_seconds,
-                sse_read_timeout=runtime.timeout_seconds,
             )
         connections[name] = connection
     client = MultiServerMCPClient(connections)
@@ -39,7 +35,7 @@ async def load_mcp_tools(runtime: PreparedRuntime) -> list[BaseTool]:
     # A single deadline fits inside the launcher's 30-second readiness budget.
     server = None
     try:
-        async with asyncio.timeout(min(20, runtime.timeout_seconds)):
+        async with asyncio.timeout(20):
             for server in connections:
                 try:
                     discovered = await client.get_tools(server_name=server)

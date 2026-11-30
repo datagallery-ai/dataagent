@@ -43,12 +43,12 @@ JSON 成功响应和已处理的 HTTP 错误采用以下信封：
     "home": "/absolute/path/to/.dataagent",
     "entry": null,
     "user": "default",
-    "timeoutSeconds": 180
+    "timeoutSeconds": 900
   }
 }
 ```
 
-用 `conversation.ready` 判断就绪状态。`instanceId` 标识进程，`timeoutSeconds` 来自 `dataagent.limits.timeout_seconds`。`entry` 返回配置值，接口不会判断该值是否能解析为编译型子代理。响应不包含输入目录、状态目录或配置正文。
+用 `conversation.ready` 判断就绪状态。`instanceId` 标识进程，`timeoutSeconds` 来自 `server.run_timeout_seconds`。`entry` 返回配置值，接口不会判断该值是否能解析为编译型子代理。响应不包含输入目录、状态目录或配置正文。
 
 <a name="sessions-and-runs"></a>
 

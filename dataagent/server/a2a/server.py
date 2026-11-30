@@ -144,7 +144,7 @@ class AgentHost:
                 config["recursion_limit"] = graph.config["recursion_limit"]
             if invocation:
                 invocation.stage = "agent_invoke"
-            async with asyncio.timeout(self.runtime.timeout_seconds):
+            async with asyncio.timeout(self.runtime.settings.server.run_timeout_seconds):
                 result = await handle.ainvoke(graph_input, config)
             if turn is not None:
                 if invocation:

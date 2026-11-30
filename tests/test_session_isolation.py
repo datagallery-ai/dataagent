@@ -355,7 +355,12 @@ def test_native_shell_can_cd_to_absolute_output_and_share_file_paths(tmp_path, m
 
 
 def test_native_shell_preserves_error_timeout_and_truncation_results(tmp_path):
-    runtime = runtime_for(tmp_path)
+    runtime = runtime_for(
+        tmp_path,
+        extra={
+            "server": {"run_timeout_seconds": 60},
+        },
+    )
     session = runtime.paths.for_session("shell-results")
     backend = build_filesystem_backend(runtime, session)
     if sys.platform == "win32":
@@ -369,6 +374,6 @@ def test_native_shell_preserves_error_timeout_and_truncation_results(tmp_path):
     python = _cmd_quote(sys.executable) if sys.platform == "win32" else shlex.quote(sys.executable)
     result = backend.execute(f'{python} -c "import time; time.sleep(0.2)"', timeout=0.01)
     assert result.exit_code == 124 and "timed out" in result.output
-    assert backend.default._default_timeout == runtime.timeout_seconds
+    assert backend.default._default_timeout == 120
     result = backend.execute(f'{python} -c "print(chr(120) * 100001)"')
     assert result.exit_code == 0 and result.truncated

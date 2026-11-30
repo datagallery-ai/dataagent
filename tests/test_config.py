@@ -78,7 +78,25 @@ def test_nl2sql_entry_example_loads(tmp_path, monkeypatch):
     assert nl2sql["database"]["dialect"] == "sqlite"
     assert settings.semantic is not None
     assert settings.semantic.base_url == "http://semantic.invalid"
-    assert settings.dataagent.limits.timeout_seconds == 180
+    assert settings.server.run_timeout_seconds == 180
+
+
+@pytest.mark.parametrize("removed_field", ["timeout_seconds", "tool_timeout_seconds"])
+def test_run_timeout_uses_server_and_rejects_removed_limit(tmp_path, merge_data, removed_field):
+    path = tmp_path / "config.yaml"
+    options = LaunchOptions(cwd=tmp_path, config=path)
+    config = {
+        **merge_data,
+        "server": {"run_timeout_seconds": 60},
+    }
+    path.write_text(json.dumps(config))
+    settings = prepare_runtime(options).settings
+    assert settings.server.run_timeout_seconds == 60
+
+    config["dataagent"] = {"limits": {removed_field: 33}}
+    path.write_text(json.dumps(config))
+    with pytest.raises(ConfigurationLoadError, match=rf"dataagent\.limits\.{removed_field}"):
+        prepare_runtime(options)
 
 
 def test_config_environment_precedence_and_path_anchor(tmp_path, monkeypatch):
@@ -255,8 +273,8 @@ def test_merge_uses_input_order_and_recursive_fields_without_mutating_layers(tmp
         "cli",
         {
             **merge_data,
-            "server": {"port": 8800},
-            "dataagent": {"limits": {"timeout_seconds": 30, "model_calls_per_agent": 3}},
+            "server": {"port": 8800, "run_timeout_seconds": 30},
+            "dataagent": {"limits": {"model_calls_per_agent": 3}},
         },
     )
     last = merge_layer(
@@ -272,14 +290,15 @@ def test_merge_uses_input_order_and_recursive_fields_without_mutating_layers(tmp
     assert settings.models["primary"].name == "last-model"
     assert settings.models["primary"].base_url == "https://example.invalid/v1"
     assert settings.dataagent.limits.model_calls_per_agent == 7
-    assert settings.dataagent.limits.timeout_seconds == 30
+    assert settings.server.run_timeout_seconds == 30
     assert settings.server.port == 8801
     assert (
         settings.server.host == "127.0.0.1"
         and settings.dataagent.limits.tool_calls_per_agent == 128
     )
     assert first.data["models"] == merge_data["models"]
-    assert first.data["dataagent"]["limits"] == {"timeout_seconds": 30, "model_calls_per_agent": 3}
+    assert first.data["dataagent"]["limits"] == {"model_calls_per_agent": 3}
+    assert first.data["server"] == {"port": 8800, "run_timeout_seconds": 30}
     assert last.data["models"]["primary"] == {"name": "last-model"}
     assert last.data["server"] == {"port": 8801}
 

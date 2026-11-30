@@ -43,12 +43,12 @@ When the engine is unavailable, the `conversation` object on `/healthz` contains
     "home": "/absolute/path/to/.dataagent",
     "entry": null,
     "user": "default",
-    "timeoutSeconds": 180
+    "timeoutSeconds": 900
   }
 }
 ```
 
-Use `conversation.ready` for readiness. `instanceId` identifies the process, and `timeoutSeconds` reflects `dataagent.limits.timeout_seconds`. `entry` reports the configured value without checking whether it resolves to a compiled subagent. The response omits input directories, the state directory, and configuration contents.
+Use `conversation.ready` for readiness. `instanceId` identifies the process, and `timeoutSeconds` reflects `server.run_timeout_seconds`. `entry` reports the configured value without checking whether it resolves to a compiled subagent. The response omits input directories, the state directory, and configuration contents.
 
 <a name="sessions-and-runs"></a>
 

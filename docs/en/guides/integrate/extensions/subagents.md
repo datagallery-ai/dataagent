@@ -61,7 +61,7 @@ dataagent:
 
 The name matches `[a-z][a-z0-9_-]{0,63}` and must name an enabled compiled subagent. An unknown name lists available entries.
 
-- Entry mode still compiles or reads declarations, but does not assemble root hooks, model/tool call limits, input workspaces, Skills, tools including MCP, plugin prompts, other subagents, or root middleware into the entry wrapper. `limits.timeout_seconds` still bounds host execution. See [run limits](../../../reference/configuration.md#dataagent).
+- Entry mode still compiles or reads declarations, but does not assemble root hooks, model/tool call limits, input workspaces, Skills, tools including MCP, plugin prompts, other subagents, or root middleware into the entry wrapper. `server.run_timeout_seconds` still bounds host execution. See [run limits](../../../reference/configuration.md#server-settings).
 - Use separate `thread_id` values for the normal root and the compiled entry because checkpoint shapes differ.
 - Use `ainvoke` or `astream`. Async-only Runnables such as nl2sql may fail with synchronous calls.
 - Entry names are checked before factories. MCP discovery and plugin factories still run for valid entries and can fail assembly. REST discovers MCP before marking the conversation engine ready.

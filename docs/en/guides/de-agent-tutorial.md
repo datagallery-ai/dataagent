@@ -32,8 +32,6 @@ schema_version: 4
 dataagent:
   model: primary
   entry: null
-  limits:
-    timeout_seconds: 600
 models:
   primary:
     provider: openai
@@ -58,6 +56,7 @@ plugins:
 server:
   host: 127.0.0.1
   port: 8790
+  run_timeout_seconds: 600
 ```
 
 | Setting | Example purpose and default behavior |

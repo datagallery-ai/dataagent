@@ -112,7 +112,7 @@ MCP 和 SemanticLayer 默认都不是必需服务。未配置 `semantic` 时，�
 | --- | --- |
 | 换默认模型 | 在 `models` 定义模型 ID，修改 `dataagent.model` 后重启；没有自动回退 |
 | 改监听地址或端口 | 修改所选 YAML 的 `server.host`、`server.port` 后重启；TUI 连接地址同步修改 |
-| 限制执行 | 修改 `dataagent.limits`；[配置字段速查 · dataagent](../reference/configuration.md#dataagent)说明模型、工具次数及宿主时限，SDK 调用方控制整轮时限 |
+| 限制执行 | 用 [`server.run_timeout_seconds`](../reference/configuration.md#server-settings) 设置 Server 的执行时限，用 [`dataagent.limits`](../reference/configuration.md#dataagent) 设置每个 Agent 的模型和工具调用次数。直接使用 Python SDK 时，由调用方控制整轮时限 |
 | 改输入目录 | 修改 `dataagent.input_workspaces` 并重启；恢复已有会话仍使用保存的绑定 |
 | 改产物根目录 | 修改 `dataagent.output_root` 并重启，只影响新会话；已有会话保留原目录 |
 | 选择编译型入口 | 修改 `dataagent.entry`，重启并使用新会话；见[开发子代理 · 入口模式](integrate/extensions/subagents.md#entry-mode) |

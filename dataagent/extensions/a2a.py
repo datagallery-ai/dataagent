@@ -20,8 +20,6 @@ from langchain_core.tools import BaseTool, StructuredTool
 from dataagent.config.declarations import NAME_PATTERN
 from dataagent.diagnostics.errors import DataAgentError
 
-# Matches dataagent.limits.timeout_seconds. A remote DataAgent turn uses the same budget.
-DEFAULT_TIMEOUT = 180.0
 _INPUT_REQUIRED = "TASK_STATE_INPUT_REQUIRED"
 
 
@@ -68,7 +66,7 @@ class A2ACaller:
         base_url: str,
         *,
         auth_token: str | None = None,
-        timeout: float = DEFAULT_TIMEOUT,
+        timeout: float | None = None,
         context_id: str | None = None,
         http_client: httpx.AsyncClient | None = None,
     ):
@@ -76,7 +74,7 @@ class A2ACaller:
             raise ValueError("A2A base_url must not be blank")
         self.base_url = base_url.rstrip("/")
         self.auth_token = auth_token
-        self.timeout = timeout
+        self.timeout = 900 if timeout is None else timeout
         self._contexts: dict[str | None, str] = {}
         self._tasks: dict[str | None, str] = {}
         if context_id:
@@ -155,7 +153,7 @@ def remote_agent_tool(
     base_url: str,
     *,
     auth_token: str | None = None,
-    timeout: float = DEFAULT_TIMEOUT,
+    timeout: float | None = None,
     description: str = "",
     http_client: httpx.AsyncClient | None = None,
 ) -> BaseTool:
@@ -190,15 +188,12 @@ def load_a2a_tools(runtime) -> list[BaseTool]:
     tools = []
     for spec in runtime.settings.a2a.remote_agents:
         token = None if spec.auth_token is None else spec.auth_token.get_secret_value()
-        timeout = spec.timeout_seconds
-        if timeout is None:
-            timeout = runtime.timeout_seconds
         tools.append(
             remote_agent_tool(
                 spec.id,
                 str(spec.url).rstrip("/"),
                 auth_token=token,
-                timeout=timeout,
+                timeout=spec.timeout_seconds,
                 description=spec.description,
             )
         )

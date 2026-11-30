@@ -30,7 +30,7 @@ uv run --no-sync dataagent serve \
 
 The product configuration comes from `/srv/demo/config.yaml`, and environment values come from `/srv/demo/model.env`. Home still comes from `DATAAGENT_HOME` or its default. Session state and user extensions continue to use that Home.
 
-**Startup selects one product YAML.** With `--config`, the model, plugin, Hook, and listener settings in Home `config.yaml` do not participate. Omitted product fields use program defaults. For example, if Home sets `server.host: 0.0.0.0` and a 90-second timeout, but the selected file omits both, the effective values are `127.0.0.1` and 180 seconds. The selected file supplies its own required model connection.
+**Startup selects one product YAML.** With `--config`, the model, plugin, Hook, and listener settings in Home `config.yaml` do not participate. Omitted product fields use program defaults. For example, if the Home `server` section sets `host: 0.0.0.0` and `run_timeout_seconds: 90` while the selected file omits both, the effective values are `127.0.0.1` and 900 seconds (15 minutes). The selected file supplies its own required model connection.
 
 Product YAML and environment selection are independent. With only `--config`, the environment file remains Home `.env`. Working-directory `config.yaml`, configurations in input directories, and an `.env` beside `--config` are not automatically added.
 
@@ -214,7 +214,7 @@ run_hooks:
 | Three `before_run` registrations | Sources one, two, and four append in order. The product's empty list adds zero entries |
 | One `after_run` registration | Added by source five |
 
-The effective enabled order is `[base, app]`, and `plugins.config.app` is `{mode: batch}`. The omitted `server.host`, `server.port`, and `dataagent.limits.timeout_seconds` become `127.0.0.1`, `8790`, and `180`.
+The effective enabled order is `[base, app]`, and `plugins.config.app` is `{mode: batch}`. The omitted `server.host`, `server.port`, and `server.run_timeout_seconds` become `127.0.0.1`, `8790`, and `900`.
 
 <a name="objects-lists-empty-values-and-hooks"></a>
 

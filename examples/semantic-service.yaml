@@ -5,7 +5,6 @@ schema_version: 4
 dataagent:
   model: primary
   limits:
-    timeout_seconds: 180
     model_calls_per_agent: 30
     tool_calls_per_agent: 30
 models:
@@ -34,3 +33,6 @@ semantic:
   # password: $env{SEMANTIC_PASSWORD}
   # Set the service's scenario header only when required by that deployment.
   # semantic_scenario: business_twin
+
+server:
+  run_timeout_seconds: 180

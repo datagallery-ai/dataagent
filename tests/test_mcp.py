@@ -9,7 +9,6 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -348,21 +347,6 @@ async def test_discovery_timeout_cleans_up_started_process(tmp_path):
                 }
             )
         },
-    )
-    settings = runtime.settings
-    runtime = replace(
-        runtime,
-        settings=settings.model_copy(
-            update={
-                "dataagent": settings.dataagent.model_copy(
-                    update={
-                        "limits": settings.dataagent.limits.model_copy(
-                            update={"timeout_seconds": 1}
-                        ),
-                    }
-                ),
-            }
-        ),
     )
     with pytest.raises(ValueError, match="MCP discovery timed out at mcp__user__calc"):
         await load_mcp_tools(runtime)

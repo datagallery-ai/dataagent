@@ -68,7 +68,7 @@ def build_model(runtime: PreparedRuntime, name: str | None = None) -> BaseChatMo
         api_key=config.api_key,
         use_responses_api=False,
         max_retries=config.max_retries,
-        timeout=settings.dataagent.limits.timeout_seconds,
+        timeout=config.timeout_seconds,
         **kwargs,
     )
 
