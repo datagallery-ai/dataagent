@@ -269,19 +269,12 @@ class HITLPolicySpec(StrictModel):
         return self
 
 
-class HITLSettings(StrictModel):
-    """Global HITL runtime settings, configured only in the main config.yaml."""
-
+class HITLConfig(StrictModel):
     enabled: bool = Field(default=True, strict=True)
+    instructions: str | None = Field(default=None, min_length=1)
     hitl_auto_resolve: bool = Field(default=False, strict=True)
     hitl_task_index_path: str = ""
     hitl_budget: int = Field(default=4, ge=0, strict=True)
-
-
-class HITLConfig(StrictModel):
-    """Plugin HITL capabilities; runtime switches belong to HITLSettings."""
-
-    instructions: str | None = Field(default=None, min_length=1)
     answer_service: str | None = Field(default=None, min_length=1)
     policies: list[HITLPolicySpec] = Field(default_factory=list)
 

@@ -13,24 +13,10 @@
 | `schema_version` | `4` | `4` | 唯一接受的产品配置版本 |
 | `dataagent` | 对象 | 见下表 | 模型选择、限额、Hook、只读输入、入口 |
 | `models` | 对象 | 必填 | 模型 ID 到连接。至少要能解析 `dataagent.model` |
-| `hitl` | 对象 | 见下表 | 全局交互开关和评测自动回答参数 |
 | `plugins` | 对象 | `enabled: []`，`paths: []` | 启用列表和额外插件目录 |
 | `server` | 对象 | 见下表 | 后端监听地址。`dataagent serve`、`dataagent serve-a2a`（可用 `--host`、`--port` 覆盖）、网页和部署读同一字段 |
 | `semantic` | 对象或省略 | 省略 | 省略时不创建语义客户端 |
 | `a2a` | 对象或省略 | 省略 | 本服务的 Agent Card 和本进程要调用的远端 Agent。见下文 `a2a` 一节 |
-
-## `hitl`
-
-主配置统一控制 HITL 运行方式；插件 `.plugin.yaml` 仅声明策略、提示词与服务，不接受这些运行参数。
-
-| 字段 | 默认 | 说明 |
-| --- | --- | --- |
-| `enabled` | `true` | 全局开关；关闭时不装配 HITL 策略、提示词和提问工具 |
-| `hitl_auto_resolve` | `false` | 开启后所有 HITL 由唯一的已声明服务自动回答，不回退人工 |
-| `hitl_budget` | `4` | 非负整数，当前任务的自动回答交互预算 |
-| `hitl_task_index_path` | `""` | Golden SQL 任务索引 JSON 路径；相对主配置文件所在目录解析 |
-
-未声明 HITL 的插件不会因全局开关而获得交互能力。评测任务独立运行，预算和去重使用当前运行的回答历史。
 
 ## `dataagent`
 

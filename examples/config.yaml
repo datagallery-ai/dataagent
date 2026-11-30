@@ -40,11 +40,6 @@ plugins:
   - common
   paths: []
   config: {}
-hitl:
-  enabled: true
-  hitl_auto_resolve: false
-  hitl_budget: 4
-  hitl_task_index_path: ""
 semantic: null
 a2a:
   card:

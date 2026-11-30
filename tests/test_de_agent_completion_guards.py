@@ -9,7 +9,6 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
-from dataagent.config.declarations import HITLSettings
 from dataagent.core.graph import create_deep_agent
 from dataagent.extensions.hitl import HITLContext, HITLMiddleware
 from dataagent.extensions.loading import PythonLoader
@@ -141,11 +140,11 @@ async def test_completion_guards_are_controlled_by_policy_registration(
     policy = {"id": "guard", "at": "after_model", "handler": f"hitl/completion_guards.py:{name}"}
     mw = HITLMiddleware.from_config(
         {
+            "enabled": enabled,
             "policies": [policy] if include_policy else [],
         },
         root=ROOT,
         namespace="de-agent",
-        settings=HITLSettings(enabled=enabled),
     )
     graph = create_deep_agent(
         model=ScriptedModel(responses=[AIMessage(content=content)]),

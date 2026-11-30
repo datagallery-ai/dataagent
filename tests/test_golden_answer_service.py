@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from langchain_core.messages import HumanMessage
 
-from dataagent.config.declarations import HITLSettings, PluginSpec
+from dataagent.config.declarations import PluginSpec
 from dataagent.config.strict_yaml import read_yaml
 from dataagent.extensions.compiler import compile_extensions
 from dataagent.extensions.hitl import HITLMiddleware
@@ -76,16 +76,23 @@ def test_compiler_enables_service_from_hitl_config(index):
     spec = spec.model_copy(
         update={"tools": {}, "subagents": [], "skills": [], "hooks": [], "system_prompt_file": None}
     )
-    compiled = compile_extensions(
-        [(ROOT, spec)],
-        hitl_settings=HITLSettings(
-            hitl_auto_resolve=True,
-            hitl_task_index_path=str(index),
-            hitl_budget=8,
-        ),
+    spec = spec.model_copy(
+        update={
+            "hitl": spec.hitl.model_copy(
+                update={
+                    "hitl_auto_resolve": True,
+                    "hitl_task_index_path": str(index),
+                    "hitl_budget": 8,
+                }
+            )
+        }
     )
+    compiled = compile_extensions([(ROOT, spec)])
     mw = next(m for m in compiled["middleware"] if isinstance(m, HITLMiddleware))
     assert mw.answer_mode == "auto" and mw.answer_budget == 8
+    spec = spec.model_copy(
+        update={"hitl": spec.hitl.model_copy(update={"hitl_auto_resolve": False})}
+    )
     compiled = compile_extensions([(ROOT, spec)])
     assert (
         next(m for m in compiled["middleware"] if isinstance(m, HITLMiddleware)).answer_mode
@@ -104,13 +111,15 @@ def test_disabled_hitl_ignores_auto_service_and_resources(tmp_path):
         {
             "id": "disabled",
             "hitl": {
+                "enabled": False,
+                "hitl_auto_resolve": True,
                 "answer_service": "missing.py:Service",
                 "instructions": "missing.md",
                 "policies": [{"id": "gate", "at": "before_tool", "handler": "missing.py:Handler"}],
             },
         }
     )
-    compiled = compile_extensions([(tmp_path, spec)], hitl_settings=HITLSettings(enabled=False))
+    compiled = compile_extensions([(tmp_path, spec)])
     assert not any(isinstance(m, HITLMiddleware) for m in compiled["middleware"])
     assert "request_human_feedback" not in {tool.name for tool in compiled["tools"]}
 
@@ -127,7 +136,9 @@ def test_compiler_merges_plugin_hitl_with_one_shared_service(tmp_path, auto_plug
             {
                 "id": name,
                 "hitl": {
-                    **({"answer_service": "answer.py:Service"} if i < auto_plugins else {}),
+                    "hitl_auto_resolve": i < auto_plugins,
+                    "answer_service": "answer.py:Service",
+                    "hitl_budget": 3,
                     "policies": [{"id": "gate", "at": "before_tool"}],
                 },
             }
@@ -136,15 +147,9 @@ def test_compiler_merges_plugin_hitl_with_one_shared_service(tmp_path, auto_plug
     ]
     if auto_plugins == 2:
         with pytest.raises(ValueError, match="Only one automatic HITL answer service"):
-            compile_extensions(
-                [(tmp_path, spec) for spec in specs],
-                hitl_settings=HITLSettings(hitl_auto_resolve=True, hitl_budget=3),
-            )
+            compile_extensions([(tmp_path, spec) for spec in specs])
         return
-    compiled = compile_extensions(
-        [(tmp_path, spec) for spec in specs],
-        hitl_settings=HITLSettings(hitl_auto_resolve=True, hitl_budget=3),
-    )
+    compiled = compile_extensions([(tmp_path, spec) for spec in specs])
     middlewares = [m for m in compiled["middleware"] if isinstance(m, HITLMiddleware)]
     assert len(middlewares) == 1
     middleware = middlewares[0]
@@ -197,12 +202,10 @@ async def test_legacy_llm_prompts_and_postprocessing_match(case, tmp_path):
     assert requests == case["requests"]
 
 
-def test_from_config_reads_separate_runtime_settings(index):
+def test_from_config_reads_nested_auto_answer_fields(index):
     config = read_yaml(ROOT / ".plugin.yaml")["hitl"]
-    settings = HITLSettings(hitl_auto_resolve=True, hitl_task_index_path=str(index), hitl_budget=8)
-    middleware = HITLMiddleware.from_config(
-        config, root=ROOT, namespace="de-agent", settings=settings
-    )
+    config.update(hitl_auto_resolve=True, hitl_task_index_path=str(index), hitl_budget=8)
+    middleware = HITLMiddleware.from_config(config, root=ROOT, namespace="de-agent")
     assert middleware.answer_mode == "auto" and middleware.answer_budget == 8
     assert middleware.answer_service.index_path == str(index)
 
@@ -216,6 +219,8 @@ def test_from_config_reads_separate_runtime_settings(index):
         ("hitl_budget", "4"),
     ],
 )
-def test_runtime_auto_answer_fields_are_validated(field, value):
+def test_nested_auto_answer_fields_are_validated(field, value):
+    from dataagent.config.declarations import HITLConfig
+
     with pytest.raises(ValueError):
-        HITLSettings.model_validate({field: value})
+        HITLConfig.model_validate({field: value})

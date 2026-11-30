@@ -288,10 +288,10 @@ return ResumeDecision(
 | 接口 | 行为 |
 | --- | --- |
 | `HITLMiddleware(policies, *, model_feedback=False)` | 接收 `HITLPolicy` 列表；完整策略 ID 必须唯一。`model_feedback=True` 时提供共享反馈工具 |
-| `HITLMiddleware.from_config(config, *, root, namespace="main", loader=None, settings=None)` | 接收 `HITLConfig` 或字典；`root` 是处理器路径基准，`namespace` 用于策略 ID。启用时创建 handler 并提供反馈工具；禁用时返回空中间件 |
+| `HITLMiddleware.from_config(config, *, root, namespace="main", loader=None)` | 接收 `HITLConfig` 或字典；`root` 是处理器路径基准，`namespace` 用于策略 ID。启用时创建 handler 并提供反馈工具；禁用时返回空中间件 |
 | `HITLPolicy(spec, handler, namespace="main")` | 绑定已校验的 `HITLPolicySpec` 和 `HITLHandler`，完整 ID 为 `<namespace>/<spec.id>` |
 
-标准插件装配把已启用来源的策略汇集到默认根图上的一个中间件，并读取 `instructions` 提示词。主配置 `hitl.enabled: false` 会跳过所有插件的 HITL 处理器、服务和提示词。插件清单仅声明能力，运行参数使用 `HITLSettings`，显式调用时通过 `settings` 参数传入。显式 `from_config` 不负责读取或传入图的提示词。
+标准插件装配把已启用来源的策略汇集到默认根图上的一个中间件，并读取 `instructions` 提示词。关闭某个插件的 HITL 会跳过其处理器和提示词，其他来源仍可使用。显式 `from_config` 不负责读取或传入图的提示词。
 
 | 阶段 | 时机 |
 | --- | --- |

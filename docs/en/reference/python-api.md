@@ -282,10 +282,10 @@ The middleware lives in `dataagent.extensions.hitl`. It saves pending interactio
 | Interface | Behavior |
 | --- | --- |
 | `HITLMiddleware(policies, *, model_feedback=False)` | Accepts a list of `HITLPolicy`. Full IDs must be unique. `model_feedback=True` adds the shared feedback tool |
-| `HITLMiddleware.from_config(config, *, root, namespace="main", loader=None, settings=None)` | Accepts `HITLConfig` or a dictionary. `root` anchors handler paths and `namespace` prefixes IDs. When enabled, constructs handlers and adds feedback; disabled configuration returns empty middleware |
+| `HITLMiddleware.from_config(config, *, root, namespace="main", loader=None)` | Accepts `HITLConfig` or a dictionary. `root` anchors handler paths and `namespace` prefixes IDs. When enabled, constructs handlers and adds feedback; disabled configuration returns empty middleware |
 | `HITLPolicy(spec, handler, namespace="main")` | Binds a validated `HITLPolicySpec` and `HITLHandler`; the full ID is `<namespace>/<spec.id>` |
 
-Standard plugin assembly combines policies into one middleware on the default root graph and loads `instructions`. Main configuration `hitl.enabled: false` skips all plugin HITL handlers, services and prompts. Plugin manifests declare capabilities; runtime parameters use `HITLSettings`, passed through `settings` for explicit assembly. Explicit `from_config` does not load or pass a prompt to the graph.
+Standard plugin assembly combines enabled policies into one middleware on the default root graph and loads `instructions`. Disabling a plugin's HITL skips its handlers and prompt while other sources remain active. Explicit `from_config` does not load or pass a prompt to the graph.
 
 | Phase | Timing |
 | --- | --- |

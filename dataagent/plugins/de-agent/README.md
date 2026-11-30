@@ -134,7 +134,7 @@ metadata-recall 的模型槽位和温度在 `subagents/metadata-recall.yaml` 的
 
 ## HITL 自动答复
 
-默认启用 HITL 并使用人工回答。运行参数只在主 `config.yaml` 的顶层 `hitl` 中配置；评测自动回答示例：
+默认人工回答。评测时沿用旧参数名，在本插件 `.plugin.yaml` 的 `hitl` 配置块中设置（无需修改 `config.yaml`）：
 
 ```yaml
 hitl:
@@ -144,9 +144,7 @@ hitl:
   hitl_budget: 8
 ```
 
-主配置中 `enabled: false` 可统一关闭 HITL，索引相对路径以主配置文件所在目录为基准。插件 `.plugin.yaml` 的 `hitl` 仅声明 `instructions`、`answer_service` 和 `policies`，不再接受上述四个运行参数。多个插件的策略共用一个回答服务；auto 模式必须且只能有一个插件声明服务。
-
-`false` 对应 human，`true` 对应 auto；auto 覆盖 policy 和模型主动发起的所有 HITL，不使用策略白名单，也不回退等待人工。未填写预算时为 4 轮；预算包含程序化答复、模型答复和历史答案复用。预算耗尽后自动提供收敛答复，不代表业务确认；最终 IR 口径检视保留一次预算外机会。每个评测任务独立运行，预算与去重直接使用当前工作流状态中的回答历史。
+`false` 对应 human，`true` 对应 auto；auto 覆盖 policy 和模型主动发起的所有 HITL，不使用策略白名单，也不回退等待人工。未填写预算时为 4 轮；预算包含程序化答复、模型答复和历史答案复用。预算耗尽后自动提供收敛答复，不代表业务确认；最终 IR 口径检视保留一次预算外机会。任务作用域由原生任务标识（若有）或当前用户请求标识确定。
 
 `tasks.json` 顶层为数组，`query` 与 `golden_sql_path` 必需，`task_id`、`name` 可选。匹配规则保持 main_legacy：精确、包含及关键词匹配；同分保留先出现的任务。SQL 相对路径基于索引文件所在目录解析。无需配置单题 SQL 路径或服务入口，也不实现旧注释中已失效的目录扫描方式。
 

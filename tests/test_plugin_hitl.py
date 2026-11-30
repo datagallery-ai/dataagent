@@ -8,7 +8,7 @@ from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from dataagent.config.declarations import HITLSettings, PluginSpec
+from dataagent.config.declarations import PluginSpec
 from dataagent.core.graph import create_deep_agent
 from dataagent.extensions.compiler import compile_extensions
 from dataagent.extensions.hitl import HITLMiddleware
@@ -83,6 +83,7 @@ def test_disabled_hitl_skips_files_and_python_imports(tmp_path):
         {
             "id": "off",
             "hitl": {
+                "enabled": False,
                 "instructions": "missing.md",
                 "policies": [
                     {
@@ -93,7 +94,7 @@ def test_disabled_hitl_skips_files_and_python_imports(tmp_path):
             },
         }
     )
-    result = compile_extensions([(tmp_path, spec)], hitl_settings=HITLSettings(enabled=False))
+    result = compile_extensions([(tmp_path, spec)])
     assert not any(isinstance(m, HITLMiddleware) for m in result["middleware"])
     assert not result["system_prompt"]
 
@@ -122,6 +123,7 @@ async def test_model_feedback_waits_before_parallel_work_and_returns_raw_reply(t
             {
                 "id": name,
                 "hitl": {
+                    "enabled": True,
                     "instructions": "hitl.md",
                 },
             }
