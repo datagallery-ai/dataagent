@@ -2,78 +2,43 @@
 name: feature-engineering
 description: |
   从零开发数仓特征表。适用于根据用户需求创建新的特征表，并生成配套的 DDL（建表）与 INSERT（插入）SQL 的场景。
-  不适用于：给已有表新增列（走 add-columns skill）、纯 SQL 语法规范（见 sql_rules skill）。
+  不适用于：给已有表新增列（走 add-columns skill）、纯 SQL 语法规范（见 sql-rules skill）。
 ---
 
 # 特征开发
 
-根据用户的需求进行特征开发。计划内容包含但不仅限于：
-- 查询相关的元数据、表、知识、命名规范等信息
-- 根据查询到的相关内容，编写口径冻结表（仅作写 SQL 的前置契约，不写入 / 不驱动 DataTaskIR）
-- 编写DDL/INSERT的SQL, 必须先写DDL，再写INSERT SQL
-- 根据查询到的相关规范内容，对生成的SQL进行校验，是否符合规范和要求
-- 在你认为SQL质量无问题后，将SQL打印出来给用户看，与用户交互确认是否完成任务，等待用户确认是否结束
-- 结束之前告诉用户生成的文件、工作目录在哪里。
-- 当你需要写INSERT SQL语句的时候，你必须要使用`task(subagent_type="nl2sql")`工具。
-- 你需要保证在`task(subagent_type="nl2sql")`工具调用前已经调用过task(subagent_type="metadata-recall")工具。
-- **历史 SQL 检索（启用后执行）**：schema linking 完成后、委派 NL2SQL 之前，使用独立 `task(subagent_type="history-sql-recall", description=检索需求)`；禁止把历史检索交给 metadata-recall。步骤：
-   1. 从当前用户需求、已确认口径中整理输出特征与本次输出主键；不从历史 SQL 反推需求。
-   2. 为每个特征标注用户行为（曝光/点击/下载/使用等），行为是匹配门槛，输出主键仅作加分比对。
-   3. 一次委派携带全部特征，description 模板：
-      "检索历史SQL作为参考，要求：输出特征1：<特征名>（用户行为：<行为>）；…；本次输出主键：<主键字段组合>；加分项：<特征类型/时间周期/排序维度>；源表必须包含：<已确认源表>（已确认时填写）"
-   4. 仅有可追溯的 matched 或明确标注的部分匹配时，将带文件来源的过滤写法、列/UDF 用法摘录放入 NL2SQL task description JSON 的 `history_sql_reference` 字段，合计不超过 2000 字符。注明“仅作未验证参考，不得补充或覆盖用户需求、DataTaskIR、口径冻结表”。保留主键不同/不确定、放宽源表条件等限制；不得伪装严格匹配。
-   5. `no_match` 表示检索完成但无匹配；`disabled` 表示未启用，直接跳过；`not_ready` 表示语料未准备；`error`/配置或路径错误表示未完成检索。后三类不能说“已经查过，没有历史SQL”，也不传 `history_sql_reference`；如实说明后继续其他可执行步骤。
-   - 历史检索必须委派独立子代理，主 Agent 不自行使用 read_file/grep/glob 翻语料。metadata-recall 只负责普通元数据证据。
-   - 多候选源表难以区分时，可提前委派 history-sql-recall 对比 X/Y/Z 在历史 SQL 中的实际用法；结果仍是参考，不能代替用户确认和列级元数据证据。
-   - NL2SQL 委派示例：`task(subagent_type="nl2sql", description='{"question":"生成 temp.ads_demo_ds","source_table":["db.source"],"history_sql_reference":"来源 A.sql：原文使用 COUNT(*)；仅作未验证参考。"}')`。无参考时省略该字段；不要用普通 query 文本段落代替结构化字段。
-- 你需要保证在 `task(subagent_type="nl2sql")` 工具调用后，至少调用过 1 次 `check_and_repair_sql`。
+根据用户的需求进行特征开发，按以下步骤执行；缺少知识、元数据或发现 SQL 问题时，返回对应步骤补查或修正。
+
+## 步骤 1：理解需求并制定计划
+
+- 仔细阅读用户 query，识别目标粒度、时间窗口、产出表、源表线索、原始 SQL/样例 SQL 及用户硬约束；无法确定的内容列为不确定项，不自行补造口径。
+- 输出任务摘要、已知硬约束和不确定项清单，作为后续查询与用户澄清的依据。
+- 查看 readbook 中的 README.md，并按需读取剩余文档，了解背景知识、命名规范等信息；确认源表后，检查并阅读其中对应的取数口径。
+- 使用 `write_todos` 制定并输出计划。
+
+## 步骤 2：查询并确认元数据
+
+- 使用 `task(subagent_type="metadata-recall", description=完整检索需求)` 查询相关的元数据、表等信息
 - **数据探查**（写 SQL 前确认字段真实存在 / 取值分布 / 空值情况）：
-  - 何时调、调用硬约束（`partition_filter` / `columns` / 占位符）、返回结果解读、工具签名，详见 `skill/dataops_probe/SKILL.md`。
+  - 何时调、调用硬约束（`partition_filter` / `columns` / 占位符）、返回结果解读、工具签名，详见 `../dataops-probe/SKILL.md`。
   - 调用入口：`dataops_probe_table`，仅 SELECT LIMIT，失败自动跳过不抛错。
-  - 与 task(subagent_type="metadata-recall") 的分工：task(subagent_type="metadata-recall") 回答"表/列是什么"，dataops_probe_table 回答"字段实际长什么样"。
-- `task(subagent_type="nl2sql")` 调用时，DataTaskIR 记录的已确认口径是最高优先级业务口径：当其他业务口径描述（包括你在 query 中附加的“业务口径”段落、中间推导）与 DataTaskIR 冲突时，以 DataTaskIR 为准；不得在 query 中附加与 IR 冲突的过滤、去重、聚合口径说明。
-  - query 的“已确认口径（最高优先级）”“业务口径”段落只允许包含 DataTaskIR 已记录的操作；IR 未记录去重（sources 事实/维度 dedup、sequence.dedup 均无已确认内容）时，禁止在 query 中写入任何去重口径（如“同一设备同一标签只保留一条”“按 weight DESC 取最大一条”“先按键去重”等），也禁止把“源表为天级增量表/多分区/多版本”作为去重依据。
-  - 历史SQL检索结果是参考级证据，不是口径来源：其时间窗口、源表选择、过滤条件、聚合实现不得写入 query 的“已确认口径”“业务口径”段落，不得据此改写或补充 IR 已记录/未记录的任何口径，也不得作为口径冻结表的口径依据（口径仅来自用户原始需求与已确认上下文）；用户原话与 IR 均无对应口径时保持留空，禁止把历史SQL 的口径当作默认值填充。历史SQL 的正确用法是写法参考：UDF 调用形态、列用法、序列拼接方式只放在 NL2SQL description JSON 的 `history_sql_reference` 字段传达，并保留“仅供参考，与已确认口径/DataTaskIR 冲突时以 DataTaskIR 为准”的声明。
-  - 最终输出列语义 = 已确认特征主键（identity.components，必选前缀，即使未出现在 output_features 中）+ expand(output_features) 业务/指标语义；多时间窗口 × 多特征等交叉场景必须以 IR 中确定性展开后的字段条数为准（如 3×3=9），不得在 query 中压缩成更少的“代表列”。IR 给出的展开列名（field_name / name_pattern）仅供主 Agent 对照参考，query/SQL/DDL **不要求**照抄同名。
-  - **主键/分组键防重复**：identity.components 是主键列唯一权威；禁止在 output_features（measures/extras/features）再写同名输出列。aggregation.grain 可引用主键 field_ref（表示按该键聚合），这不等于还要再输出一列同名键。query 中也不要把主键既当“已确认主键前缀”又当“业务特征列”各写一遍。
-  - **仅当用户明确要求不要去重时**：IR 的 `aggregation.grain` 与 sources/sequence dedup 均应保持未确认（null）；禁止因“每个应用/设备”或 identity 在 query/SQL 中 invent GROUP BY 折叠、DISTINCT、ROW_NUMBER 去重。这是特例，不是默认。
-  - **常规聚合（默认）**：用户多数情况下不会显式说“要聚合/GROUP BY”；只要有求和/计数/均值等聚合语义，IR 应照常填写 grain，query/SQL 按已确认 grain 实现。禁止把“禁止去重时不填 grain”误用成漏填聚合粒度。
-  - 若展开后各特征 aggregation.grain 不同，query/SQL 必须按列分别说明并实现各自聚合粒度；禁止用单一全局 GROUP BY 覆盖全部特征。
-- **SQL checker**：DDL/DML 写完后调用 `check_and_repair_sql`，只按它返回的 issues 修 SQL；PASS 才继续，BLOCKED/ERROR 不得当作通过。
-  - checker 做确定性规则检查和有界模型修复，最多 6 次模型调用；不要用自然语言推断替代规则。
-  - DDL 与对应 DML 必须作为同一交付单元，DDL 未通过不得继续提交 DML。
-- **DataOps 校验（checker 内部阶段）**：由 `check_and_repair_sql.config.dataops_validation_enabled` 控制，默认开启；仅需静态检查时设为 `false`。
-  - 开启后，程序规则检查通过才会在 DataOps 临时表上按 DDL → DML 顺序校验；DDL 失败不提交 DML。
-  - 失败返回 BLOCKED 及 `dataops.results` 中的日志分析摘要；处理问题后重新调用 checker。同一交付文件对每条 SQL 最多提交 10 次，修改 SQL 不重置预算。预算耗尽时报告会写明「总共几次 / 已用几次 / 接下来怎么做」，并附带 `dataops.failure_history` 里最近一次的真实失败摘要 —— 按摘要修根因，不要盲目重复调用。
-  - 提交次数上限全仓库只有一个来源：`dataagent.utils.constants.DEFAULT_DATAOPS_VALIDATION_ATTEMPTS`（=10）。`check_and_repair_sql.config.dataops_max_attempts` 只能在 1-10 之间调低，不能调高。
-  - 开启但服务未配置/校验被跳过时不得当作通过；配置关闭时报告 DISABLED，不声称完成 DataOps 验证。
-  - checker 未通过时不自动发布候选补丁。
+  - 与 task(subagent_type="metadata-recall", description=完整检索需求) 的分工：task(subagent_type="metadata-recall", description=完整检索需求) 回答"表/列是什么"，dataops_probe_table 回答"字段实际长什么样"。
 - 维度表选表经验：
   - 事实表中已存在所需要的列时，默认无需关联对应的维度表，除非用户明确要求。例如事实表中已提供应用三级分类时，默认无需使用应用信息维表。
 
-## SQL 规范
-编写或修改任何 DDL、DML SQL 之前，必须先读取 `sql_rules` skill 的 SKILL.md，按要求加载对应的 SQL 编写规范（DDL 读 `ddl_rules.md`，DML 读 `dml_rules.md`）；生成后逐条对照自检。
-- **字符串类型空值判断 → `bicoredata.IsEmpty(field)`**（保留侧 `!bicoredata.IsEmpty(field)`）：仅针对字符串存储；禁止对 STRING 用 `IS NULL` / `IS NOT NULL` / `= ''` / `<> ''` 替代。**语义非字符串但按字符串存储**（时间/次数/金额等存 STRING）仍必须用 `bicoredata.IsEmpty`；**非字符串类型存储**（元数据为数值/时间戳等）不适用 `bicoredata.IsEmpty`，按该类型判空。
-- **禁止方言不支持的类型**：DDL 列类型与 `CAST` 目标类型必须属于 Hive/Spark 白名单；禁止 `REAL`/`NUMERIC`/`TEXT` 等跨方言类型（过程浮点用 `DOUBLE`，落表用 `DECIMAL`）。
-- **小数连算禁止中间 CAST 截断**：先算完整表达式再对最终值 CAST；禁止 `A * CAST(B/C AS DECIMAL(...))` 这类对中间结果提前 CAST，应写 `CAST(A * B / C AS DECIMAL(...))`（细则见 `dml_rules.md`）。
+## 步骤 3：编写口径冻结表（SQL 前置契约）
 
-## 任务路由与冲突裁决
-- 目标：识别目标粒度、时间窗口、产出表、源表线索、原始 SQL/样例 SQL、用户硬约束。
-- 冲突规则：用户输入、历史样例 SQL、通用规则与本 `config.yaml` 冲突时，以本配置为准。
-- 输出：任务摘要、已知硬约束、不确定项清单。
+- 使用 `read_file` 读取本 skill 目录下的 `references/calibration_tables.md`，根据查询到的相关内容编写口径冻结表；表格只描述字段角色和业务规则，不绑定具体物理表名或具体字段名；每个适用任务都必须填写，不适用时写明“不适用 + 原因”。
+- 口径冻结表只服务你自己编写/校对 SQL，**不得**当作 DataTaskIR 的输入或已确认口径来源；禁止把冻结表内容写入 query 的「已确认口径」段落去覆盖 IR。DataTaskIR 仅由常规 IR 刷新路径（如 `task(subagent_type="metadata-recall", description=完整检索需求)` 等证据）生成与更新。
 
-### 口径冻结表（SQL 前置契约）
-使用 `read_file` 读取本 skill 目录下的 `references/calibration_tables.md`，根据查询到的相关内容编写口径冻结表；表格只描述字段角色和业务规则，不绑定具体物理表名或具体字段名；每个适用任务都必须填写，不适用时写明“不适用 + 原因”。
+## 步骤 4：读取 SQL 规范并生成 DDL
 
-口径冻结表只服务你自己编写/校对 SQL，**不得**当作 DataTaskIR 的输入或已确认口径来源；禁止把冻结表内容写入 query 的「已确认口径」段落去覆盖 IR。DataTaskIR 仅由常规 IR 刷新路径（如 `task(subagent_type="metadata-recall")` 等证据）生成与更新。
-
-## 最终交付内容
-最终交付物使用 write_file 写入 workspace 目录下，交付内容：
-- DDL 文件 `create_<table_name>.sql`（Hive 方言）
-- INSERT 文件 `insert_<table_name>.sql`（Spark SQL 方言）
+- 编写或修改任何 DDL、DML SQL 之前，必须先读取 `sql-rules` skill 的 SKILL.md，按要求加载对应的 SQL 编写规范（DDL 读 `ddl_rules.md`，DML 读 `dml_rules.md`）。
+- DDL 文件使用 `write_file` 写入当前会话的 `outputs/sql` 目录，禁止写入 skill 目录。
 
 ### DDL 文件 `create_<table_name>.sql`（Hive 方言）
-路径: `<WORKSPACE>/create_<table_name>.sql`（每张目标表一个文件）
+
+路径: `<当前会话 outputs>/sql/create_<table_name>.sql`（每张目标表一个文件）；
 内容：仅包含一条 Hive 方言的建表语句，必须包含：
 - `CREATE EXTERNAL TABLE IF NOT EXISTS {db}.{table_name} (...)`
 - 库名{db}。如果库名难以确定，默认使用 biads 作为库名。
@@ -94,9 +59,41 @@ description: |
 - 禁止在 DDL 中声明 `PRIMARY KEY`（Hive 不支持）
 - 禁止使用当前方言不支持的类型（如 Hive 的 `REAL`）做列声明或 `CAST(... AS ...)`；INSERT 中过程浮点可用 `DOUBLE`，落表对齐 DDL 白名单
 - 用户未要求输出的中间列不要放在DDL中
+- `<table_name>` 由实际目标表名决定（如 `<domain>_<subject>_<metric>_<window>_dm`）
+
+## 步骤 5：历史 SQL 检索（启用后执行）
+
+- **历史 SQL 检索（启用后执行）**：schema linking 完成后、委派 NL2SQL 之前，使用独立 `task(subagent_type="history-sql-recall", description=检索需求)`；禁止把历史检索交给 metadata-recall。步骤：
+   1. 从当前用户需求、已确认口径中整理输出特征与本次输出主键；不从历史 SQL 反推需求。
+   2. 为每个特征标注用户行为（曝光/点击/下载/使用等），行为是匹配门槛，输出主键仅作加分比对。
+   3. 一次委派携带全部特征，description 模板：
+      "检索历史SQL作为参考，要求：输出特征1：<特征名>（用户行为：<行为>）；…；本次输出主键：<主键字段组合>；加分项：<特征类型/时间周期/排序维度>；源表必须包含：<已确认源表>（已确认时填写）"
+   4. 仅有可追溯的 matched 或明确标注的部分匹配时，将带文件来源的过滤写法、列/UDF 用法摘录放入 NL2SQL task description JSON 的 `history_sql_reference` 字段，合计不超过 2000 字符。注明“仅作未验证参考，不得补充或覆盖用户需求、DataTaskIR、口径冻结表”。保留主键不同/不确定、放宽源表条件等限制；不得伪装严格匹配。
+   5. `no_match` 表示检索完成但无匹配；`disabled` 表示未启用，直接跳过；`not_ready` 表示语料未准备；`error`/配置或路径错误表示未完成检索。后三类不能说“已经查过，没有历史SQL”，也不传 `history_sql_reference`；如实说明后继续其他可执行步骤。
+   - 历史检索必须委派独立子代理，主 Agent 不自行使用 read_file/grep/glob 翻语料。metadata-recall 只负责普通元数据证据。
+   - 多候选源表难以区分时，可提前委派 history-sql-recall 对比 X/Y/Z 在历史 SQL 中的实际用法；结果仍是参考，不能代替用户确认和列级元数据证据。
+   - NL2SQL 委派示例：`task(subagent_type="nl2sql", description='{"question":"生成 temp.ads_demo_ds","source_table":["db.source"],"history_sql_reference":"来源 A.sql：原文使用 COUNT(*)；仅作未验证参考。"}')`。无参考时省略该字段；不要用普通 query 文本段落代替结构化字段。
+
+## 步骤 6：生成 DML
+
+- 必须使用 task(subagent_type="nl2sql") 工具生成 DML 文件。
+- 你需要保证在task(subagent_type="nl2sql")工具调用前已经调用过 task(subagent_type="metadata-recall", description=完整检索需求) 工具。
+- 先读取 `sql-rules/references/dml_rules.md`（相对于 skills 目录），核对目标 DDL 已通过检查、所有源表均已有 schema 证据。
+- 通过 `task(subagent_type="nl2sql", description=JSON字符串)` 委派，JSON 必须包含 `question`（完整需求与已确认口径）和 `source_table`（已确认源表全名列表），例如 `{"question":"生成目标表 biads.example_dm 的 INSERT，……", "source_table":["db.source_table"]}`；有匹配历史 SQL 时另加 `history_sql_reference` 字段。下文 query 均指 `question` 中的需求描述。
+- 初始 INSERT 由 nl2sql 结果 Hook 保存到当前会话 `outputs/sql`，使用其返回的文件路径；禁止主 Agent 用 `write_file` 创建初始 INSERT。后续按校验结果修复已有文件。
+- 以下 IR 约束在 DataTaskIR 启用时适用；未启用时依据用户需求与已确认上下文生成，禁止补造口径。
+- task(subagent_type="nl2sql") 调用时，DataTaskIR 记录的已确认口径是最高优先级业务口径：当其他业务口径描述（包括你在 query 中附加的“业务口径”段落、中间推导）与 DataTaskIR 冲突时，以 DataTaskIR 为准；不得在 query 中附加与 IR 冲突的过滤、去重、聚合口径说明。
+  - query 的“已确认口径（最高优先级）”“业务口径”段落只允许包含 DataTaskIR 已记录的操作；IR 未记录去重（sources 事实/维度 dedup、sequence.dedup 均无已确认内容）时，禁止在 query 中写入任何去重口径（如“同一设备同一标签只保留一条”“按 weight DESC 取最大一条”“先按键去重”等），也禁止把“源表为天级增量表/多分区/多版本”作为去重依据。
+  - 历史SQL检索结果是参考级证据，不是口径来源：其时间窗口、源表选择、过滤条件、聚合实现不得写入 query 的“已确认口径”“业务口径”段落，不得据此改写或补充 IR 已记录/未记录的任何口径，也不得作为口径冻结表的口径依据；用户原话与 IR 均无对应口径时保持留空，禁止把历史SQL 的口径当作默认值填充。历史SQL 的正确用法是写法参考：UDF 调用形态、列用法、序列拼接方式只通过 `history_sql_reference` 字段传达，并保留“仅供参考，与已确认口径/DataTaskIR 冲突时以 DataTaskIR 为准”的声明。
+  - 最终输出列语义 = 已确认特征主键（identity.components，必选前缀，即使未出现在 output_features 中）+ expand(output_features) 业务/指标语义；多时间窗口 × 多特征等交叉场景必须以 IR 中确定性展开后的字段条数为准（如 3×3=9），不得在 query 中压缩成更少的“代表列”。IR 给出的展开列名（field_name / name_pattern）仅供主 Agent 对照参考，query/SQL/DDL **不要求**照抄同名。
+  - **主键/分组键防重复**：identity.components 是主键列唯一权威；禁止在 output_features（measures/extras/features）再写同名输出列。aggregation.grain 可引用主键 field_ref（表示按该键聚合），这不等于还要再输出一列同名键。query 中也不要把主键既当“已确认主键前缀”又当“业务特征列”各写一遍。
+  - **仅当用户明确要求不要去重时**：IR 的 `aggregation.grain` 与 sources/sequence dedup 均应保持未确认（null）；禁止因“每个应用/设备”或 identity 在 query/SQL 中 invent GROUP BY 折叠、DISTINCT、ROW_NUMBER 去重。这是特例，不是默认。
+  - **常规聚合（默认）**：用户多数情况下不会显式说“要聚合/GROUP BY”；只要有求和/计数/均值等聚合语义，IR 应照常填写 grain，query/SQL 按已确认 grain 实现。禁止把“禁止去重时不填 grain”误用成漏填聚合粒度。
+  - 若展开后各特征 aggregation.grain 不同，query/SQL 必须按列分别说明并实现各自聚合粒度；禁止用单一全局 GROUP BY 覆盖全部特征。
 
 ### INSERT 文件 `insert_<table_name>.sql`（Spark SQL 方言）
-路径: `<WORKSPACE>/insert_<table_name>.sql`（每张目标表一个文件）
+
+路径: `<当前会话 outputs>/sql/insert_<table_name>.sql`（每张目标表一个文件）；
 内容：仅包含一条 Spark SQL 方言的插入语句，必须包含：
 - `INSERT OVERWRITE {db}.{table_name} PARTITION ...`
 - SELECT 中**不输出分区列**（分区值在 PARTITION 子句指定）
@@ -104,23 +101,26 @@ description: |
 - 比率字段统一分母保护：`IF(分母!=0, 分子/分母, 0)`
 - 禁止使用 `INSERT OR REPLACE`（SQLite 方言，Hive/Spark 不支持）、`INSERT INTO`（非幂等）
 - `CAST` 目标类型必须是 Spark/Hive 支持且符合规范的类型；禁止 `CAST(... AS REAL)` 等跨方言类型
+- 字段类型必须与对应DDL一一对齐
 
-其中 `<table_name>` 由实际目标表名决定（如 `<domain>_<subject>_<metric>_<window>_dm`）。字段类型必须与对应DDL一一对齐。
+## 步骤 7：校验并修复 SQL
 
-### 分表写入（Split-Table）规则
-当出现以下任一情况时，可以将特征拆分到多张目标表，每张表各自配套独立的 DDL + INSERT 文件：
-- 不同特征组的主键完全不同时，可以分到不同的目标表中
-- 单表字段数过多（不超过80列时请勿拆分）
-- 分表时，需说明不同表之间的区别。
+- 你需要保证在 task(subagent_type="nl2sql") 工具调用后，至少调用过 1 次 `check_and_repair_sql`。
+- **SQL checker**：DDL/DML 写完后调用 `check_and_repair_sql`，只按它返回的 issues 修 SQL；PASS 才继续，BLOCKED/ERROR 不得当作通过。
+  - checker 做确定性规则检查和有界模型修复，最多 6 次模型调用；不要用自然语言推断替代规则。
+  - DDL 与对应 DML 必须作为同一交付单元，DDL 未通过不得继续提交 DML。
+- **DataOps 校验（checker 内部阶段）**：由 `plugins.config.de-agent.sql_checkers.dataops_validation_enabled` 控制，默认开启；仅需静态检查时设为 `false`。
+  - 开启后，程序规则检查通过才会在 DataOps 临时表上按 DDL → DML 顺序校验；DDL 失败不提交 DML。
+  - 失败返回 BLOCKED 及 `dataops.results` 中的日志分析摘要；处理问题后重新调用 checker。同一交付文件对每条 SQL 最多提交 10 次，修改 SQL 不重置预算。预算耗尽时报告会写明「总共几次 / 已用几次 / 接下来怎么做」，并附带 `dataops.failure_history` 里最近一次的真实失败摘要 —— 按摘要修根因，不要盲目重复调用。
+  - 提交次数上限全仓库只有一个来源：`utils.dataops_constants.DEFAULT_DATAOPS_VALIDATION_ATTEMPTS`（=10）。`plugins.config.de-agent.sql_checkers.dataops_max_attempts` 只能在 1-10 之间调低，不能调高。
+  - 开启但服务未配置/校验被跳过时不得当作通过；配置关闭时报告 DISABLED，不声称完成 DataOps 验证。
+  - checker 未通过时不自动发布候选补丁。
 
-以下情况应合并到同一张表：
-- 特征维度不同但主键相同时，强制合到一张表
-- 多个维度特征被同一业务场景同时使用时，强制合到一张表。
+## 步骤 8：最终交付
 
-## 交付检查清单（DDL-DML 对齐 + 方言合规 + JOIN 安全）
-你需要调用 `check_and_repair_sql` 完成静态的交付件检查。同时，在写入文件前，必须**逐条**自检。其中的 Gate Check 不通过则禁止写入文件。
+- 交付 DDL 文件 `create_<table_name>.sql`（Hive 方言）与 INSERT 文件 `insert_<table_name>.sql`（Spark SQL 方言）。
+- 校验通过后向用户展示最终 SQL，并按当前 HITL 规则确认是否完成任务。
 
-## Final Delivery
 在最后一个 step 中，必须：
 1. 输出每个文件的完整路径
 2. 简要总结交付内容（含审查报告摘要）
@@ -132,4 +132,23 @@ description: |
 > **为什么要有第 5 条**：数据正确性校验（空值率 / 主键重复率 / 常识 / 回源比对）
 > **不再在交付后自动执行** —— 试算要连 DataOps 跑一遍（可能几分钟），自动跑会把
 > 每一轮交付都拖住。用户输入「执行数据校验」后，你调用 `dataops_validate_data`
-> 工具走同一条试算 + 校验 + 自修正链路（详见 `dataops_validate_data` skill）。
+> 工具走同一条试算 + 校验 + 自修正链路（详见 `dataops-validate-data` skill）。
+
+## 其他说明
+
+### SQL 规范
+
+- **字符串类型空值判断 → `bicoredata.IsEmpty(field)`**（保留侧 `!bicoredata.IsEmpty(field)`）：仅针对字符串存储；禁止对 STRING 用 `IS NULL` / `IS NOT NULL` / `= ''` / `<> ''` 替代。**语义非字符串但按字符串存储**（时间/次数/金额等存 STRING）仍必须用 `bicoredata.IsEmpty`；**非字符串类型存储**（元数据为数值/时间戳等）不适用 `bicoredata.IsEmpty`，按该类型判空。
+- **禁止方言不支持的类型**：DDL 列类型与 `CAST` 目标类型必须属于 Hive/Spark 白名单；禁止 `REAL`/`NUMERIC`/`TEXT` 等跨方言类型（过程浮点用 `DOUBLE`，落表用 `DECIMAL`）。
+- **小数连算禁止中间 CAST 截断**：先算完整表达式再对最终值 CAST；禁止 `A * CAST(B/C AS DECIMAL(...))` 这类对中间结果提前 CAST，应写 `CAST(A * B / C AS DECIMAL(...))`（细则见 `dml_rules.md`）。
+
+### 分表写入（Split-Table）规则
+
+当出现以下任一情况时，可以将特征拆分到多张目标表，每张表各自配套独立的 DDL + INSERT 文件：
+- 不同特征组的主键完全不同时，可以分到不同的目标表中
+- 单表字段数过多（不超过80列时请勿拆分）
+- 分表时，需说明不同表之间的区别。
+
+以下情况应合并到同一张表：
+- 特征维度不同但主键相同时，强制合到一张表
+- 多个维度特征被同一业务场景同时使用时，强制合到一张表。
