@@ -33,14 +33,31 @@
   font-weight: 500;
 }
 
-.md-content__inner:has(> a[rel="edit"][href*="/getting-started/"]) {
+.md-content__inner:has(> a[rel="edit"]:is([href*="/getting-started/"], [href*="/docs/zh/reference/"])) {
   container-type: inline-size;
 }
 
-.md-content__inner:has(> a[rel="edit"][href*="/getting-started/"]) > h1 {
+.md-content__inner:has(> a[rel="edit"]:is([href*="/getting-started/"], [href*="/docs/zh/reference/"])) > h1 {
   font-size: clamp(.75rem, 5cqi, 2em);
   white-space: nowrap;
   overflow-x: auto;
+}
+
+.md-content__inner:has(> a[rel="edit"][href*="/docs/zh/reference/"]) {
+  padding-top: 0;
+
+  &::before {
+    content: none;
+  }
+
+  /* Leave room for the edit button and the heading permalink. */
+  > h1 {
+    font-size: clamp(.6rem, calc((100cqi - 1.6rem) / 21), 2em);
+  }
+
+  > p:has(> a:empty):has(~ h1) {
+    display: contents;
+  }
 }
 
 @media (max-width: 25rem) {

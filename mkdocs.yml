@@ -171,7 +171,7 @@ extra:
       Configuration and startup: 配置启动
       Configuration essentials: 配置模型并验证首次调用
       Web workbench: 通过 Web 使用 DataAgent
-      TUI: 通过 TUI终端使用 DataAgent
+      TUI: 通过 TUI 终端使用 DataAgent
       Data analysis and examples: 数据分析与案例
       Connect data and services: 连接数据与服务
       Data inputs: 选择数据来源
@@ -216,7 +216,7 @@ extra:
       Write Skills: 编写 Skill
       Develop tools: 编写可供 Agent 调用的工具
       Write Hooks: 编写 Hook
-      Develop subagents: 开发子代理
+      Develop subagents: 开发子 Agent
       Implement human interaction: 实现人工交互与恢复
       de-agent policy example: 示例：为 de-agent 的 SQL 任务加入人工复核
       API and protocol reference: API 与协议参考
