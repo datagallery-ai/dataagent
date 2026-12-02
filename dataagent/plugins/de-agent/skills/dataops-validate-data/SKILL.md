@@ -1,5 +1,5 @@
 ---
-name: dataops_validate_data
+name: dataops-validate-data
 description: |
   Use when (任一即触发):
     1. **用户输入「执行数据校验」** —— 交付之后用户显式要求校验数据质量,
