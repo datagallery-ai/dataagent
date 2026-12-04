@@ -141,6 +141,7 @@ description: |
 
 - **字符串类型空值判断 → `bicoredata.IsEmpty(field)`**（保留侧 `!bicoredata.IsEmpty(field)`）：仅针对字符串存储；禁止对 STRING 用 `IS NULL` / `IS NOT NULL` / `= ''` / `<> ''` 替代。**语义非字符串但按字符串存储**（时间/次数/金额等存 STRING）仍必须用 `bicoredata.IsEmpty`；**非字符串类型存储**（元数据为数值/时间戳等）不适用 `bicoredata.IsEmpty`，按该类型判空。
 - **禁止方言不支持的类型**：DDL 列类型与 `CAST` 目标类型必须属于 Hive/Spark 白名单；禁止 `REAL`/`NUMERIC`/`TEXT` 等跨方言类型（过程浮点用 `DOUBLE`，落表用 `DECIMAL`）。
+- **比较条件须符合列类型和业务语义**：STRING 列按数值语义比较时先转换为数值类型，并明确空值和非法值的处理方式（细则见 `sql-rules/references/dml_rules.md`）。
 - **小数连算禁止中间 CAST 截断**：先算完整表达式再对最终值 CAST；禁止 `A * CAST(B/C AS DECIMAL(...))` 这类对中间结果提前 CAST，应写 `CAST(A * B / C AS DECIMAL(...))`（细则见 `dml_rules.md`）。
 
 ### 分表写入（Split-Table）规则
