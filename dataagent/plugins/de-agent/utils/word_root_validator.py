@@ -174,7 +174,9 @@ async def validate_word_roots(
 ) -> dict[str, Any]:
     """Validate a batch of proposed word roots against the configured table.
 
-    Each input item requires ``english_name`` and may contain ``chinese_description``.
+    Each input item requires one atomic ``english_name`` word root and may contain
+    ``chinese_description``. Underscores are rejected: callers must split complete
+    identifiers and provide a description for each root.
     Exact English-name, abbreviation, and special-regex checks are local.
     Unresolved items are sent to the model in groups, with the full table
     included once per request. Duplicate items are processed once and their
@@ -216,6 +218,11 @@ async def validate_word_roots(
         chinese_description = item.get("chinese_description")
         if not isinstance(english_name, str) or not english_name.strip():
             raise ValueError(f"items[{index}].english_name must be a non-empty string")
+        if "_" in english_name:
+            raise ValueError(
+                f"items[{index}].english_name must be one word root without underscores; "
+                "split the identifier into roots and provide a description for each root"
+            )
         if chinese_description is not None and not isinstance(chinese_description, str):
             raise ValueError(f"items[{index}].chinese_description must be a string when provided")
         normalized_item = {
