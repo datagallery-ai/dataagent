@@ -87,13 +87,16 @@ def mapped_path(source, paths, prefixes):
     return None
 
 
-def redirect_html(target):
+def redirect_html(target, language):
     target = escape(target, quote=True)
+    title, label = (
+        ("Page moved", "Open documentation") if language == "en" else ("文档已移动", "打开文档")
+    )
     return f"""<!doctype html>
-<html lang="zh"><meta charset="utf-8">
-<title>文档已移动</title>
+<html lang="{language}"><meta charset="utf-8">
+<title>{title}</title>
 <link rel="canonical" href="{target}">
-<a id="document-link" href="{target}">打开文档</a>
+<a id="document-link" href="{target}">{label}</a>
 <script>
   const page = new URL(document.getElementById("document-link").href);
   page.search = location.search;
@@ -103,35 +106,85 @@ def redirect_html(target):
 """
 
 
+def chapter_path(source, chapters):
+    chapter, _, filename = source.partition("/")
+    if chapter not in chapters or "/" in filename:
+        return source
+    slug = re.sub(r"^\d+(?:\.\d+)*-", "", filename).lower()
+    return f"{chapter}/{slug}"
+
+
 def on_files(files, config, **kwargs):
-    """Publish paired locale URLs and forward former shared URLs to the Chinese pages."""
+    """Publish chapter URLs and preserve the old website and MkDocs addresses."""
 
     def output_for(path):
         return File(path, config["docs_dir"], config["site_dir"], config["use_directory_urls"])
 
-    published_paths = config["extra"].get("published_page_paths", {})
-    # The two repository index files link to the guide that owns their public URL.
-    if "index.md" in published_paths.values():
-        for language in ("en", "zh"):
-            if entry := files.get_file_from_path(f"{language}/index.md"):
-                files.remove(entry)
+    chapters = config["extra"]["chapter_directories"]
+    published_paths = config["extra"]["published_page_paths"]
+    redirects = {}
+    destinations = {}
+
+    # The old locale home showed the documentation guide. Its URL remains an entry point.
+    for language in ("en", "zh"):
+        if entry := files.get_file_from_path(f"{language}/index.md"):
+            files.remove(entry)
 
     for file in list(files.documentation_pages()):
-        source = file.src_uri
-        language, _, relative_path = source.partition("/")
-        if language in ("en", "zh"):
-            relative_path = published_paths.get(relative_path, relative_path)
-            source = f"{language}/{relative_path}"
-            if language == "zh" and relative_path.startswith("development/"):
-                source = relative_path
-        published = mapped_path(source, PUBLISHED_PATHS, PUBLISHED_PREFIXES) or source
-        if published != file.src_uri:
-            file.dest_uri = output_for(published).dest_uri
-        if language == "zh":
-            if legacy := mapped_path(relative_path, LEGACY_PATHS, LEGACY_PREFIXES):
-                old = output_for(legacy)
-                target = get_relative_url(file.url, old.url)
-                files.append(File.generated(config, old.dest_uri, content=redirect_html(target)))
+        language, _, relative = file.src_uri.partition("/")
+        if language not in ("en", "zh"):
+            continue
+        canonical = chapter_path(relative, chapters)
+        file.dest_uri = output_for(f"{language}/{canonical}").dest_uri
+        if file.dest_uri in destinations:
+            raise ValueError(
+                f"{file.src_uri} and {destinations[file.dest_uri]} both publish to {file.dest_uri}"
+            )
+        destinations[file.dest_uri] = file.src_uri
+
+    # Derive targets from the historical filenames too, so reordering a source file
+    # within a chapter does not invalidate its redirects.
+    for relative, former in published_paths.items():
+        for language in ("en", "zh"):
+            target = output_for(f"{language}/{chapter_path(relative, chapters)}")
+            localized = f"{language}/{former}"
+            if target.dest_uri not in destinations:
+                raise ValueError(
+                    f"Missing destination for /docs/{output_for(localized).url}: /docs/{target.url}"
+                )
+            previous = (
+                former if language == "zh" and former.startswith("development/") else localized
+            )
+            mkdocs_path = mapped_path(previous, PUBLISHED_PATHS, PUBLISHED_PREFIXES) or previous
+            aliases = [localized, mkdocs_path]
+            if language == "zh" and (legacy := mapped_path(former, LEGACY_PATHS, LEGACY_PREFIXES)):
+                aliases.append(legacy)
+            for alias in aliases:
+                old = output_for(alias)
+                if old.dest_uri == target.dest_uri:
+                    continue
+                if (
+                    old.dest_uri in destinations
+                    or redirects.setdefault(old.dest_uri, target.url) != target.url
+                ):
+                    raise ValueError(f"Conflicting documentation redirect: {alias}")
+
+    # The inventory comes from the old published site, independently of the redirect table.
+    inventory = Path(config["docs_dir"]) / "legacy-page-paths.txt"
+    missing = []
+    for route in inventory.read_text(encoding="utf-8").splitlines():
+        for language in ("en", "zh"):
+            old = output_for(f"{language}/{route}.md")
+            if old.dest_uri not in destinations and old.dest_uri not in redirects:
+                missing.append(f"/docs/{old.url}")
+    if missing:
+        raise ValueError("Missing previously published documentation URLs:\n" + "\n".join(missing))
+
+    for old_uri, target_url in redirects.items():
+        old_url = output_for(old_uri).url
+        target = get_relative_url(target_url, old_url)
+        language = "en" if old_uri.startswith("en/") else "zh"
+        files.append(File.generated(config, old_uri, content=redirect_html(target, language)))
     return files
 
 

@@ -70,7 +70,7 @@ Deploy DataAgent, use Web or TUI, or integrate through APIs, the Python SDK, and
 ### Developer Docs
 Set up a source checkout, understand the architecture, run tests, or build a release.
 
-[Open developer docs](zh/development/index.md){ .df-card-action }
+[Open developer docs](en/development/1.1-developer-guide.md){ .df-card-action }
 </div>
 
 </div>

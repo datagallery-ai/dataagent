@@ -154,4 +154,30 @@ jobs:
         run: |
           npm run docs:build
           grep -Fq 'href="https://gitcode.com/datagallery/dataagent/blob/main/pyproject.toml"' \
-            site/development/release/index.html
+            site/zh/development/release/index.html
+
+      - name: Check out the PR target for URL comparison
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .previous-docs
+
+      - name: Check previously published page URLs
+        if: github.event_name == 'pull_request'
+        run: |
+          previous="$RUNNER_TEMP/previous-docs-site"
+          python -m mkdocs build -f .previous-docs/mkdocs.yml -d "$previous"
+          python - "$previous" site <<'PYTHON'
+          import sys
+          from pathlib import Path
+
+          previous, current = map(Path, sys.argv[1:])
+          missing = sorted(
+              page.relative_to(previous) for page in previous.rglob("index.html")
+              if not (current / page.relative_to(previous)).is_file()
+          )
+          if missing:
+              sys.exit("Missing previously published documentation URLs:\n" +
+                       "\n".join(f"/docs/{page.parent}/" for page in missing))
+          PYTHON

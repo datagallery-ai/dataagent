@@ -43,26 +43,32 @@
   overflow-x: auto;
 }
 
-.md-content__inner:has(> a[rel="edit"][href*="/docs/zh/reference/"]) {
-  padding-top: 0;
+.md-content__inner:has(> a[rel="edit"][href*="/docs/zh/reference/"]) > h1 {
+  /* Reserve space for the edit button beside the title. */
+  font-size: clamp(.7rem, calc((100cqi - 1.6rem) / 21), 2em);
+}
 
-  &::before {
-    content: none;
-  }
-
-  /* Leave room for the edit button and the heading permalink. */
-  > h1 {
-    font-size: clamp(.6rem, calc((100cqi - 1.6rem) / 21), 2em);
-  }
-
-  > p:has(> a:empty):has(~ h1) {
-    display: contents;
-  }
+/* Keep old fragment links without an empty paragraph above the title. */
+.md-content__inner > p:has(> a:empty):has(~ h1) {
+  display: contents;
 }
 
 @media (max-width: 25rem) {
-  .md-content__inner:has(> a[rel="edit"][href*="/getting-started/"]) > h1 {
+  /* Place the edit action in the space above the full-width title. */
+  .md-content__inner > .md-content__button {
+    margin-block: -1rem 0;
+  }
+
+  .md-content__inner > h1 {
     clear: both;
+  }
+
+  .md-content__inner:has(> a[rel="edit"][href*="/docs/zh/reference/"]) > h1 {
+    font-size: clamp(.7rem, calc(100cqi / 21), 2em);
+  }
+
+  .md-content__inner.md-typeset > h1 .headerlink {
+    margin-inline-start: .25em;
   }
 }
 
