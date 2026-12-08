@@ -44,21 +44,7 @@
       return explicitLocale ?? "en";
     }
   };
-  const sharedDeveloperRelative = (path) => path === "development" ? ""
-      : path.startsWith("development/") ? path.slice("development/".length)
-      : path.startsWith("architecture/") || path === "reference/rest-api" ? path
-      : null;
-  const chineseDeveloperPath = (relative) => /^(architecture|reference)\//.test(relative)
-    ? relative : `development/${relative}`;
   const languageTarget = (current, language) => {
-    const sharedDeveloper = sharedDeveloperRelative(current);
-    if (sharedDeveloper !== null && language === "en") {
-      return sitePath(`en/development/${sharedDeveloper}`) + window.location.hash;
-    }
-    if ((current === "en/development" || current.startsWith("en/development/")) && language === "zh") {
-      const relative = current.slice("en/development".length).replace(/^\//, "");
-      return sitePath(chineseDeveloperPath(relative));
-    }
     if (!localeFromPath(current)) {
       const target = new URL(window.location.href);
       target.pathname = sitePath(current);
@@ -109,13 +95,6 @@
     return trimSlashes(pathname.slice(siteBasePath.length));
   };
   const localePath = (relativePath, locale) => {
-    if (locale === "en") {
-      const shared = sharedDeveloperRelative(relativePath);
-      if (shared !== null) return `en/development/${shared}`;
-    }
-    if (locale === "zh" && (relativePath === "en/development" || relativePath.startsWith("en/development/"))) {
-      return chineseDeveloperPath(relativePath.slice("en/development".length).replace(/^\//, ""));
-    }
     if (locale === "zh") {
       if (!relativePath) {
         return "zh/home";
@@ -156,12 +135,12 @@
     ["Install and use Skills", "Skill 安装与使用"],
     ["Install and enable plugins", "插件安装、启用与配置"],
     ["Built-in plugin parameters", "内置插件与参数"],
-    ["Write plugins", "编写插件"],
-    ["Write Skills", "编写 Skill"],
-    ["Develop tools", "编写可供 Agent 调用的工具"],
-    ["Write Hooks", "编写 Hook"],
-    ["Develop subagents", "开发子代理"],
-    ["Implement human interaction", "实现人工交互与恢复"],
+    ["Plugins", "编写插件"],
+    ["Skills", "编写 Skill"],
+    ["Tools", "编写可供 Agent 调用的工具"],
+    ["Hooks", "编写 Hook"],
+    ["Subagents", "开发子 Agent"],
+    ["HITL", "实现人工交互与恢复"],
     ["de-agent policy example", "示例：为 de-agent 的 SQL 任务加入人工复核"],
     ["HTTP and AG-UI integration", "用 HTTP 发起对话并接收 AG-UI 事件"],
     ["HTTP and protocol adapters", "HTTP 与协议适配"],
@@ -204,16 +183,10 @@
     ["Use the Python SDK", "用 Python SDK 调用 Agent"],
     ["Extension guides", "扩展指南"],
     ["Choose an extension", "选择扩展开发方式"],
-    ["Skills", "Skill"],
-    ["Tools", "工具"],
-    ["Hooks", "Hook"],
-    ["Subagents", "子代理"],
     ["Semantic service", "语义层服务"],
     ["Human feedback", "人工交互"],
     ["de-agent human feedback", "de-agent 人工交互"],
-    ["Plugins", "插件"],
     ["MCP integration", "连接 MCP 服务"],
-    ["Reference", "参考手册"],
     ["Configuration", "配置"],
     ["Configuration fields", "配置字段速查"],
     ["CLI and environment", "命令与环境变量"],
@@ -247,28 +220,28 @@
     ["Core maintenance", "Core 维护"],
     ["Build and release", "构建与发布"],
     ["Legacy migration", "从 main_legacy 迁移配置与任务"],
-    ["Getting started", "入门指南"],
+    ["Getting Started", "入门指南"],
     ["Ask your first question", "完成第一次提问"],
     ["Documentation guide", "文档快速入口"],
     ["About DataAgent", "了解 DataAgent"],
     ["Installation and deployment", "安装部署"],
     ["Configuration and startup", "配置启动"],
-    ["Data analysis and examples", "数据分析与案例"],
+    ["Data Analysis", "数据分析与案例"],
     ["Connect data and services", "连接数据与服务"],
     ["Install Skills and plugins", "安装 Skill 与插件"],
     ["End-to-end examples", "完整案例"],
-    ["System administration and operations", "系统管理与运维"],
+    ["Administration", "系统管理与运维"],
     ["Command and configuration reference", "命令与配置参考"],
     ["Runtime directories, sessions and migration", "运行目录、会话与迁移"],
     ["Troubleshooting and execution traces", "故障排查与执行轨迹"],
-    ["Application integration and extension development", "应用接入与扩展开发"],
+    ["Reference", "应用接入与扩展开发"],
     ["Integrate DataAgent", "接入DataAgent"],
     ["Choose an integration method", "选择调用方式：Python、HTTP 或 A2A"],
     ["API and protocol reference", "API 与协议参考"],
     ["Python API", "Python SDK"],
     ["Python SDK", "Python SDK"],
     ["REST API", "REST API 参考"],
-    ["Contributing to DataAgent", "参与DataAgent项目开发"],
+    ["Development", "参与DataAgent项目开发"],
     ["Development, testing and releases", "开发、测试与发布"],
     ["Source architecture", "源码架构"],
     ["Source architecture overview", "源码架构总览"],
@@ -362,7 +335,9 @@
   const applyLanguageTargets = (path) => {
     for (const link of document.querySelectorAll('a[hreflang="en"], a[hreflang="zh"]')) {
       const language = link.getAttribute("hreflang");
-      link.setAttribute("href", languageTarget(path, language));
+      const target = new URL(languageTarget(path, language), window.location.href);
+      target.hash = window.location.hash;
+      link.setAttribute("href", target.href);
     }
   };
   const applyPageUi = () => {
@@ -371,6 +346,7 @@
     applyLocalizedNavigation(currentLocale(path));
   };
 
+  window.addEventListener("hashchange", () => applyLanguageTargets(currentRelativePath()));
   if (window.document$?.subscribe) {
     window.document$.subscribe(applyPageUi);
   } else {

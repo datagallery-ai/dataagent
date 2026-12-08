@@ -48,12 +48,12 @@ hide:
 
 Web 工作台适合可视化复盘，TUI 终端适合 SSH 和终端工作流，API / AG-UI 适合把同一套受控数据任务模型嵌入自己的产品。
 
-[TUI 终端指南](getting-started/4.3-tui.md) · [观看终端演示](../assets/readme/tui-demo.gif)
+[TUI 终端指南](getting-started/4.3-tui.md) · [观看终端演示][tui-demo]
 </div>
 
-<a class="df-tui-preview" href="../../assets/readme/tui-demo.gif" aria-label="观看 DataGallery TUI 终端演示">
-  <img src="../../assets/readme/tui-demo.gif" alt="DataGallery TUI 终端演示" loading="lazy">
-</a>
+[![DataGallery TUI 终端演示][tui-demo]{ loading=lazy }][tui-demo]{ .df-tui-preview aria-label="观看 DataGallery TUI 终端演示" }
+
+[tui-demo]: ../assets/readme/tui-demo.gif
 
 </section>
 
@@ -72,7 +72,7 @@ Web 工作台适合可视化复盘，TUI 终端适合 SSH 和终端工作流，A
 ### 开发者文档
 搭建源码环境，了解架构，运行测试和构建发布制品。
 
-[查看开发者文档](development/index.md){ .df-card-action }
+[查看开发者文档](development/1.1-developer-guide.md){ .df-card-action }
 </div>
 
 </div>

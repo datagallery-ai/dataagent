@@ -12,7 +12,7 @@
 <p align="center">
   <a href="docs/en/getting-started/1.1-quick-start.md"><strong>Quick start</strong></a> ·
   <a href="docs/en/getting-started/1.2-docs-guide.md"><strong>Use and integration</strong></a> ·
-  <a href="docs/en/development/index.md"><strong>Developer docs</strong></a> ·
+  <a href="docs/en/development/1.1-developer-guide.md"><strong>Developer docs</strong></a> ·
   <a href="CONTRIBUTING.md"><strong>Contributing</strong></a> ·
   <a href="https://datagallery.cn/docs"><strong>Online docs</strong></a>
 </p>
@@ -36,7 +36,7 @@
 
 - **Self-hosted deployment and multi-model support.** Run DataAgent on your own machine or server. Configure the default model and models for individual tools in [the server configuration](docs/en/getting-started/4.1-configuration.md).
 - **Data and business context.** Give the agent [local input directories](docs/en/data-analysis/1.1-data-sources.md) for file analysis, enable [NL2SQL](examples/nl2sql-entry.yaml) for database questions, or connect an external [semantic service](docs/en/data-analysis/1.3-semantic-service.md).
-- **Reusable outputs and execution records.** Resume a [session](docs/en/operations/2.2-sessions-and-outputs.md) to follow up or retrieve its files. Use the [logs and traces](docs/en/development/2.10-observability.md) to inspect model and tool calls.
+- **Reusable outputs and execution records.** Resume a [session](docs/en/administration/2.2-sessions-and-outputs.md) to follow up or retrieve its files. Use the [logs and traces](docs/en/development/2.10-observability.md) to inspect model and tool calls.
 
 ## Quick start
 
@@ -74,11 +74,11 @@ Use the Web workbench for day-to-day analysis and file previews, or the TUI when
 | I want to | Start here |
 | --- | --- |
 | Analyze local files or query a database | [Local input directories](docs/en/data-analysis/1.1-data-sources.md) · [NL2SQL configuration example](examples/nl2sql-entry.yaml) |
-| Resume a conversation or find a generated file | [Sessions and outputs](docs/en/operations/2.2-sessions-and-outputs.md) |
+| Resume a conversation or find a generated file | [Sessions and outputs](docs/en/administration/2.2-sessions-and-outputs.md) |
 | Integrate an application or extend the tools | [REST and AG-UI](docs/en/reference/3.2-rest-api.md) · [A2A](docs/en/reference/3.4-a2a-reference.md) · [Python SDK](docs/en/reference/1.2-python-sdk.md) · [Plugins and MCP](docs/en/reference/2.1-extension-overview.md) |
-| Configure a model or the server, or troubleshoot | [Configuration](docs/en/getting-started/4.1-configuration.md) · [Security](docs/en/getting-started/2.4-security.md) · [Troubleshooting](docs/en/operations/3.1-troubleshooting.md) |
-| Develop DataAgent or migrate from the legacy release | [Developer docs](docs/en/development/index.md) · [Legacy Python Runtime and CLI migration](docs/en/operations/2.4-main-legacy-migration.md) |
+| Configure a model or the server, or troubleshoot | [Configuration](docs/en/getting-started/4.1-configuration.md) · [Security](docs/en/getting-started/2.4-security.md) · [Troubleshooting](docs/en/administration/3.1-troubleshooting.md) |
+| Develop DataAgent or migrate from the legacy release | [Developer docs](docs/en/development/1.1-developer-guide.md) · [Legacy Python Runtime and CLI migration](docs/en/administration/2.4-main-legacy-migration.md) |
 
 The server listens on `127.0.0.1` by default. See the [security guide](docs/en/getting-started/2.4-security.md) when deploying it for access from other machines.
 
-[Contributing](CONTRIBUTING.md) · [Community and examples](docs/en/development/community-index.md) · [Apache-2.0](LICENSE)
+[Contributing](CONTRIBUTING.md) · [Community and examples](docs/en/development/3.1-community.md) · [Apache-2.0](LICENSE)
