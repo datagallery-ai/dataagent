@@ -270,7 +270,7 @@ async def review_query(
 ) -> Command:
     """Optionally preview the single review before locking; the lock also enforces it.
 
-    Pass the same draft or the returned SQL and contract to update_query_state.
+    Pass the same draft or the returned SQL and contract to nl2sql-react__update_query_state.
     This tool and the automatic lock gate share one review allowance.
     """
     current = ledger(runtime.state)

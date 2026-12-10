@@ -78,7 +78,7 @@ class Config(StrictModel):
     user_sql_rules: Literal["sql_rules_bird"] | None = None
     review_sql: bool = True
     review_mode: Literal["critique", "independent"] = "critique"
-    review_timeout_seconds: float = Field(default=180, gt=0, le=180)
+    review_timeout_seconds: float = Field(default=180, gt=0, le=300)
     review_max_retries: int = Field(default=3, ge=0, le=3, strict=True)
     max_rows: int = Field(default=1000, ge=1, le=10000, strict=True)
     query_timeout_seconds: float = Field(default=30, gt=0, le=600, allow_inf_nan=False)
@@ -193,8 +193,8 @@ async def search_objects(
 
     Use detail_level='full' to include columns, foreign keys, indexes and DDL for
     matching tables. In the subagent, issue_id must reference an open database issue
-    registered with update_query_state. Follow next_offset for additional matches. No source argument
-    is needed: the plugin is bound to one configured datasource. limit is 1..1000.
+    registered with nl2sql-react__update_query_state. Follow next_offset for additional matches.
+    No source argument is needed: the plugin is bound to one configured datasource. limit is 1..1000.
     """
     if not 1 <= limit <= 1000 or offset < 0:
         result = {
@@ -228,9 +228,9 @@ async def execute_sql(
     Set purpose='probe' for diagnostics and purpose='answer' for a checked answer
     candidate. The subagent's result hook saves successful executions and returns
     query_id/execution_id. A probe needs an open issue_id; an answer requires the
-    current locked contract_id. Finish with finish_query(execution_id=...). No file-writing call is
-    needed. Returns columns, rows,
-    row_count and an exact truncated flag; row_count is returned rows, not a total
+    current locked contract_id. Finish with nl2sql-react__finish_query(execution_id=...).
+    No file-writing call is needed. Returns columns, rows, row_count and an exact truncated flag;
+    row_count is returned rows, not a total
     when truncated. BLOB values are hex strings. Inspect error before using rows.
     Source, row cap and query timeout come from plugin configuration.
     After a successful answer, a corrected answer with the same contract requires
@@ -255,7 +255,8 @@ async def db_explore(
 
     Associate the call with a registered database issue_id. Call before generating SQL when relevant tables/columns, join grain, stored values
     or time encodings remain unclear, or after an error reveals a missing database fact.
-    For known schema and clear semantics, use search_objects/execute_sql directly.
+    For known schema and clear semantics, use nl2sql-react__search_objects
+    or nl2sql-react__execute_sql directly.
     Pass the original question and all supplied evidence unchanged; focus names specific
     gaps and prior observations/errors. Do not delegate SQL generation or execution of
     the final answer. The source and exploration budgets come from configuration.

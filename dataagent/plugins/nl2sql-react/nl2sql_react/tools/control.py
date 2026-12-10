@@ -48,14 +48,14 @@ async def update_query_state(
     If a concrete fact is missing, first register a database issue with id, question,
     and acceptance. If observed schema/evidence suffice, draft and validate the SQL,
     then lock its contract directly without creating an issue or running probes.
-    search_objects, probe SQL and db_explore must reference that issue_id. Close an
-    issue using successful evidence_ids from that issue plus a concrete finding;
-    ready db_explore closes its requested issue automatically. Then lock metric,
-    grain, numerator, denominator (null if none), joins and filters in contract.
+    Use that issue_id for nl2sql-react__search_objects, probe SQL and nl2sql-react__db_explore.
+    Close an issue using successful evidence_ids from that issue plus a concrete finding.
+    A ready nl2sql-react__db_explore result closes its requested issue automatically.
+    Then lock metric, grain, numerator, denominator (null if none), joins and filters in contract.
     Supply draft_sql when first locking a contract. Code reviews it once and may
     apply the reviewer's one repaired SQL and contract before locking. Execute the
     returned approved_sql with the returned contract_id, not the original draft.
-    Unresolved or failed reviews cannot authorize execution. review_query is optional;
+    Unresolved or failed reviews cannot authorize execution. nl2sql-react__review_query is optional;
     its matching result is reused without a second review. Later evidenced database
     repairs continue through the existing repair protocol, not a new review budget.
     Use the returned resolved_findings and contract to check the final SQL.
@@ -137,7 +137,7 @@ async def update_query_state(
             current = candidate
     except (MissingEvidenceReference, MissingBusinessChoice) as error:
         current["invalid_calls"] += 1
-        if current["invalid_calls"] >= 2:
+        if current["invalid_calls"] >= settings.max_invalid_calls:
             blocked(current, "invalid_control_update", str(error))
         else:
             return Command(

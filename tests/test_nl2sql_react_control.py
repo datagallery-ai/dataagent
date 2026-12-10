@@ -62,6 +62,69 @@ def configure(tmp_path, **control):
     return prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
 
 
+@pytest.mark.parametrize(
+    "name,encode",
+    [
+        ("update_query_state", False),
+        ("update_query_state", True),
+        (PREFIX + "update_query_state", True),
+    ],
+)
+async def test_local_recovers_update_call_and_preserves_sql(local_db, name, encode):
+    contract = json.dumps(CONTRACT) if encode else CONTRACT
+    draft_sql = ANSWER + "\n"
+
+    class CheckLockReply(SelectingModel):
+        def _generate(self, messages, *args, **kwargs):
+            if self.cursor == 2:
+                reply = messages[-1]
+                assert isinstance(reply, ToolMessage)
+                assert reply.name == PREFIX + "update_query_state"
+                assert reply.tool_call_id == "lock-from-model"
+                assert json.loads(reply.content)["contract_id"]
+                assert messages[-2].tool_calls[0]["args"]["draft_sql"] == draft_sql
+            return super()._generate(messages, *args, **kwargs)
+
+    result, _ = await run(
+        local_db[0],
+        [
+            call(name, {"contract": contract, "draft_sql": draft_sql}, id="lock-from-model"),
+            sql(),
+            AIMessage(content="SELECT_RESULT"),
+        ],
+        model_type=CheckLockReply,
+    )
+    assert result["status"] == "success"
+    assert result["sql"] == ANSWER
+    assert result["control"]["invalid_calls"] == 0
+
+
+@pytest.mark.parametrize("limit", [2, 4])
+@pytest.mark.parametrize("kind", ["schema", "json", "evidence"])
+async def test_local_uses_configured_invalid_call_limit(local_db, tmp_path, limit, kind):
+    runtime = configure(tmp_path, max_invalid_calls=2) if limit == 2 else local_db[0]
+    steps = [AIMessage(content="LOCK_CONTRACT")]
+    if kind == "schema":
+        invalid = call(PREFIX + "execute_sql", {"purpose": "answer", "contract_id": "CURRENT"})
+    elif kind == "json":
+        invalid = AIMessage(
+            content="",
+            invalid_tool_calls=[
+                {"name": PREFIX + "execute_sql", "args": '{"sql":', "id": "broken", "error": "JSON"}
+            ],
+        )
+    else:
+        steps.append(sql())
+        invalid = call(
+            PREFIX + "update_query_state", {"issues": [{**SCHEMA_ISSUE, "id": "repair"}]}
+        )
+    result, _ = await run(runtime, steps + [invalid.model_copy(deep=True) for _ in range(limit)])
+    assert result["stop_reason"] == (
+        "invalid_control_update" if kind == "evidence" else "invalid_tool_input"
+    )
+    assert result["control"]["invalid_calls"] == limit
+
+
 async def test_business_choice_ends_without_database_or_another_child_model_call(
     local_db, tmp_path
 ):
@@ -208,8 +271,8 @@ async def test_new_names_cannot_reset_task_probe_budget(local_db, tmp_path):
         ),
     ],
 )
-async def test_protocol_violations_fail_closed(local_db, responses, reason):
-    result, _ = await run(local_db[0], responses)
+async def test_protocol_violations_fail_closed(local_db, tmp_path, responses, reason):
+    result, _ = await run(configure(tmp_path, max_invalid_calls=2), responses)
     assert result["status"] == "error" and result["stop_reason"] == reason
 
 
@@ -253,7 +316,7 @@ async def test_mistyped_contract_reference_gets_one_nonexecuting_correction(
     responses += (
         [wrong.model_copy(deep=True)] if repeat else [sql(), AIMessage(content="SELECT_RESULT")]
     )
-    result, _ = await run(local_db[0], responses)
+    result, _ = await run(configure(tmp_path, max_invalid_calls=2), responses)
     if repeat:
         assert result["stop_reason"] == "invalid_contract_reference"
         assert result["control"]["invalid_calls"] == 2
@@ -445,7 +508,7 @@ async def test_best_effort_cannot_be_used_twice(local_db, tmp_path):
 async def test_assumption_without_business_choice_has_one_atomic_correction(
     local_db, tmp_path, followup
 ):
-    runtime = configure(tmp_path, ambiguity="best_effort_once")
+    runtime = configure(tmp_path, ambiguity="best_effort_once", max_invalid_calls=2)
     invalid = call(
         PREFIX + "update_query_state",
         {
@@ -590,7 +653,7 @@ async def test_contract_lock_echoes_observed_findings_before_answer(local_db):
 
 
 @pytest.mark.parametrize("repeat", [False, True])
-async def test_answer_evidence_needs_one_repair_probe(local_db, repeat):
+async def test_answer_evidence_needs_one_repair_probe(local_db, tmp_path, repeat):
     issue = {
         **SCHEMA_ISSUE,
         "id": "repair",
@@ -646,7 +709,9 @@ async def test_answer_evidence_needs_one_repair_probe(local_db, repeat):
                 AIMessage(content="SELECT_RESULT"),
             ]
         )
-    result, _ = await run(local_db[0], responses, model_type=CheckingModel)
+    result, _ = await run(
+        configure(tmp_path, max_invalid_calls=2), responses, model_type=CheckingModel
+    )
     if repeat:
         assert result["stop_reason"] == "invalid_control_update"
         assert result["control"]["invalid_calls"] == 2 and not result["control"]["issues"]
@@ -737,7 +802,7 @@ async def test_specific_repair_keeps_contract_and_requires_fresh_issue_evidence(
 
 @pytest.mark.parametrize("has_observation", [False, True])
 async def test_missing_evidence_cannot_bypass_new_observation_or_correction_budget(
-    local_db, has_observation
+    local_db, tmp_path, has_observation
 ):
     issue = call(PREFIX + "update_query_state", {"issues": [{**SCHEMA_ISSUE, "id": "repair"}]})
     responses = [AIMessage(content="LOCK_CONTRACT")]
@@ -745,7 +810,7 @@ async def test_missing_evidence_cannot_bypass_new_observation_or_correction_budg
         responses += [sql(), issue, issue.model_copy(deep=True)]
     else:
         responses += [issue]
-    result, _ = await run(local_db[0], responses)
+    result, _ = await run(configure(tmp_path, max_invalid_calls=2), responses)
     assert result["stop_reason"] == "invalid_control_update"
     assert result["control"]["issues"] == {}
     assert result["control"]["total_probes"] == 0
@@ -1162,7 +1227,7 @@ async def test_idless_sdk_messages_do_not_carry_a_stop_into_the_next_user_turn(s
 
 
 @pytest.mark.parametrize("repeat", [False, True])
-async def test_invalid_native_arguments_have_a_bounded_repair_budget(local_db, repeat):
+async def test_invalid_native_arguments_have_a_bounded_repair_budget(local_db, tmp_path, repeat):
     missing_sql = call(PREFIX + "execute_sql", {"purpose": "answer", "contract_id": "CURRENT"})
     responses = [AIMessage(content="LOCK_CONTRACT"), missing_sql]
     responses += (
@@ -1170,7 +1235,7 @@ async def test_invalid_native_arguments_have_a_bounded_repair_budget(local_db, r
         if repeat
         else [sql(), AIMessage(content="SELECT_RESULT")]
     )
-    result, _ = await run(local_db[0], responses)
+    result, _ = await run(configure(tmp_path, max_invalid_calls=2), responses)
     assert result["control"]["invalid_calls"] == (2 if repeat else 1)
     assert result["status"] == ("error" if repeat else "success")
     if repeat:
@@ -1198,7 +1263,7 @@ async def test_malformed_arguments_and_missing_issue_share_one_correction_budget
     local_db, tmp_path
 ):
     result, _ = await run(
-        local_db[0],
+        configure(tmp_path, max_invalid_calls=2),
         [call(PREFIX + "execute_sql", {"purpose": "probe"}), sql("SELECT 1", purpose="probe")],
     )
     assert result["stop_reason"] == "issue_required" and result["control"]["invalid_calls"] == 2
@@ -1230,7 +1295,7 @@ async def test_unknown_issue_field_requires_removal_without_resetting_budget(
             sql(),
             AIMessage(content="SELECT_RESULT"),
         ]
-    result, model = await run(local_db[0], responses)
+    result, model = await run(configure(tmp_path, max_invalid_calls=2), responses)
     rejected = next(
         m
         for request in model.requests
@@ -1535,7 +1600,7 @@ async def test_native_child_receives_configured_cross_database_examples(local_db
 
 
 @pytest.mark.parametrize("repeat", [False, True])
-async def test_malformed_json_tool_call_gets_one_repair_in_native_graph(local_db, repeat):
+async def test_malformed_json_tool_call_gets_one_repair_in_native_graph(local_db, tmp_path, repeat):
     invalid = AIMessage(
         content="",
         invalid_tool_calls=[
@@ -1551,7 +1616,7 @@ async def test_malformed_json_tool_call_gets_one_repair_in_native_graph(local_db
     steps += (
         [invalid.model_copy(deep=True)] if repeat else [sql(), AIMessage(content="SELECT_RESULT")]
     )
-    result, _ = await run(local_db[0], steps)
+    result, _ = await run(configure(tmp_path, max_invalid_calls=2), steps)
     assert result["control"]["invalid_calls"] == (2 if repeat else 1)
     if repeat:
         assert result["stop_reason"] == "invalid_tool_input" and not result["artifacts"]

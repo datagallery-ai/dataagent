@@ -60,8 +60,8 @@ async def prepare_context(state, runtime, *, params):
                     SystemMessage(
                         content=(
                             "Independent SQL review is enabled. After observing the required schema, draft "
-                            "the SQL and contract, pass draft_sql to update_query_state; code reviews once "
-                            "and returns approved_sql and the locked contract. Execute approved_sql."
+                            "the SQL and contract, pass draft_sql to nl2sql-react__update_query_state; "
+                            "code reviews once and returns approved_sql and the locked contract. Execute approved_sql."
                         )
                     )
                 ]
@@ -239,8 +239,8 @@ async def prepare_context(state, runtime, *, params):
                     "exact table/column facts; do not search them again. If sufficient, draft and "
                     "validate SQL then lock its contract. Register issues only for concrete remaining gaps. "
                     "table_names is the observed table directory, not full column metadata. For a relevant "
-                    "table absent from tables, fetch its full metadata with search_objects. Follow "
-                    "table_names_next_offset if the directory itself is incomplete. Incomplete means "
+                    "table absent from tables, fetch its full metadata with nl2sql-react__search_objects. "
+                    "Follow table_names_next_offset if the directory itself is incomplete. Incomplete means "
                     "some full table metadata is omitted; it does not invalidate included metadata. "
                     "Optional sample rows only demonstrate stored value formats; they are not complete "
                     "domains, statistics, or answers. Text values may be clipped; never infer absence "
@@ -255,7 +255,8 @@ async def prepare_context(state, runtime, *, params):
                     + json.dumps(body, ensure_ascii=False)
                     + (
                         "\nIndependent SQL review is enabled. Once facts are sufficient, draft the SQL and contract, "
-                        "pass draft_sql to update_query_state. Code reviews once before locking and returns approved_sql; execute that SQL."
+                        "pass draft_sql to nl2sql-react__update_query_state. Code reviews once before "
+                        "locking and returns approved_sql; execute that SQL."
                         if config.review_sql
                         else "\nIndependent SQL review is disabled; validate the draft yourself."
                     )
