@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage, ToolMessage
+from pydantic import ValidationError
 from test_nl2sql_react import CONTRACT, SCHEMA_ISSUE, SelectingModel
 from test_nl2sql_react import local_db as local_db  # noqa: F401
 from test_nl2sql_react_control import PREFIX, run, sql
@@ -88,6 +89,16 @@ def test_ver4_defaults_enable_integrated_features():
     assert config.review_timeout_seconds == 180 and config.review_max_retries == 3
 
 
+def test_reviewer_accepts_timeout_override_up_to_300_seconds():
+    plugin = Path(__file__).resolve().parents[1] / "dataagent/plugins/nl2sql-react"
+    config_type = PythonLoader().load(plugin, "nl2sql_react/tools/database.py:Config")
+    database = {"path": "/unused.sqlite", "db_id": "fixture"}
+    config = config_type(database=database, review_timeout_seconds=300)
+    assert config.review_timeout_seconds == 300 and config.review_max_retries == 3
+    with pytest.raises(ValidationError, match="review_timeout_seconds"):
+        config_type(database=database, review_timeout_seconds=301)
+
+
 async def test_automatic_review_and_delivery_without_either_explicit_tool(
     local_db, tmp_path, monkeypatch
 ):  # noqa: F811
@@ -161,7 +172,7 @@ async def test_unreviewed_sql_cannot_bypass_gate(local_db, tmp_path, monkeypatch
     calls = reviewer(monkeypatch)
     responses = [lock(), sql("SELECT COUNT(*) FROM payments")]
     responses += (
-        [sql("SELECT COUNT(*) FROM payments")]
+        [sql("SELECT COUNT(*) FROM payments") for _ in range(3)]
         if repeat
         else [sql(ANSWER), AIMessage(content="SELECT_RESULT")]
     )
@@ -169,6 +180,7 @@ async def test_unreviewed_sql_cannot_bypass_gate(local_db, tmp_path, monkeypatch
     assert len(calls) == 1
     if repeat:
         assert result["stop_reason"] == "reviewed_sql_required"
+        assert result["control"]["invalid_calls"] == 4
         assert not list(tmp_path.rglob("query.sql"))
     else:
         assert result["rows"] == [[117.75]]

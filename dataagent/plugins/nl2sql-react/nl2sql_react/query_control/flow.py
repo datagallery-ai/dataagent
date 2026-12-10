@@ -32,6 +32,13 @@ from nl2sql_react.tools.database import configuration, redaction_secrets
 from nl2sql_react.tools.review import sql_key, stored_sql_key
 
 FINISH_TOOL = PREFIX + "finish_query"
+UPDATE_TOOL = PREFIX + "update_query_state"
+UPDATE_STRUCTURED_ARGS = {
+    "contract": dict,
+    "issues": list,
+    "resolutions": list,
+    "revision_evidence": list,
+}
 
 
 def blocked(current, code, message, *, status="error"):
@@ -75,9 +82,10 @@ def fail_call(request, current, code, text, *, status="error"):
 
 
 def correct_call(request, current, code, text):
-    """Reject without I/O; allow one task-wide correction of invocation mistakes."""
+    """Reject without I/O and apply the task-wide limit on invocation mistakes."""
     current["invalid_calls"] += 1
-    if current["invalid_calls"] >= 2 or request.tool_call["name"] == FINISH_TOOL:
+    max_invalid_calls = policy(request.runtime.context).max_invalid_calls
+    if current["invalid_calls"] >= max_invalid_calls or request.tool_call["name"] == FINISH_TOOL:
         return fail_call(request, current, code, text)
     return message(
         current,
@@ -171,8 +179,8 @@ def validate_sources(current, ids, *, after=0, issue_id=None, allow_failed=False
                 raise RepairProbeRequired(
                     f"Update rejected without changing state. Evidence {identifier} can register "
                     f"repair issue {issue_id}. Register it separately if it is not already open. "
-                    f"Run execute_sql with purpose='probe' and issue_id='{issue_id}', then resolve "
-                    "the issue using the new evidence ID from that probe."
+                    f"Run nl2sql-react__execute_sql with purpose='probe' and issue_id='{issue_id}', "
+                    "then resolve the issue using the new evidence ID from that probe."
                 )
         raise ValueError(
             "At least one observation must come from the issue being resolved; other successful observations may support it"
@@ -728,9 +736,33 @@ def terminal_message(current):
 
 async def after_model(state, runtime, *, params):
     ai = state["messages"][-1]
-    invalid = getattr(ai, "invalid_tool_calls", [])
-    if not invalid:
+    if not isinstance(ai, AIMessage):
         return None
+    invalid = ai.invalid_tool_calls
+    if not invalid:
+        if len(ai.tool_calls) != 1:
+            return None
+        call = ai.tool_calls[0]
+        if call["name"] not in ("update_query_state", UPDATE_TOOL):
+            return None
+        # Some models encode typed fields as strings even when the outer call is valid.
+        # Leave invalid values for the existing tool schema to reject.
+        args = call["args"]
+        decoded = {}
+        for field, expected_type in UPDATE_STRUCTURED_ARGS.items():
+            value = args.get(field)
+            if not isinstance(value, str):
+                continue
+            try:
+                parsed = json.loads(value)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(parsed, expected_type):
+                decoded[field] = parsed
+        if call["name"] == UPDATE_TOOL and not decoded:
+            return None
+        call = {**call, "name": UPDATE_TOOL, "args": {**args, **decoded}}
+        return {"messages": [ai.model_copy(update={"tool_calls": [call]})]}
     current = ledger(state)
     current["invalid_calls"] += 1
     # Turn malformed requests into explicit non-execution errors. Native graph
@@ -748,7 +780,7 @@ async def after_model(state, runtime, *, params):
         ),
     ]
     detail = "Malformed tool arguments JSON. No calls from this response were executed. Resubmit one complete valid tool call."
-    if current["invalid_calls"] >= 2:
+    if current["invalid_calls"] >= policy(runtime.context).max_invalid_calls:
         blocked(current, "invalid_tool_input", detail)
     replacement = ai.model_copy(update={"tool_calls": calls, "invalid_tool_calls": []})
     errors = [

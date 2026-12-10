@@ -46,6 +46,7 @@ class ControlPolicy(StrictModel):
     ambiguity: Literal["clarify", "best_effort_once"] = "clarify"
     max_probes_per_issue: int = Field(default=4, ge=1, le=4, strict=True)
     max_total_probes: int = Field(default=8, ge=1, le=24, strict=True)
+    max_invalid_calls: int = Field(default=4, ge=2, le=4, strict=True)
     max_issues: int = Field(default=6, ge=1, le=12, strict=True)
     max_contract_revisions: int = Field(default=1, ge=0, le=2, strict=True)
     max_answer_attempts: int = Field(default=3, ge=1, le=5, strict=True)
