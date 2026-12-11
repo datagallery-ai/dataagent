@@ -1152,7 +1152,6 @@ export const App: React.FC<AppProps> = ({
 
     const trimmedInput = input.trim();
 
-    // Check if input is a command (starts with /)
     if (commandProcessor.isCommand(trimmedInput)) {
       // Handle command execution
       await handleCommandExecution(trimmedInput);

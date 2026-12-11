@@ -90,6 +90,20 @@ it('Ink submits Chinese text, renders a streamed answer once and shows total dur
   assert.doesNotMatch(current.frames.join(''), /no datasource/);
 });
 
+for (const path of ['/outputs/report.csv', '/tmp/销售 报告.csv', '/report.csv']) {
+  it(`Ink sends ${path} as a chat message`, async () => {
+    const requests: RunAgentInput[] = [];
+    const current = view(outputClient(requests));
+    await tick();
+    await submit(current, path);
+    await until(() => requests.length > 0 || latestOutputFrame(current).includes('not supported'));
+    assert.doesNotMatch(latestOutputFrame(current), /This command is not supported/);
+    assert.doesNotMatch(current.frames.join(''), /No matching commands/);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]?.messages.at(-1)?.content, path);
+  });
+}
+
 it('Ink preserves partial output on stream failure and never retries', async () => {
   let attempts = 0;
   const current = view({
