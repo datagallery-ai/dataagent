@@ -37,10 +37,11 @@ export class CommandProcessor {
   }
 
   /**
-   * Check if input is a command (starts with /)
+   * Recognize slash command syntax while allowing paths in chat messages.
    */
   isCommand(input: string): boolean {
-    return input.trim().startsWith('/');
+    const trimmed = input.trim();
+    return trimmed === '/' || /^\/(?:[\w-]+|\?)(?:\s|$)/u.test(trimmed);
   }
 
   /**

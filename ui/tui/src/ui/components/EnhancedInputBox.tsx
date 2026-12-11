@@ -276,6 +276,7 @@ export const EnhancedInputBox: React.FC<EnhancedInputBoxProps> = ({
   }, []);
 
   const getSlashQuery = useCallback((): string | undefined => {
+    if (!commandProcessor.isCommand(buffer.text)) return undefined;
     return buffer.text.match(/^\/([^\s]*)$/u)?.[1];
   }, [buffer]);
 
@@ -370,15 +371,14 @@ export const EnhancedInputBox: React.FC<EnhancedInputBoxProps> = ({
   }, []);
 
   const submitText = useCallback((rawText: string, submit = onSubmit) => {
-    const trimmed = rawText.trim();
-    if (!trimmed) {
+    const finalValue = expandPendingPastes(rawText);
+    if (!finalValue.trim()) {
       return;
     }
-    if (disabled && !trimmed.startsWith('/')) {
+    if (disabled && !commandProcessor.isCommand(finalValue)) {
       return;
     }
 
-    const finalValue = expandPendingPastes(rawText);
     choiceSelectionRef.current = undefined;
     commandHistory.add(finalValue);
     commandHistory.reset();
