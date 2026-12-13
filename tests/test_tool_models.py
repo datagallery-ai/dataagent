@@ -20,6 +20,7 @@ from test_traces import attributes, read_trace, spans
 from dataagent import AgentContext, LaunchOptions, create_agent, prepare_runtime
 from dataagent.assembly.context import build_model
 from dataagent.assembly.graph import load_extensions
+from dataagent.core.middleware.summarization import compute_summarization_defaults
 from dataagent.lowlevel import build_graph
 
 
@@ -57,12 +58,28 @@ def test_native_model_configuration_and_unknown_alias(tool_runtime):
             "base_url": settings.models["fast"].base_url,
             "api_key": settings.models["fast"].api_key,
             "use_responses_api": False,
+            "stream_usage": False,
             "max_retries": 0,
             "timeout": settings.models["fast"].timeout_seconds,
         }
         with pytest.raises(ValueError, match="Unknown model alias"):
             build_model(tool_runtime, "missing")
         assert create.call_count == 1
+
+
+@pytest.mark.parametrize("model_name", ["gateway-deployment", "gpt-4o"])
+def test_configured_input_limit_overrides_only_the_profile_limit(tmp_path, model_name):
+    path = tmp_path / "config.yaml"
+    config = {"name": model_name, "api_key": "test", "base_url": "https://example.invalid/v1"}
+    path.write_text(json.dumps({"models": {"primary": config}}))
+    original = build_model(prepare_runtime(LaunchOptions(config=path)))
+
+    config["max_input_tokens"] = 64000
+    path.write_text(json.dumps({"models": {"primary": config}}))
+    model = build_model(prepare_runtime(LaunchOptions(config=path)))
+
+    assert model.profile == {**(original.profile or {}), "max_input_tokens": 64000}
+    assert compute_summarization_defaults(model)["trigger"] == ("fraction", 0.85)
 
 
 def test_model_cache_default_selection_and_scope(tool_runtime):

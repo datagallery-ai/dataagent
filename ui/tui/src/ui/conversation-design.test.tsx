@@ -30,6 +30,26 @@ const renderPlain = (node: React.ReactNode, columns: number) => stripVTControlCh
   renderToString(<Box width={columns} flexDirection="column">{node}</Box>, { columns }),
 );
 
+it('preserves the context reading at narrow widths and omits the percentage for an unknown limit', () => {
+  const usage = { model: 'customer', source: 'estimated' as const, inputTokens: 24200,
+    maxInputTokens: null, summaryThreshold: 170000, compacting: false };
+  const frame = renderPlain(<StatusBar columns={40} startup={{
+    threadId: undefined, connectionStatus: 'connected', runStatus: 'idle', modelName: 'customer', directory: '/some/long/directory',
+  }} context={{ limits: usage, usage }} />, 40);
+  assert.match(frame, /Ctx ≈24.2k\/\?/);
+  assert.doesNotMatch(frame, /%|Ctrl\+O/);
+});
+
+it('shows compaction without inventing a token count before the first measurement', () => {
+  const usage = { model: 'customer', source: 'estimated' as const, inputTokens: null,
+    maxInputTokens: 64000, summaryThreshold: 54400, compacting: true };
+  const frame = renderPlain(<StatusBar columns={80} startup={{
+    threadId: undefined, connectionStatus: 'connected', runStatus: 'running', modelName: 'customer', directory: '.',
+  }} context={{ limits: usage, usage }} />, 80);
+  assert.match(frame, /Context —\/64k tokens · 压缩中/);
+  assert.doesNotMatch(frame, /≈|%/);
+});
+
 it('labels an unresolved feedback call as waiting for input, not queued', () => {
   const feedback: LiveToolCallRecord = { id: 'ask', name: 'request_human_feedback', status: 'running' };
   const waiting = renderPlain(<InlineToolCall toolCall={feedback} />, 100);

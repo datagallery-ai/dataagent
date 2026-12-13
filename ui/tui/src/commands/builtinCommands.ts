@@ -382,6 +382,11 @@ function getAllCommands(): Command[] {
     clearCommand,
     statusCommand,
     outputsCommand,
+    {
+      name: 'context',
+      description: 'Inspect context size and input tokens',
+      execute: async () => ({ success: true, message: 'Opening context details', data: { action: 'open_context' } }),
+    },
     datasourceCommand,
     skillCommand,
     resetCommand,

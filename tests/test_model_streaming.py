@@ -12,13 +12,19 @@
 # ============================================================================
 """Verify explicit stream collection and caller-controlled native agent streaming."""
 
+import asyncio
 import json
 from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
 import pytest
-from langchain_core.messages import AIMessageChunk, HumanMessage
+from conftest import ScriptedModel
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage
+from langchain_core.messages.utils import count_tokens_approximately
+from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.memory import InMemorySaver
+from test_api import client_for, query, sse
 from test_launch import MODEL, config
 
 from dataagent import LaunchOptions, create_agent, prepare_runtime
@@ -43,8 +49,9 @@ def test_streaming_config_is_not_exposed(tmp_path, value):
         prepare_runtime(LaunchOptions(config=path))
 
 
-def response(body, *, tool=False):
-    usage = {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}
+def response(body, *, tool=False, usage=None):
+    if usage is None:
+        usage = {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}
     if body["stream"]:
         deltas = (
             [
@@ -85,16 +92,17 @@ def response(body, *, tool=False):
                 ],
             }
         )
-        chunks.append(
-            {
-                "id": "offline",
-                "object": "chat.completion.chunk",
-                "created": 1,
-                "model": "test-model",
-                "choices": [],
-                "usage": usage,
-            }
-        )
+        if body.get("stream_options", {}).get("include_usage"):
+            chunks.append(
+                {
+                    "id": "offline",
+                    "object": "chat.completion.chunk",
+                    "created": 1,
+                    "model": "test-model",
+                    "choices": [],
+                    "usage": usage,
+                }
+            )
         content = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=content)
     return httpx.Response(
@@ -122,13 +130,19 @@ async def test_native_call_modes_use_correct_http_protocol(runtime, mode):
     alias = runtime.settings.dataagent.model
     models = dict(runtime.settings.models)
     extra_body = {"thinking": {"type": "enabled"}, "reasoning_effort": "max"}
-    models[alias] = models[alias].model_copy(update={"extra_body": extra_body})
+    models[alias] = models[alias].model_copy(
+        update={"extra_body": extra_body, "stream_usage": True}
+    )
     runtime = replace(runtime, settings=runtime.settings.model_copy(update={"models": models}))
 
     async def handler(request):
         body = json.loads(request.content)
         requests.append(body)
         assert {key: body[key] for key in extra_body} == extra_body
+        if body["stream"]:
+            assert body["stream_options"] == {"include_usage": True}
+        else:
+            assert "stream_options" not in body
         return response(body)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -167,10 +181,69 @@ async def test_native_call_modes_use_correct_http_protocol(runtime, mode):
             model.root_client.close()
 
 
-async def test_stream_collection_preserves_tool_calls_and_usage(runtime):
+@pytest.mark.parametrize(
+    "usage", [{"completion_tokens": 3}, {"prompt_tokens": 42, "completion_tokens": 3}]
+)
+async def test_context_reading_matches_outgoing_request_and_available_usage(runtime, usage):
+    captured = []
+
+    async def gateway(request):
+        body = json.loads(request.content)
+        assert body["stream_options"]["include_usage"]
+        captured.append(body)
+        return response(body, usage=usage)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(gateway)) as http:
+        model = ChatOpenAI(
+            model="gpt-5.2-codex",
+            base_url="https://offline.invalid/v1",
+            api_key="test",
+            http_async_client=http,
+            stream_usage=True,
+            use_responses_api=False,
+        )
+        try:
+            async with client_for(runtime, model) as (client, _):
+                events = sse(await client.post("/api/v1/runs", json=query("统计订单")))
+                assert events[-1]["type"] == "RUN_FINISHED"
+                saved = (await client.get("/api/v1/sessions/thread-1")).json()["data"][
+                    "contextUsage"
+                ]
+        finally:
+            model.root_client.close()
+
+    (body,) = captured
+    system, user = body["messages"]
+    assert system["role"] in {"system", "developer"} and user["role"] == "user"
+    assert body["tools"]
+    # This model's profile appends a todo instruction after the product middleware.
+    expected = count_tokens_approximately(
+        [SystemMessage(content=system["content"]), HumanMessage(content=user["content"])],
+        tools=body["tools"],
+    )
+    readings = [e["value"] for e in events if e.get("name") == "context_usage"]
+    counts = [(r["source"], r["inputTokens"]) for r in readings]
+    expected_counts = [("estimated", expected)]
+    if "prompt_tokens" in usage:
+        expected_counts.append(("reported", usage["prompt_tokens"]))
+    assert counts == expected_counts
+    assert saved == readings[-1]
+
+
+@pytest.mark.parametrize("model_options", [{}, {"stream_usage": True}], ids=["default", "opt_in"])
+async def test_stream_collection_preserves_tool_calls_and_usage(tmp_path, model_options):
+    primary = {**MODEL["models"]["primary"], **model_options}
+    path = config(tmp_path / "config.yaml", {"models": {"primary": primary}})
+    runtime = prepare_runtime(LaunchOptions(config=path))
+    request_usage = model_options.get("stream_usage", False)
+
     async def handler(request):
         body = json.loads(request.content)
         assert body["stream"] is True
+        if request_usage:
+            assert body["stream_options"] == {"include_usage": True}
+        else:
+            assert "stream_options" not in body
         return response(body, tool=True)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -182,10 +255,43 @@ async def test_stream_collection_preserves_tool_calls_and_usage(runtime):
             assert result.tool_calls == [
                 {"name": "lookup", "args": {"id": 42}, "id": "call_1", "type": "tool_call"}
             ]
-            assert result.usage_metadata["total_tokens"] == 3
+            if request_usage:
+                assert result.usage_metadata["input_tokens"] == 2
+            else:
+                assert result.usage_metadata is None
         finally:
             await model.root_async_client.close()
             model.root_client.close()
+
+
+@pytest.mark.parametrize("synchronous", [True, False], ids=["invoke", "ainvoke"])
+async def test_sdk_checkpoints_each_model_reading(runtime, synchronous):
+    model = ScriptedModel(
+        responses=[
+            AIMessage(
+                content="first",
+                usage_metadata={"input_tokens": 42, "output_tokens": 1, "total_tokens": 43},
+            ),
+            AIMessage(content="second"),
+        ]
+    )
+    config = {"configurable": {"thread_id": "sdk-context"}}
+    async with create_agent(runtime, model=model, checkpointer=InMemorySaver()) as agent:
+        for expected in ("reported", "estimated"):
+            inputs = {"messages": [HumanMessage(content="hello")]}
+            if synchronous:
+                await asyncio.to_thread(agent.invoke, inputs, config)
+            else:
+                await agent.ainvoke(inputs, config)
+            state = await agent.graph_for("sdk-context").aget_state(config)
+            sample = state.values["_context_usage"]
+            assert sample["source"] == expected
+            count = (
+                42
+                if expected == "reported"
+                else count_tokens_approximately(model.requests[-1], use_usage_metadata_scaling=True)
+            )
+            assert sample["inputTokens"] == count
 
 
 @pytest.mark.parametrize("partial", [False, True])

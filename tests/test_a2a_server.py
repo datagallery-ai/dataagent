@@ -356,7 +356,10 @@ async def test_a2a_checkpoint_record_matches_the_stream(runtime):
     model = FailThird(
         responses=[
             AIMessage(content="saved answer"),
-            AIMessage(content="from-a2a"),
+            AIMessage(
+                content="from-a2a",
+                usage_metadata={"input_tokens": 317, "output_tokens": 1, "total_tokens": 318},
+            ),
             AIMessage(content="continued"),
         ]
     )
@@ -377,6 +380,8 @@ async def test_a2a_checkpoint_record_matches_the_stream(runtime):
             assert failed["status"]["state"] == "TASK_STATE_FAILED"
             restored = (await client.get(f"/api/v1/sessions/{thread_id}")).json()["data"]
             assert restored["status"] == "error"
+            assert restored["contextUsage"]["inputTokens"] == 317
+            assert restored["contextUsage"]["source"] == "reported"
             contents = [item.get("content") for item in restored["messages"]]
             assert "saved" in contents and "CODE-7" in contents and "BLUE-42" in contents
             follow = await client.post("/api/v1/runs", json=stream_turn("what was it", thread_id))

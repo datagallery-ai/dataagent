@@ -48,7 +48,7 @@ cd dataagent
 ./deploy.sh
 ```
 
-在项目的 `.env` 中填写 OpenAI 兼容模型的 `LLM_MODEL`、`LLM_BASE_URL` 和 `LLM_API_KEY`，再运行 `./deploy.sh restart`。打开脚本打印的工作台地址（默认 `http://127.0.0.1:3000/data-tasks`），或运行 `./deploy.sh tui` 在终端开始提问。
+在 DataAgent Home 的 `.env`（默认 `~/.dataagent/.env`）中填写 OpenAI 兼容模型的 `LLM_MODEL`、`LLM_BASE_URL` 和 `LLM_API_KEY`，再运行 `./deploy.sh restart`。打开脚本打印的工作台地址（默认 `http://127.0.0.1:3000/data-tasks`），或运行 `./deploy.sh tui` 在终端开始提问。
 
 使用 `./deploy.sh status` 检查服务状态，使用 `./deploy.sh logs` 查看实时日志。
 

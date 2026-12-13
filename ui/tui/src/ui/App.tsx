@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { ChatArea, type ChatAreaRef } from './ChatArea.js';
 import { OutputsScreen } from './OutputsView.js';
 import { ActivityPanel } from './ActivityPanel.js';
+import { ContextDetails } from './ContextDetails.js';
 import { EnhancedInputBox, ENHANCED_INPUT_RESERVED_ROWS } from './components/EnhancedInputBox.js';
 import { QueuedPromptDisplay } from './components/QueuedPromptDisplay.js';
 import {
@@ -381,6 +382,8 @@ export const App: React.FC<AppProps> = ({
   const [pickerLoading, setPickerLoading] = useState(false);
   const [pickerError, setPickerError] = useState<string | undefined>(undefined);
   const [resumeLoadingSessionId, setResumeLoadingSessionId] = useState<string | null>(null);
+  const [contextOpen, setContextOpen] = useState(false);
+  const [backendModel, setBackendModel] = useState<Pick<TuiContext, 'model' | 'contextWindow'> | undefined>(tui);
   const [outputsOpen, setOutputsOpen] = useState(false);
   const [sessionOutputs, setSessionOutputs] = useState<{ threadId: string; files: DataArtifact[] } | null>(null);
   const [datasourcePickerOpen, setDatasourcePickerOpen] = useState(false);
@@ -449,7 +452,17 @@ export const App: React.FC<AppProps> = ({
       return false;
     }
   };
-  const modelName = tui?.model ?? resolveModelName(state);
+  const modelName = backendModel?.model ?? resolveModelName(state);
+  const usage = state.contextUsage;
+  const configuredWindow = backendModel?.contextWindow;
+  const contextReading = {
+    usage,
+    limits: usage ? {
+      ...usage,
+      limitSource: usage.maxInputTokens === configuredWindow?.maxInputTokens
+        && (!usage.model || usage.model === modelName) ? configuredWindow?.limitSource : undefined,
+    } : configuredWindow,
+  };
   const directory = formatDirectory(tui?.home ?? process.env.PWD ?? process.cwd());
   const startup = {
     threadId: state.threadId,
@@ -462,7 +475,7 @@ export const App: React.FC<AppProps> = ({
   const visibleMessages = state.messages;
   const isRestoringSession = resumeLoadingSessionId !== null;
   const showLiveActivity = false;
-  const isHomeScreen = visibleMessages.length === 0
+  const isHomeScreen = !contextOpen && visibleMessages.length === 0
     && state.messages.length === 0
     && state.artifacts.length === 0
     && !commandNotice
@@ -475,7 +488,7 @@ export const App: React.FC<AppProps> = ({
     && !isRestoringSession
     ? startup
     : undefined;
-  const pickerOpen = sessionPickerOpen || datasourcePickerOpen || skillPickerOpen || outputsOpen;
+  const pickerOpen = sessionPickerOpen || datasourcePickerOpen || skillPickerOpen || outputsOpen || contextOpen;
   const showResumeLoading = isRestoringSession && state.messages.length === 0;
   const fullRedrawSignature = [
     isHomeScreen ? 'home' : 'workspace',
@@ -831,7 +844,16 @@ export const App: React.FC<AppProps> = ({
         }
         const session = await tui.sessions.getSession(id);
         clearQueuedPrompts();
-        store.restoreSession({ threadId: id, ...restoreMessages(session.messages) });
+        const current = session.model
+          ? { model: session.model, contextWindow: session.contextWindow ?? undefined }
+          : tui;
+        setBackendModel(current);
+        const saved = session.contextUsage;
+        const contextUsage = saved && saved.model === current.model && current.contextWindow
+          && saved.inputTokens != null && saved.inputTokens > 0
+          ? { ...saved, ...current.contextWindow, compacting: false }
+          : undefined;
+        store.restoreSession({ threadId: id, contextUsage, ...restoreMessages(session.messages) });
         checkpointMessageIds.current = { threadId: id, ids: new Set(session.messages.map(message => message.id)) };
         pendingHitl.current = { threadId: id, items: [] };
         hitlRefreshRequired.current = null;
@@ -1086,6 +1108,10 @@ export const App: React.FC<AppProps> = ({
       return;
     }
 
+    if (contextOpen && (key.escape || input === 'q')) {
+      setContextOpen(false);
+      return;
+    }
     if (!pickerOpen && key.ctrl && input === 'o') {
       setCompactMode((value) => !value);
       return;
@@ -1202,7 +1228,9 @@ export const App: React.FC<AppProps> = ({
       if (command === '/exit' && !argument) {
         exitApplication('exit');
       } else if (command === '/help' && !argument) {
-        setCommandNotice({ kind: 'info', message: '/help · /clear (new conversation) · /stop · /resume [list|latest|id] · /outputs · /exit' });
+        setCommandNotice({ kind: 'info', message: '/help · /clear (new conversation) · /stop · /resume [list|latest|id] · /outputs · /context · /exit' });
+      } else if (command === '/context' && !argument) {
+        setContextOpen(true);
       } else if (command === '/outputs' && !argument) {
         const threadId = store.getState().threadId;
         if (!threadId) {
@@ -1279,6 +1307,9 @@ export const App: React.FC<AppProps> = ({
             chatAreaRef.current?.reset();
           } else if (action === 'exit_application') {
             exitApplication('exit');
+            return;
+          } else if (action === 'open_context') {
+            setContextOpen(true);
             return;
           } else if (action === 'open_outputs') {
             setOutputsOpen(true);
@@ -1969,6 +2000,7 @@ export const App: React.FC<AppProps> = ({
                           restrictCommands={Boolean(tui)}
                           hideDatasource={Boolean(tui)}
                           placeholder={tui ? 'Ask a question… "Summarize 1, 2, 3"' : undefined}
+                          contextReading={tui ? contextReading : undefined}
                           modelName={modelName}
                           directory={directory}
                           datasourceId={activeDatasourceId}
@@ -2013,19 +2045,23 @@ export const App: React.FC<AppProps> = ({
                       paddingX={2}
                       overflowY="hidden"
                     >
-                      <ChatArea
-                        ref={chatAreaRef}
-                        messages={visibleMessages}
-                        artifacts={visibleArtifacts}
-                        totalMessageCount={state.messages.length}
-                        toolCalls={state.toolCalls}
-                        viewportRows={chatViewportRowCount}
-                        columns={chatPaneColumns}
-                        startup={transcriptStartup}
-                        compactMode={compactMode}
-                        thoughtExpanded={thoughtExpanded}
-                        runStartedAt={state.runStatus === 'running' ? runClockRef.current?.startedAt : undefined}
-                      />
+                      {contextOpen ? (
+                        <ContextDetails reading={contextReading} model={modelName} />
+                      ) : (
+                        <ChatArea
+                          ref={chatAreaRef}
+                          messages={visibleMessages}
+                          artifacts={visibleArtifacts}
+                          totalMessageCount={state.messages.length}
+                          toolCalls={state.toolCalls}
+                          viewportRows={chatViewportRowCount}
+                          columns={chatPaneColumns}
+                          startup={transcriptStartup}
+                          compactMode={compactMode}
+                          thoughtExpanded={thoughtExpanded}
+                          runStartedAt={state.runStatus === 'running' ? runClockRef.current?.startedAt : undefined}
+                        />
+                      )}
                     </Box>
 
                     {showLiveActivity && (
@@ -2073,6 +2109,7 @@ export const App: React.FC<AppProps> = ({
                   restrictCommands={Boolean(tui)}
                   hideDatasource={Boolean(tui)}
                   placeholder={tui ? 'Ask a question… "Summarize 1, 2, 3"' : undefined}
+                  contextReading={tui ? contextReading : undefined}
                   modelName={modelName}
                   directory={directory}
                   datasourceId={activeDatasourceId}

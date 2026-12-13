@@ -34,6 +34,7 @@ function view(client: AgentClient, columns = 80, rows = 24, sessions?: SessionCl
   stdout.on('data', (chunk) => frames.push(String(chunk)));
   const result = render(<App client={client} configClient={configClient} datasourceId={undefined} tui={{
     model: 'GLM-5.2', home: '/tmp/tui-home',
+    contextWindow: { maxInputTokens: 1000000, summaryThreshold: 850000 },
     sessions: sessions ?? new SessionClient('http://127.0.0.1:8790', async () => { throw new Error('Unexpected session call'); }),
   }} />, {
     stdin: stdin as unknown as NodeJS.ReadStream,
@@ -89,6 +90,91 @@ it('Ink submits Chinese text, renders a streamed answer once and shows total dur
   assert.doesNotMatch(current.frames.join(''), /Choose a datasource to get started/);
   assert.doesNotMatch(current.frames.join(''), /no datasource/);
 });
+
+it('updates the context footer and open details during a run, then clears the sample on a new thread', async () => {
+  let next: () => void = () => {};
+  const waitForResult = new Promise<void>(resolve => { next = resolve; });
+  const measurement = { model: 'GLM-5.2', maxInputTokens: 1000000, summaryThreshold: 850000 };
+  const current = view({
+    async *runAgent(input) {
+      yield { type: 'RUN_STARTED', runId: input.runId, threadId: input.threadId } as BaseEvent;
+      yield { type: 'CUSTOM', name: 'context_usage', value: {
+        ...measurement, inputTokens: 862000, source: 'estimated', compacting: true,
+      }} as BaseEvent;
+      await waitForResult;
+      yield { type: 'CUSTOM', name: 'context_usage', value: {
+        ...measurement, inputTokens: 24200, source: 'reported', compacting: false,
+      }} as BaseEvent;
+      yield { type: 'RUN_FINISHED', runId: input.runId, threadId: input.threadId } as BaseEvent;
+    },
+  });
+  const submit = async (text: string) => {
+    current.stdin.write(text);
+    await tick();
+    current.stdin.write('\r');
+  };
+  const frame = () => latestOutputFrame(current);
+  await until(() => frame().includes('—/1m tokens'));
+  await submit('sales');
+  await until(() => frame().includes('≈862k/1m tokens (86%) · 压缩中'));
+  await submit('/context');
+  await until(() => frame().includes('862,000 tokens · 后端估算'));
+  next();
+  await until(() => frame().includes('24,200 tokens · 模型回传'));
+  current.stdin.write('q');
+  await until(() => !frame().includes('常规摘要阈值') && frame().includes('24.2k/1m tokens (2%)'));
+  await submit('/clear');
+  await until(() => frame().includes('—/1m tokens'));
+});
+
+for (const [label, savedModel, oldLimit, savedTokens, expectedInput] of [
+  ['previously unknown limit', 'GLM-5.2', null, 24000, '24k'],
+  ['changed limit', 'GLM-5.2', 64000, 24000, '24k'],
+  ['changed model', 'old-model', 64000, 24000, '—'],
+  ['legacy reported zero', 'GLM-5.2', 64000, 0, '—'],
+] as const) {
+  it(`resumes with current context limits: ${label}`, async () => {
+    const sessions = new SessionClient('http://127.0.0.1:8790', async () => ok({
+      threadId: 'saved', title: 'Saved', createdAt: '', updatedAt: '', status: 'completed',
+      hasCheckpoint: true, notice: null, messages: [],
+      contextUsage: { model: savedModel, maxInputTokens: oldLimit, summaryThreshold: oldLimit ? 54400 : 170000,
+        inputTokens: savedTokens, source: 'reported', compacting: false },
+    }));
+    const current = view(outputClient([]), 100, 28, sessions);
+    await tick();
+    await submit(current, '/resume saved');
+    await until(() => store.getState().threadId === 'saved');
+    const frame = () => latestOutputFrame(current);
+    const percent = expectedInput === '—' ? '' : ' (2%)';
+    await until(() => frame().includes(`Context ${expectedInput}/1m tokens${percent}`));
+    await submit(current, '/context');
+    await until(() => frame().includes('850,000 tokens') && frame().includes('1,000,000 tokens'));
+    assert.match(frame(), expectedInput === '—' ? /暂无用量/ : /24,000 tokens · 模型回传/);
+  });
+}
+
+for (const [model, numerator, detail] of [
+  ['GLM-5.2', '24k', '24,000 tokens · 模型回传'],
+  ['new-deployment', '—', '暂无用量'],
+] as const) {
+  it(`uses the restarted backend limits on resume with model ${model}`, async () => {
+    const sessions = new SessionClient('http://127.0.0.1:8790', async () => ok({
+      threadId: 'saved', title: 'Saved', createdAt: '', updatedAt: '', status: 'completed',
+      hasCheckpoint: true, notice: null, messages: [],
+      model, contextWindow: { maxInputTokens: 128000, summaryThreshold: 108800, limitSource: 'config' },
+      contextUsage: { model: 'GLM-5.2', maxInputTokens: 64000, summaryThreshold: 54400,
+        inputTokens: 24000, source: 'reported', compacting: false },
+    }));
+    const current = view(outputClient([]), 100, 28, sessions);
+    await tick();
+    await submit(current, '/resume saved');
+    const frame = () => current.frames.map(stripVTControlCharacters).at(-1) ?? '';
+    await until(() => frame().includes(model) && frame().includes(`${numerator}/128k tokens`));
+    await submit(current, '/context');
+    await until(() => frame().includes(detail) && frame().includes('128,000 tokens · 模型配置'));
+    assert.match(frame(), /108,800 tokens/);
+  });
+}
 
 for (const path of ['/outputs/report.csv', '/tmp/销售 报告.csv', '/report.csv']) {
   it(`Ink sends ${path} as a chat message`, async () => {

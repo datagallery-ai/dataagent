@@ -27,7 +27,7 @@ def conversation_status(app: FastAPI) -> dict:
     from dataagent.server.app import agentkit_health_body
 
     instance_id = getattr(app.state, "conversation_instance_id", "")
-    return {"ready": True, **agentkit_health_body(runtime, instance_id)}
+    return {"ready": True, **agentkit_health_body(runtime, instance_id, app.state.agents.model)}
 
 
 def register_product_routes(app: FastAPI) -> None:

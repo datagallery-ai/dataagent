@@ -19,7 +19,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool, ToolException
 from langgraph.graph import END, START, MessagesState, StateGraph
 
-from dataagent.assembly.context import AgentContext
+from dataagent.assembly.context import AgentContext, context_limits
 from dataagent.assembly.prompts import (
     render_agent_prompt,
     render_filesystem_prompt,
@@ -31,6 +31,7 @@ from dataagent.config.settings import Limits, LoopDetectionSettings
 from dataagent.core.graph import _RECURSION_LIMIT, create_deep_agent
 from dataagent.core.middleware.filesystem.filesystem import FilesystemMiddleware
 from dataagent.extensions import compile_extensions, select_plugins
+from dataagent.extensions.context_usage import ContextUsageCallback, ContextUsageMiddleware
 from dataagent.extensions.filesystem_backend import build_filesystem_backend
 from dataagent.extensions.loop_detection import loop_callbacks, loop_middleware, propagate_loops
 from dataagent.extensions.skills import VersionedSkillsMiddleware
@@ -331,6 +332,7 @@ def build_graph(
                 revision=extension_revision,
             )
         )
+    kwargs["middleware"].append(ContextUsageMiddleware(context_limits))
     return create_deep_agent(**kwargs).with_config(
         callbacks=[
             LocalLangChainTracer(
@@ -338,6 +340,7 @@ def build_graph(
                 context.redaction_secrets,
                 agent_names=tuple(child["name"] for child in kwargs["subagents"]),
             ),
+            ContextUsageCallback(),
             *loop_callbacks(loop_detection),
         ],
     )

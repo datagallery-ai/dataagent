@@ -82,10 +82,12 @@ class ModelSettings(StrictModel):
     api_key: SecretStr = Field(min_length=1)
     timeout_seconds: float = Field(default=300, gt=0, allow_inf_nan=False)
     max_retries: int = Field(default=2, ge=0, strict=True)
+    stream_usage: bool = Field(default=False, strict=True)
     # Optional call parameters; omitted fields keep the provider defaults instead of
     # being silently dropped when configuration migrates from a plugin-specific format.
     temperature: float | None = Field(default=None, ge=0, le=2)
     max_tokens: int | None = Field(default=None, gt=0)
+    max_input_tokens: int | None = Field(default=None, gt=0, strict=True)
     extra_body: dict[str, JsonValue] = Field(default_factory=dict)
 
 

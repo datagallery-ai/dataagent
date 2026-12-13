@@ -180,10 +180,9 @@ test("first run selects Web and API ports with defaults", async () => {
   });
   assert.equal(result.web.port, "3000");
   assert.equal(result.listen.port, "8790");
-  assert.equal(result.envText.trim(), "");
 });
 
-test("an existing env file skips prompts and keeps its lines", async () => {
+test("an existing Home env file skips prompts", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "df-cli-kept-"));
   await mkdir(path.join(root, "ui/web"), { recursive: true });
   const source = "NOTE=left-alone\n";
@@ -202,7 +201,6 @@ test("an existing env file skips prompts and keeps its lines", async () => {
   });
   assert.equal(asked, 0);
   assert.equal(result.web.port, "3000");
-  assert.match(result.envText, /NOTE=left-alone/);
 });
 
 test("non-interactive never calls ask and uses loopback defaults", async () => {
@@ -219,24 +217,6 @@ test("non-interactive never calls ask and uses loopback defaults", async () => {
   });
   assert.equal(result.web.port, "3000");
   assert.equal(result.web.host, "127.0.0.1");
-  assert.equal(result.envText.trim(), "");
-});
-
-test("non-interactive does not copy process env into .env", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "df-cli-"));
-  await mkdir(path.join(root, "ui/web"), { recursive: true });
-  const result = await configureDeploymentInteractively({
-    root,
-    sourceText: "",
-    reconfigure: false,
-    nonInteractive: true,
-    processEnv: { UNRELATED: "1", DATAAGENT_HOME: path.join(root, "home") },
-    ask: async () => assert.fail("must not prompt"),
-    print: () => {},
-    probe: async () => ({ available: true, owner: null })
-  });
-  assert.equal(result.web.host, "127.0.0.1");
-  assert.doesNotMatch(result.envText, /UNRELATED/);
 });
 
 test("port menu rejects n with explicit hint", async () => {
@@ -382,23 +362,6 @@ test("interactive deploy checks explicit ports without asking", async t => {
   assert.equal(result.listen.port, "8877");
 });
 
-test("reconfigure leaves an existing public URL line unchanged", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "df-cli-"));
-  await mkdir(path.join(root, "ui/web"), { recursive: true });
-  const source = `LLM_MODEL=qwen-plus\nDATAAGENT_HOME=${path.join(root, "home")}\n`;
-  const result = await configureDeploymentInteractively({
-    root,
-    sourceText: source,
-    reconfigure: true,
-    nonInteractive: true,
-    ask: async () => assert.fail("must not prompt"),
-    print: () => {},
-    probe: async () => ({ available: true, owner: null })
-  });
-  assert.equal(result.env.LLM_MODEL, "qwen-plus");
-  assert.match(result.envText, /LLM_MODEL=qwen-plus/);
-});
-
 test("runDeploymentDoctor reports os, deps, config, ports, permissions, disk, pid, and health", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "df-cli-doctor-"));
   await mkdir(path.join(root, "storage"), { recursive: true });
@@ -471,11 +434,16 @@ test("doctor probes configured sources without downloads or credential disclosur
 });
 
 for (const override of [false, true]) {
-  test(`doctor ${override ? "prefers process variables" : "uses project env defaults"} for Python and download sources`, async t => {
+  test(`doctor ${override ? "prefers process variables" : "uses Home installer settings"} for Python and download sources`, async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), "df-doctor-env-"));
     t.after(() => rm(root, { recursive: true, force: true }));
-    await writeFile(path.join(root, ".env"), [
-      'UV_DEFAULT_INDEX="https://file.example/simple/" # mirror',
+    const home = path.join(root, "home");
+    await mkdir(home);
+    await writeFile(path.join(root, ".env"), "UV_DEFAULT_INDEX=https://ignored.example/simple/\n");
+    await writeFile(path.join(home, ".env"), [
+      "TEST_MODEL_SECRET=keep-in-home",
+      'MIRROR_HOST=file.example',
+      'UV_DEFAULT_INDEX="https://${MIRROR_HOST}/simple/" # mirror',
       'UV_PYTHON="/file/python" # interpreter',
       "npm_config_registry=https://file.example/npm/",
       "DATAAGENT_NODE_PACKAGE_URL=https://file.example/node.rpm",
@@ -486,13 +454,14 @@ for (const override of [false, true]) {
       npm_config_registry: "https://process.example/npm/",
       DATAAGENT_NODE_PACKAGE_URL: "https://process.example/node.rpm",
     } : {};
-    env.DATAAGENT_HOME = path.join(root, "home");
+    env.DATAAGENT_HOME = home;
     const expected = override ? "process" : "file";
     const requests = [];
     const result = await runDeploymentDoctor(root, {
       env,
       run: async (command, args, options) => {
         if (args.join(" ") === "config get registry") {
+          assert.equal(options.env.TEST_MODEL_SECRET, undefined);
           assert.equal(options.env.UV_DEFAULT_INDEX, `https://${expected}.example/simple/`);
           return { stdout: options.env.npm_config_registry };
         }
@@ -535,10 +504,9 @@ test("runDeploymentDoctor reports actionable fix for stale launchId state", asyn
 
   const root = await mkdtemp(path.join(os.tmpdir(), "df-cli-doctor-stale-"));
   await mkdir(path.join(root, "storage/run"), { recursive: true });
-  await writeFile(
-    path.join(root, ".env"),
-    `LLM_MODEL=qwen-plus\nDATAAGENT_HOME=${path.join(root, "home")}\n`
-  );
+  const home = path.join(root, "home");
+  await mkdir(home);
+  await writeFile(path.join(home, ".env"), "LLM_MODEL=qwen-plus\n");
   await writeFile(
     path.join(root, "storage/run/deployment.json"),
     `${JSON.stringify({
@@ -552,6 +520,7 @@ test("runDeploymentDoctor reports actionable fix for stale launchId state", asyn
 
   const lines = [];
   await runDeploymentDoctor(root, {
+    env: { DATAAGENT_HOME: home },
     print: (line) => lines.push(line),
     run: async (command, args = []) => {
       const key = [command, ...args].join(" ");
@@ -633,14 +602,14 @@ test("resolveTuiRuntimeUrl defaults to deployed API port", () => {
   );
 });
 
-test("deploy tui uses the project Home and connects only to the explicit runtime", async t => {
+test("deploy tui inherits the terminal Home and connects only to the explicit runtime", async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), "df-tui-attach-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const previousHome = process.env.DATAAGENT_HOME;
-  delete process.env.DATAAGENT_HOME;
+  const home = path.join(root, "terminal-home");
+  process.env.DATAAGENT_HOME = home;
   t.after(() => { process.env.DATAAGENT_HOME = previousHome; });
-  const home = path.join(root, "project-home");
-  await writeFile(path.join(root, ".env"), `DATAAGENT_HOME=${home}\n`);
+  await writeFile(path.join(root, ".env"), "DATAAGENT_HOME=ignored-home\nREPO_ONLY_VAR=ignored\n");
   const requests = [];
   const selected = createServer((request, response) => {
     requests.push(request.url);
@@ -660,7 +629,7 @@ test("deploy tui uses the project Home and connects only to the explicit runtime
     (async () => {
       const [flag, target] = process.argv.slice(2);
       const response = await fetch(new URL("/healthz", target));
-      if (flag !== "--runtime-url" || !response.ok || process.env.DATAAGENT_HOME !== ${JSON.stringify(home)}) process.exitCode = 1;
+      if (flag !== "--runtime-url" || !response.ok || process.env.REPO_ONLY_VAR || process.env.DATAAGENT_HOME !== ${JSON.stringify(home)}) process.exitCode = 1;
     })().catch(() => { process.exitCode = 1; });
   `);
 
@@ -672,10 +641,6 @@ test("deploy tui uses the project Home and connects only to the explicit runtime
   assert.deepEqual(requests, ["/healthz"]);
 });
 
-const COMPLETE_ENV = {
-  LLM_MODEL: "qwen-plus"
-};
-
 async function preparePython(root) {
   const directory = process.platform === "win32" ? "Scripts" : "bin";
   const python = process.platform === "win32" ? "python.exe" : "python";
@@ -685,12 +650,12 @@ async function preparePython(root) {
   await writeFile(path.join(location, python), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 }
 
-test("start with a complete .env does not write a web env file", async () => {
+test("start preflight only checks the existing artifacts", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "df-start-"));
   await mkdir(path.join(root, "ui/web/.next"), { recursive: true });
   await writeFile(path.join(root, "ui/web/.next/BUILD_ID"), "test");
   await preparePython(root);
-  await prepareStartEnvironment(root, COMPLETE_ENV);
+  await prepareStartEnvironment(root);
   assert.equal(existsSync(path.join(root, "ui/web/.env.local")), false);
   assert.equal(existsSync(path.join(root, ".env")), false);
 });
@@ -750,7 +715,7 @@ for (const blocked of ["config", "port", "legacy config"]) test(`restart preflig
   assert.equal(isProcessAlive(pid), true);
 });
 
-test("start preflight gives process environment precedence over the project env file", async t => {
+test("start preflight uses the interpreter selected by the process environment", async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), "df-start-env-priority-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const previous = process.env.UV_PROJECT_ENVIRONMENT;
@@ -762,7 +727,7 @@ test("start preflight gives process environment precedence over the project env 
   await writeFile(path.join(root, "ui/web/.next/BUILD_ID"), "fixture");
   await preparePython(root);
   process.env.UV_PROJECT_ENVIRONMENT = path.join(root, ".venv");
-  await prepareStartEnvironment(root, { UV_PROJECT_ENVIRONMENT: path.join(root, "missing-disk-env") });
+  await prepareStartEnvironment(root);
 });
 
 test("start reports missing dependencies without entering the installer", async (t) => {

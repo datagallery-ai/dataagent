@@ -1,3 +1,4 @@
+import { contextUsageSchema, type ContextUsage } from "../protocol/context-usage.js";
 import { createInitialTuiState, type TuiSessionState } from "./tui-state.js";
 import {
   reduceLiveRunEvent,
@@ -40,6 +41,7 @@ import {
  * Extended TUI state with workspace configuration and session statistics
  */
 export interface TuiAppState extends TuiSessionState {
+  contextUsage?: ContextUsage | undefined;
   /** Workspace configuration (datasources, models, skills, mcp, kb) */
   workspaceConfig: WorkspaceConfigStore;
   /** Session-level cumulative statistics across all runs */
@@ -181,6 +183,13 @@ class StateStore {
       return;
     }
 
+    if (event.type === 'CUSTOM' && event.name === 'context_usage') {
+      if (event.subagentRunId || this.state.runStatus !== 'running') return;
+      const sample = contextUsageSchema.safeParse(event.value);
+      if (sample.success) this.setState({ ...this.state, contextUsage: sample.data });
+      return;
+    }
+
     // Apply the event to the LiveRun portion of the state
     const liveRun: LiveRun = {
       runId: this.state.runId,
@@ -255,6 +264,8 @@ class StateStore {
       ...stateWithNewToolCalls,
       ...newLiveRun,
       sessionStats: newSessionStats,
+      contextUsage: this.state.contextUsage?.compacting && (isNowCompleted || isNowFailed)
+        ? { ...this.state.contextUsage, compacting: false } : this.state.contextUsage,
     };
 
     const notifyImmediately =
@@ -392,6 +403,7 @@ class StateStore {
    * Replace visible state with a server-authoritative session conversation.
    */
   restoreSession(input: {
+    contextUsage?: ContextUsage | undefined;
     threadId: string;
     messages: DisplayMessage[];
     toolCalls?: LiveToolCallRecord[] | undefined;
@@ -415,6 +427,7 @@ class StateStore {
       messages: input.messages,
       sessionStats: createInitialSessionUsage(),
       threadId: input.threadId,
+      contextUsage: input.contextUsage,
     }, true);
   }
 
