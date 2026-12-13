@@ -34,7 +34,9 @@ for (const webOnly of [false, true]) test(webOnly ? "web-only startup leaves the
   await mkdir(path.join(root, "home"));
   await mkdir(path.join(root, "ui/web/.next"), { recursive: true });
   await writeFile(path.join(root, "ui/web/.next/BUILD_ID"), "fixture");
-  await writeFile(path.join(root, "home/config.yaml"), webOnly ? "server: false" : JSON.stringify({ server: { host: "127.0.0.1", port: 1 } }));
+  await writeFile(path.join(root, ".env"), "TEST_DEPLOY_BIND_PORT=43210\n");
+  await writeFile(path.join(root, "home/.env"), "TEST_DEPLOY_BIND_PORT=1\n");
+  await writeFile(path.join(root, "home/config.yaml"), webOnly ? "server: false" : JSON.stringify({ server: { host: "127.0.0.1", port: "$env{TEST_DEPLOY_BIND_PORT}" } }));
   const log = path.join(root, "commands.jsonl");
   for (const command of webOnly ? ["npm"] : ["python", "npm"]) {
     const location = command === "python" ? path.join(root, ".venv/bin/python") : path.join(root, "bin", command);
@@ -44,7 +46,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 fs.appendFileSync(process.env.CALL_LOG, JSON.stringify({
   name: path.basename(process.argv[1]), args: process.argv.slice(2), noSync: process.env.UV_NO_SYNC,
-  target: process.env.API_PROXY_TARGET,
+  target: process.env.API_PROXY_TARGET, filePort: process.env.TEST_DEPLOY_BIND_PORT,
 }) + '\\n');
 // Keep both fixture services alive until their launch commands have been recorded.
 setInterval(() => {
@@ -67,6 +69,7 @@ setTimeout(() => process.exit(0), 1000);
   const calls = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
   assert.equal(calls.length, webOnly ? 1 : 2, JSON.stringify(calls));
   assert(calls.every(call => call.noSync === undefined));
+  assert(calls.every(call => call.filePort === undefined));
   assert.equal(calls.some(call => call.name === "python" && call.args.includes("serve")), !webOnly);
   assert(calls.some(call => call.name === "npm" && call.args.includes("start") && call.target === "http://127.0.0.1:" + (webOnly ? 2 : 1)));
   assert(!calls.some(call => call.args.includes("sync") || call.args.some(arg => arg.startsWith("build"))));

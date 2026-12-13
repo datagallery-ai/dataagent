@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Box, Text, useInput, usePaste, useStdin, useCursor, useBoxMetrics, type DOMElement, type Key } from 'ink';
 import { textWidth } from '../text-width.js';
-import { StatusBar } from '../StatusBar.js';
+import { StatusBar, type ContextReading } from '../StatusBar.js';
 import { useTerminalSize } from '../use-terminal-size.js';
 import type { ConnectionStatus } from '../../state/index.js';
 import { isMouseInput } from '../../input/mouse-wheel.js';
@@ -15,6 +15,7 @@ import {
 import { commandProcessor } from '../../commands/CommandProcessor.js';
 
 interface EnhancedInputBoxProps {
+  contextReading?: ContextReading | undefined;
   value?: string;
   onChange: (value: string) => void;
   onSubmit: (value: string) => void;
@@ -184,6 +185,7 @@ export const EnhancedInputBox: React.FC<EnhancedInputBoxProps> = ({
   hideDatasource = false,
   placeholder = 'Ask about your data... "Show tables"',
   modelName,
+  contextReading,
   datasourceId,
   directory,
   inputWidth,
@@ -1009,7 +1011,7 @@ export const EnhancedInputBox: React.FC<EnhancedInputBoxProps> = ({
           </Box>
         </Box>
       </Box>
-      {modelName && <StatusBar columns={composerWidth} startup={{
+      {modelName && <StatusBar context={contextReading} columns={composerWidth} startup={{
         modelName, connectionStatus, datasourceId: hideDatasource ? undefined : datasourceId,
         threadId: undefined, runStatus: 'idle', directory: directory ?? '',
       }} />}

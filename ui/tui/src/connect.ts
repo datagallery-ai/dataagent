@@ -8,8 +8,9 @@ import { store } from "./state/store.js";
 import { initLogger } from "./utils/logger.js";
 import type { AppExitReason, RenderAppOptions } from "./index.js";
 import { configuredListen, formatListenBase, readHttpListen } from "./backend.js";
+import { contextWindowSchema } from "./protocol/context-usage.js";
 
-export const TUI_COMMANDS = ["/help", "/clear", "/stop", "/resume", "/outputs", "/exit"];
+export const TUI_COMMANDS = ["/help", "/clear", "/stop", "/resume", "/outputs", "/context", "/exit"];
 
 // Health paths belong to the backend host, which may use a different operating system.
 function isBackendAbsolutePath(value: string): boolean {
@@ -118,6 +119,7 @@ export async function connectTui(options: {
   if (!response.ok) throw new Error(`Control plane is unavailable (${response.status}) at ${baseUrl}/healthz`);
   const parsed = z.object({
     protocol: z.literal("dataagent"), ready: z.literal(true), instanceId: z.string(),
+    contextWindow: contextWindowSchema.nullish(),
     model: z.string(), home: z.string().refine(isBackendAbsolutePath).optional(),
     workspaces: z.array(z.object({
       name: z.string().min(1), path: z.string().refine(isBackendAbsolutePath),
@@ -141,6 +143,7 @@ export async function connectTui(options: {
     await options.renderApp({
       client, datasourceId: undefined, initialDatasourceId: undefined, onExit: () => {},
       tui: { sessions: new SessionClient(baseUrl, transport), model: health.model, home: health.home ?? "",
+        contextWindow: health.contextWindow ?? undefined,
         mounts: health.workspaces?.map((item) => `${item.name}: ${item.path}`).join("  ") },
       shutdownSignal: options.shutdownSignal,
       ...(options.initialResume ? { initialResume: options.initialResume } : {}),

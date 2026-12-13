@@ -13,10 +13,11 @@ from langchain_core.runnables.config import merge_configs
 from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 
-from dataagent.assembly.context import AgentContext
+from dataagent.assembly.context import AgentContext, context_limits
 from dataagent.assembly.graph import build_graph, check_agent_configuration
 from dataagent.bootstrap import PreparedRuntime
 from dataagent.bootstrap.paths import SessionPaths, WorkspaceInput
+from dataagent.extensions.context_usage import CompactionProgressCallback
 from dataagent.semantic_client import SemanticServiceClient
 
 # Matches the REST session-handle cache; evicted graphs keep checkpoints in their checkpointer.
@@ -70,6 +71,13 @@ class _ContextAgent(LangGraphAgent):
     def get_stream_kwargs(self, *args, **kwargs):
         stream = super().get_stream_kwargs(*args, **kwargs)
         stream["context"] = self._context
+        config = stream.get("config", {})
+        if config.get("metadata", {}).get("dataagent_context_usage"):
+            model = self._context.get_model()
+            progress = CompactionProgressCallback(
+                getattr(model, "model_name", None), context_limits(model)
+            )
+            stream["config"] = merge_configs(config, {"callbacks": [progress]})
         return stream
 
 

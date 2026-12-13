@@ -27,7 +27,13 @@ from starlette.background import BackgroundTask
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from dataagent import PreparedRuntime, SemanticServiceClient, load_mcp_tools, safe_error
-from dataagent.host import ERROR_CODES, OPAQUE_ID_PATTERN, diagnostic_traceback, log_context
+from dataagent.host import (
+    ERROR_CODES,
+    OPAQUE_ID_PATTERN,
+    diagnostic_traceback,
+    log_context,
+    model_context_limits,
+)
 from dataagent.server.a2a.agent_card import JSONRPC_PATH
 from dataagent.server.a2a.request_context import route_path
 from dataagent.server.agents import ExtensionReloadError, SessionAgents
@@ -165,12 +171,19 @@ class QueryInput(RunAgentInput):
         return self
 
 
-def agentkit_health_body(runtime: PreparedRuntime, instance_id: str) -> dict:
+def _model_context(runtime, model) -> dict:
+    return {
+        "model": getattr(model, "model_name", None) or runtime.model_name,
+        "contextWindow": model_context_limits(runtime, model),
+    }
+
+
+def agentkit_health_body(runtime: PreparedRuntime, instance_id: str, model=None) -> dict:
     """Read model and plugin readiness from an in-process runtime. Does not start a process."""
     return {
         "protocol": "dataagent",
+        **_model_context(runtime, model),
         "instanceId": instance_id,
-        "model": runtime.model_name,
         "plugins": runtime.settings.plugins.enabled,
         "home": str(runtime.paths.home),
         "entry": runtime.settings.dataagent.entry,
@@ -387,19 +400,22 @@ async def load_session_checkpoint(app, user_id: str, thread_id: str):
         message.model_dump(by_alias=True)
         for message in langchain_messages_to_agui(state.values.get("messages", []))
     ]
+    row["contextUsage"] = state.values.get("_context_usage")
     row["pendingInteractions"] = (
         [] if _a2a_owns_interruption(state) else pending_interactions(state)
     )
     return row, messages
 
 
-def session_detail(row: dict, messages: list) -> dict:
+def session_detail(row: dict, messages: list, agents: SessionAgents) -> dict:
     """Session document both clients load. Messages are the AG-UI continuation."""
     incomplete = row["status"] in {"interrupted", "error"}
     return {
         **public_session(row),
+        **_model_context(agents.runtime, agents.model),
         "messages": messages,
         "pendingInteractions": row.get("pendingInteractions", []),
+        "contextUsage": row.get("contextUsage"),
         "notice": (
             "This run is waiting for human input."
             if row["status"] == "waiting"
@@ -518,7 +534,7 @@ def register_conversation_routes(
     async def get_session(thread_id: str):
         user_id = local_user_id()
         row, messages = await load_session_checkpoint(app, user_id, thread_id)
-        return success(session_detail(row, messages))
+        return success(session_detail(row, messages, app.state.agents))
 
     @app.post("/api/v1/runs")
     async def stream(body: QueryInput):
@@ -549,6 +565,7 @@ def register_conversation_routes(
             "configurable": {"thread_id": thread_id},
             "metadata": {
                 "dataagent_root_run_id": body.run_id,
+                "dataagent_context_usage": not run_runtime.settings.dataagent.entry,
             },
         }
         # AG-UI otherwise supplies recursion_limit=25, overriding Deep Agents' bound

@@ -238,7 +238,7 @@ plugins:
 
 ### 6.2 环境变量
 
-编辑仓库根 `.env`，或 Home `.env`（`$DATAAGENT_HOME/.env`，默认 `~/.dataagent/.env`，可用 `DATAAGENT_HOME` 改到其他目录）：
+编辑 Home `.env`（`$DATAAGENT_HOME/.env`，默认 `~/.dataagent/.env`，可用 `DATAAGENT_HOME` 改到其他目录）：
 
 ```bash
 LLM_MODEL=your-model-name

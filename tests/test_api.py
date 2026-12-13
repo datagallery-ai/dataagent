@@ -108,6 +108,7 @@ async def test_health_derives_model_and_plugins_from_replaced_settings(runtime):
             "protocol": "dataagent",
             "instanceId": "test-instance",
             "model": "replacement-model",
+            "contextWindow": {"maxInputTokens": None, "summaryThreshold": 170000},
             "plugins": [],
             "home": str(runtime.paths.home),
             "entry": None,
@@ -483,6 +484,57 @@ async def test_deadline_covers_iteration_and_releases_session(runtime):
         assert (await client.get("/api/v1/sessions/thread-1")).status_code == 200
 
 
+async def test_context_usage_stream_compaction_and_checkpoint(runtime):
+    # A reported total over the model limit forces compaction on the next turn.
+    def reply(text, inputs):
+        return AIMessage(
+            content=text,
+            response_metadata={"model_provider": "scriptedmodel"},
+            usage_metadata={
+                "input_tokens": inputs,
+                "output_tokens": 1,
+                "total_tokens": inputs + 1,
+            },
+        )
+
+    model = ScriptedModel(
+        profile={"max_input_tokens": 64000},
+        responses=[
+            reply("first", 12000),
+            reply("second", 18000),
+            reply("third", 55000),
+            reply("history summary", 999),
+            reply("final", 3421),
+        ],
+    )
+    async with client_for(runtime, model) as (client, _):
+        for turn in range(4):
+            events = sse(
+                await client.post("/api/v1/runs", json=query(f"Turn {turn} " + "hello " * 2400))
+            )
+            assert terminal(events) == ["RUN_FINISHED"], events[-1]
+            usage = [e["value"] for e in events if e.get("name") == "context_usage"]
+            assert usage and usage[-1]["source"] == "reported"
+        assert usage[0]["compacting"] and usage[0]["inputTokens"] == 55000
+        assert not any(sample["inputTokens"] == 999 for sample in usage)
+        assert usage[-2]["source"] == "estimated" and not usage[-2]["compacting"]
+        assert usage[-1]["inputTokens"] == 3421
+        assert usage[-1]["summaryThreshold"] == 54400
+        detail = (await client.get("/api/v1/sessions/thread-1")).json()["data"]
+        assert detail["contextUsage"] == usage[-1]
+
+    restarted = ScriptedModel(profile={"max_input_tokens": 128000}, responses=[])
+    async with client_for(runtime, restarted) as (client, _):
+        detail = (await client.get("/api/v1/sessions/thread-1")).json()["data"]
+        assert detail["model"] == runtime.model_name
+        assert detail["contextWindow"] == {
+            "maxInputTokens": 128000,
+            "summaryThreshold": 108800,
+            "limitSource": "profile",
+        }
+        assert detail["contextUsage"] == usage[-1]
+
+
 async def test_native_child_progress_visible_but_internal_content_hidden(runtime, monkeypatch):
     import importlib
 
@@ -519,6 +571,9 @@ async def test_native_child_progress_visible_but_internal_content_hidden(runtime
             event["type"] == "SUBAGENT_FINISHED" and event["subagentRunId"] == sid
             for event in events
         )
+        root_usage = [e["value"] for e in events if e.get("name") == "context_usage"]
+        # The root invoked the model twice. Each child call must stay in its own lane.
+        assert len(root_usage) == 2 and all(s["source"] == "estimated" for s in root_usage)
         assert not any("child-private-answer" in event.get("delta", "") for event in events)
         starts = {
             name: details for name, event, details in recorder.events if event == "on_chain_start"

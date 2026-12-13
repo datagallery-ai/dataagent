@@ -3,22 +3,23 @@ import { execFile, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { promisify } from "node:util";
 import { constants, existsSync } from "node:fs";
-import { access, mkdir, readFile, stat, statfs, writeFile } from "node:fs/promises";
+import { access, mkdir, stat, statfs, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { httpOrigin, readServerListen, resolveHome } from "../../ui/shared/server-listen.mjs";
+import { registerLauncherSecrets } from "../../ui/shared/config-env.mjs";
 import { venvPython } from "../../ui/shared/python-environment.mjs";
 import { captureOutput, createLogger, logPath } from "../../ui/shared/logging.mjs";
 import { resolveWebListen } from "../stack-runtime-config.mjs";
 import { deploymentHelp, parseDeployArgs } from "./args.mjs";
 import {
-  ensureDeploymentEnvironment,
-  parseDeploymentEnvironment,
-  redactSensitiveText,
-  writeDeploymentConfiguration
+  deploymentToolEnvironment,
+  prepareDeploymentEnvFile,
+  readHomeEnvText,
+  redactSensitiveText
 } from "./config.mjs";
 import { createDeploymentController } from "./controller.mjs";
 import { ensureDependencies, inspectDependencies } from "./dependencies.mjs";
@@ -236,13 +237,10 @@ export async function configureDeploymentInteractively(options) {
   const listenEnv = processEnv ?? process.env;
   const configPath = typeof options.configPath === "string" ? options.configPath.trim() : "";
   const selectedListen = readDeploymentListen(listenEnv, configPath || undefined, options.previous);
-  const { text, env } = ensureDeploymentEnvironment(sourceText ?? "");
   const savedWeb = options.web ?? { host: "127.0.0.1", port: "3000" };
 
   if (!reconfigure && (options.previous || (!nonInteractive && sourceText?.trim()))) {
     return {
-      env,
-      envText: text,
       listen: { host: selectedListen.host, port: selectedListen.port },
       web: savedWeb
     };
@@ -279,7 +277,7 @@ export async function configureDeploymentInteractively(options) {
   const web = { host: savedWeb.host || "127.0.0.1", port: String(webPort) };
   const listen = { host: selectedListen.host, port: String(apiPort) };
 
-  return { env, envText: text, listen, web };
+  return { listen, web };
 }
 
 function createReadlineAsk() {
@@ -292,22 +290,13 @@ function createReadlineAsk() {
   return ask;
 }
 
-async function loadRootEnvText(root) {
-  try {
-    return await readFile(path.join(root, ".env"), "utf8");
-  } catch (error) {
-    if (error?.code === "ENOENT") return "";
-    throw error;
-  }
-}
-
 /** Lifecycle commands require existing Web and Python artifacts; only deploy prepares them. */
-export async function prepareStartEnvironment(root, diskEnv = {}) {
+export async function prepareStartEnvironment(root, env = process.env) {
   const missingFiles = [];
   if (!existsSync(path.join(root, "ui/web/.next/BUILD_ID"))) {
     missingFiles.push("ui/web/.next/BUILD_ID");
   }
-  const interpreter = venvPython(path.join(root, "."), { ...diskEnv, ...process.env });
+  const interpreter = venvPython(root, env);
   if (!existsSync(interpreter)) missingFiles.push(interpreter);
   if (missingFiles.length > 0) {
     throw new Error(`缺少文件：${missingFiles.join(", ")}。请先运行 ./deploy.sh deploy`);
@@ -348,11 +337,13 @@ function createRealDeps(context) {
   let config = null;
   let nodeDependenciesInstalled = false;
   let pythonDependenciesInstalled = false;
-  const loggingEnv = () => ({ ...config?.env, ...process.env });
+  const home = resolveHome();
+  const env = { ...process.env, DATAAGENT_HOME: home };
 
   const commandOptions = (file = "backend", stage = "install") => {
-    const logger = createLogger({ file, component: "launcher", env: loggingEnv() });
-    return { cwd: root, env: loggingEnv(), logger, stage };
+    const logger = createLogger({ file, component: "launcher", env });
+    const childEnv = stage === "install" ? deploymentToolEnvironment(home, env) : env;
+    return { cwd: root, env: childEnv, logger, stage };
   };
 
   async function installFrontend() {
@@ -369,15 +360,14 @@ function createRealDeps(context) {
 
   return {
     async loadConfiguration() {
-      const sourceText = await loadRootEnvText(root);
-      const ensured = ensureDeploymentEnvironment(sourceText);
+      if (parsed.command !== "tui") registerLauncherSecrets(env, home);
+      const sourceText = parsed.command === "deploy" ? await readHomeEnvText(home) : "";
       const inspection = parsed.command === "deploy" || parsed.command === "restart"
         ? await inspectManagedRuntime(root)
         : null;
       const previous = inspection?.running ? inspection.state : null;
       config = {
-        env: { ...ensured.env, ...process.env },
-        envText: ensured.text,
+        env,
         sourceText,
         previous,
         ...deploymentTarget({ ...parsed, configPath: parsed.config }, previous),
@@ -421,7 +411,7 @@ function createRealDeps(context) {
         configPath: current.configPath,
         previous: current.previous
       });
-      config = { ...current, ...configured, env: { ...configured.env, ...process.env } };
+      config = { ...current, ...configured };
       if (current.previous) {
         if (!existsSync(venvPython(root, config.env))) await installPython();
         await validateBackendConfig(root, config);
@@ -449,11 +439,7 @@ function createRealDeps(context) {
       });
     },
     async writeConfiguration(current) {
-      await writeDeploymentConfiguration(root, current.envText, {
-        backup: parsed.reconfigure,
-        // Redeploy without --reconfigure must not silently lose disk secrets.
-        backupExistingSecrets: !parsed.reconfigure
-      });
+      await prepareDeploymentEnvFile(home);
       if (current.listen && !current.configPath) {
         writeServerListen(current.env, current.listen);
       }
@@ -467,7 +453,6 @@ function createRealDeps(context) {
       return inspection.running;
     },
     async stop() {
-      const env = { ...parseDeploymentEnvironment(await loadRootEnvText(root).catch(() => "")), ...process.env };
       createLogger({ component: "launcher", env }).info("Stopping managed stack", { stage: "stop" });
       await stopManagedStack(root);
     },
@@ -525,7 +510,7 @@ function createRealDeps(context) {
       const args = managedWebStartArgs(web, current.configPath);
       const api = readServerListen(current.env, current.configPath);
       await startManagedStack(root, {
-        env: { ...current.env, ...process.env },
+        env: current.env,
         args,
         ports: {
           web: Number(web.port),
@@ -567,7 +552,7 @@ function createRealDeps(context) {
       print(`DataGallery is healthy at ${webUrl}`);
       const ready = await probeHttp(`${probes.apiBaseUrl}/ready`);
       if (!(ready.ok && ready.status === 200)) {
-        print("Next: put LLM_MODEL, LLM_BASE_URL and LLM_API_KEY in .env, then run ./deploy.sh restart and open the Web UI.");
+        print(`Set LLM_MODEL, LLM_BASE_URL and LLM_API_KEY in ${path.join(home, ".env")}, then run ./deploy.sh restart.`);
       } else {
         print(`Open the Web UI at ${webUrl}`);
       }
@@ -578,9 +563,6 @@ function createRealDeps(context) {
     async status() {
       const inspection = await inspectManagedRuntime(root);
       const state = inspection.state;
-      const env =
-        config?.env ??
-        { ...ensureDeploymentEnvironment(await loadRootEnvText(root)).env, ...process.env };
       const defaultWeb = config?.web ?? resolveWebListen(parsed);
       const web = inspection.running ? webListenFromState(state, defaultWeb) : defaultWeb;
       const summary = await collectDeploymentHealth({
@@ -593,7 +575,6 @@ function createRealDeps(context) {
       return summary;
     },
     async logs() {
-      const env = { ...parseDeploymentEnvironment(await loadRootEnvText(root).catch(() => "")), ...process.env };
       const paths = ["backend", "web", "tui"].map(file => logPath(file, env));
       for (const file of paths) { await mkdir(path.dirname(file), { recursive: true }); if (!existsSync(file)) await writeFile(file, "", { mode: 0o600 }); }
       await runCommand("tail", ["-n", "200", "-F", ...paths]);
@@ -603,7 +584,7 @@ function createRealDeps(context) {
     },
     async reportFailure(failure) {
       const file = failure.stage === "build-web" ? "web" : failure.stage === "build-tui" ? "tui" : "backend";
-      const logger = createLogger({ file, component: "launcher", env: loggingEnv() });
+      const logger = createLogger({ file, component: "launcher", env });
       logger.error("Deployment failed", failure.error, { stage: failure.stage });
       for (const line of formatDeploymentFailure(failure, logger.path).split("\n")) {
         print(line);
@@ -623,10 +604,15 @@ export async function runDeploymentDoctor(root, options = {}) {
   record(`os: ${process.platform} ${os.release()}`);
   record(`arch: ${os.arch()}`);
 
-  const envText = await loadRootEnvText(root).catch(() => "");
-  const ensured = ensureDeploymentEnvironment(envText);
   const sourceEnv = options.env ?? process.env;
-  const env = { ...ensured.env, ...sourceEnv };
+  const home = resolveHome(sourceEnv);
+  const env = { ...sourceEnv, DATAAGENT_HOME: home };
+  let toolEnv = env;
+  try {
+    toolEnv = deploymentToolEnvironment(home, env);
+  } catch (error) {
+    record(`environment file: unavailable (${redactSensitiveText(error.message)})`);
+  }
 
   const deps = await inspectDependencies({ run: options.run });
   for (const entry of deps) {
@@ -638,14 +624,13 @@ export async function runDeploymentDoctor(root, options = {}) {
   const run = options.run ?? execFileAsync;
   const sources = [];
   try {
-    const registry = await run("npm", ["config", "get", "registry"], { cwd: root, env, timeout: 5000 });
+    const registry = await run("npm", ["config", "get", "registry"], { cwd: root, env: toolEnv, timeout: 5000 });
     sources.push(["npm", registry.stdout.trim()]);
   } catch {
     record("source npm: unavailable (run npm config get registry)");
   }
   for (const key of ["UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_PYTHON_INSTALL_MIRROR", "DATAAGENT_NODE_PACKAGE_URL"]) {
-    // Node bootstrap runs before the project .env can be loaded.
-    const value = key === "DATAAGENT_NODE_PACKAGE_URL" ? sourceEnv[key] : env[key];
+    const value = toolEnv[key];
     if (value) sources.push([key, value]);
   }
   for (const [name, value] of sources) {
@@ -665,8 +650,8 @@ export async function runDeploymentDoctor(root, options = {}) {
     }
   }
   try {
-    const requestedPython = env.UV_PYTHON ? [env.UV_PYTHON] : [];
-    const result = await run("uv", ["python", "find", ...requestedPython, "--no-python-downloads", "--show-version"], { cwd: root, env, timeout: 5000 });
+    const requestedPython = toolEnv.UV_PYTHON ? [toolEnv.UV_PYTHON] : [];
+    const result = await run("uv", ["python", "find", ...requestedPython, "--no-python-downloads", "--show-version"], { cwd: root, env: toolEnv, timeout: 5000 });
     record(`python local: ${result.stdout.trim()}`);
   } catch {
     record("python local: missing (set UV_PYTHON to a Python 3.11 or 3.12 executable, or configure UV_PYTHON_INSTALL_MIRROR)");
@@ -721,7 +706,8 @@ export async function runDeploymentDoctor(root, options = {}) {
   }
 
   const storageRoot = path.join(root, "storage");
-  const envPath = path.join(root, ".env");
+  const envPath = path.join(home, ".env");
+  record(`environment file: ${envPath}`);
   const storageWritability = await inspectWritablePath(storageRoot);
   if (storageWritability.writable) {
     record(
@@ -740,7 +726,7 @@ export async function runDeploymentDoctor(root, options = {}) {
         record(`permissions .env: present mode=${modeText}`);
       } else {
         record(
-          `permissions .env: present mode=${modeText} (expected 600; run: chmod 600 .env)`
+          `permissions .env: present mode=${modeText} (expected 600 for the Home environment file)`
         );
       }
     } catch (error) {
@@ -833,8 +819,7 @@ export async function main(argv = process.argv.slice(2), options = {}) {
     return 0;
   } catch (error) {
     if (!error?.failure) {
-      const env = { ...parseDeploymentEnvironment(await loadRootEnvText(root).catch(() => "")), ...process.env };
-      createLogger({ file: parsed.command === "tui" ? "tui" : "backend", component: "launcher", env })
+      createLogger({ file: parsed.command === "tui" ? "tui" : "backend", component: "launcher" })
         .error("Service command failed", error, { stage: parsed.command });
       print(redactSensitiveText(error.message ?? String(error)));
     }

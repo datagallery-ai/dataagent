@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { loadEnvFile } from "node:process";
+import { registerLauncherSecrets } from "../ui/shared/config-env.mjs";
+import { resolveHome } from "../ui/shared/server-listen.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { captureOutput, createLogger } from "../ui/shared/logging.mjs";
@@ -27,15 +28,15 @@ export async function controlPlaneIsRunning(baseUrl, fetchImpl = globalThis.fetc
 }
 
 export async function runStack({ args = [] }) {
-  loadRootEnv();
+  const env = { ...process.env, DATAAGENT_HOME: resolveHome() };
   const apiRequested = args.includes("--api");
   const webRequested = args.includes("--web");
   const fullStack = !apiRequested && !webRequested;
-  const runtimeConfig = resolveStackRuntimeConfig(process.env, args);
+  const runtimeConfig = resolveStackRuntimeConfig(env, args);
   const apiUp = fullStack && await controlPlaneIsRunning(httpOrigin(runtimeConfig.apiHost, runtimeConfig.apiPort));
   const startApi = apiRequested || (fullStack && !apiUp);
   const startWeb = webRequested || !apiRequested;
-  const api = startApi ? pythonControlPlaneLaunch(root, process.env, runtimeConfig.configPath) : null;
+  const api = startApi ? pythonControlPlaneLaunch(root, env, runtimeConfig.configPath) : null;
   if (api && !existsSync(api.command)) {
     throw new Error(`Python environment is missing at ${api.command}. Run uv sync in the project root.`);
   }
@@ -45,10 +46,11 @@ export async function runStack({ args = [] }) {
 
   const children = [];
   if (api) {
+    registerLauncherSecrets(env, env.DATAAGENT_HOME);
     children.push(spawnProcess("DataGallery API", api.command, api.args, api.env, { shell: false }));
   }
   if (startWeb) {
-    const launch = webLaunch(runtimeConfig, process.env);
+    const launch = webLaunch(runtimeConfig, env);
     children.push(spawnProcess("DataGallery Web", launch.command, launch.args, launch.env));
   }
 
@@ -87,11 +89,6 @@ export async function runStack({ args = [] }) {
       process.exitCode = code && code !== 0 ? code : 1;
     });
   }
-}
-
-function loadRootEnv() {
-  const envPath = join(root, ".env");
-  if (existsSync(envPath)) loadEnvFile(envPath);
 }
 
 function spawnProcess(label, command, args, env, { shell = process.platform === "win32" } = {}) {

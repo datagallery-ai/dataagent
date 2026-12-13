@@ -101,6 +101,7 @@ tui      Run the foreground client. Use --runtime-url to select an API, or omit 
 help     Show this help (also -h or --help).
 
 Deploy, restart, and doctor use explicit options first, then a running deployment's saved settings, then defaults.
+The backend reads .env from DataAgent Home (default ~/.dataagent). Set DATAAGENT_HOME in the launching shell to use another directory.
 An explicit --web-port is checked directly without prompting for another Web port.
 One-click deploy builds the TUI so it is ready. Start it in another terminal with ./deploy.sh tui.
 The deploy.sh tui command connects to an existing API.

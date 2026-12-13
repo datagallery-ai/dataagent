@@ -422,7 +422,7 @@ describe('EnhancedInputBox slash command menu', () => {
     view.stdin.write('\r');
     await waitForInput();
 
-    assert.deepEqual(submissions, ['/datasource']);
+    assert.deepEqual(submissions, ['/context']);
   });
 
   it('keeps Tab as completion without executing the selected command', async () => {
@@ -445,7 +445,7 @@ describe('EnhancedInputBox slash command menu', () => {
     view.stdin.write('\t');
     await waitForInput();
 
-    assert.equal(changes.at(-1), '/datasource ');
+    assert.equal(changes.at(-1), '/context ');
     assert.deepEqual(submissions, []);
   });
 

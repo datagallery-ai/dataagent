@@ -25,11 +25,15 @@ function fake(script: string) {
     });
 }
 
-it("startup only forwards explicit paths, user and session without an interactive decision", async () => {
+it("startup only forwards explicit paths, user and session without an interactive decision", async t => {
   let captured: string[] = [];
   const cwd = process.cwd();
+  const directory = mkdtempSync(join(tmpdir(), "tui-explicit-env-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const envFile = join(directory, "provider.env");
+  writeFileSync(envFile, "");
   const backend = await startBackend({
-    envFile: "provider.env", user: "alice", session: "saved",
+    envFile, user: "alice", session: "saved",
     spawnBackend: (args, options) => {
       captured = args;
       assert.equal(options.cwd, cwd);
@@ -41,7 +45,7 @@ it("startup only forwards explicit paths, user and session without an interactiv
     assert.deepEqual(captured.slice(0, 2), ["serve", "--stdio-ready"]);
     assert(!captured.includes("--config"));
     assert(captured.indexOf("--env-file") > captured.indexOf("serve"));
-    assert.equal(captured[captured.indexOf("--env-file") + 1], resolve(cwd, "provider.env"));
+    assert.equal(captured[captured.indexOf("--env-file") + 1], envFile);
     assert.equal(captured[captured.indexOf("--user") + 1], "alice");
     assert.equal(captured[captured.indexOf("--session") + 1], "saved");
     assert.equal(backend.runtimeUrl, "http://127.0.0.1:8790/api/v1/runs");
@@ -106,12 +110,14 @@ it("persists complete backend stderr beyond the display excerpt", async () => {
   const previous = process.env.DATAAGENT_HOME;
   process.env.DATAAGENT_HOME = home;
   try {
+    writeFileSync(join(home, ".env"), "GATEWAY_API_KEY=fixture-opaque-credential\n");
     await assert.rejects(startBackend({ spawnBackend: fake(
-      "process.stderr.write('ROOT_CAUSE_START\\n' + 'x'.repeat(6000) + '\\nAuthorization: Bearer fixture-token\\n'); process.exit(1);",
+      "process.stderr.write('ROOT_CAUSE_START\\n' + 'x'.repeat(6000) + '\\nupstream rejected fixture-opaque-credential\\n'); process.exit(1);",
     ) }));
     const log = readFileSync(join(home, "runtime/logs/backend.log"), "utf8");
     assert.match(log, /ROOT_CAUSE_START/);
-    assert(!log.includes("fixture-token"));
+    assert.match(log, /upstream rejected \[REDACTED\]/);
+    assert(!log.includes("fixture-opaque-credential"));
     assert.equal(log.split("ROOT_CAUSE_START").length - 1, 1);
   } finally {
     if (previous === undefined) delete process.env.DATAAGENT_HOME;
@@ -156,7 +162,7 @@ emit(ready);
   }
 });
 
-it("TUI loads project env defaults while preserving terminal model and interpreter settings", () => {
+it("backend startup inherits terminal settings and ignores the repository .env", () => {
   const root = mkdtempSync(join(tmpdir(), "tui-project-env-"));
   const source = fileURLToPath(new URL("../../../", import.meta.url));
   try {
@@ -175,9 +181,10 @@ it("TUI loads project env defaults while preserving terminal model and interpret
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { startBackend } from './ui/tui/dist/backend.js';
+const { LLM_MODEL, UV_PROJECT_ENVIRONMENT } = process.env;
 const backend = await startBackend({ spawnBackend: (args, options) => {
-  assert.equal(options.env.LLM_MODEL, process.env.EXPECTED_MODEL);
-  assert.equal(options.env.UV_PROJECT_ENVIRONMENT, process.env.EXPECTED_ENVIRONMENT);
+  assert.equal(options.env.LLM_MODEL, LLM_MODEL);
+  assert.equal(options.env.UV_PROJECT_ENVIRONMENT, UV_PROJECT_ENVIRONMENT);
   return spawn(process.execPath, ['-e', ${JSON.stringify(header + "emit(ready);")}], {
     ...options, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
@@ -185,9 +192,7 @@ const backend = await startBackend({ spawnBackend: (args, options) => {
 await backend.stop();
 `;
     for (const terminal of [false, true]) {
-      const env: NodeJS.ProcessEnv = { ...process.env, DATAAGENT_HOME: join(root, "home"),
-        EXPECTED_MODEL: terminal ? "terminal-model" : "project-model",
-        EXPECTED_ENVIRONMENT: terminal ? "terminal-env" : "project-env" };
+      const env: NodeJS.ProcessEnv = { ...process.env, DATAAGENT_HOME: join(root, "home") };
       delete env.LLM_MODEL;
       delete env.UV_PROJECT_ENVIRONMENT;
       if (terminal) {
@@ -206,7 +211,7 @@ await backend.stop();
 });
 
 
-it("default runTui resolves root dotenv before probing and preserves startup overrides", () => {
+it("runTui probes the Home address and honors terminal and explicit startup options", () => {
   const root = mkdtempSync(join(tmpdir(), "tui-root-listen-"));
   const source = fileURLToPath(new URL("../../../", import.meta.url));
   try {
@@ -217,10 +222,11 @@ it("default runTui resolves root dotenv before probing and preserves startup ove
     cpSync(join(source, "ui/shared"), join(root, "ui/shared"), { recursive: true });
     symlinkSync(join(source, "node_modules"), join(root, "node_modules"), process.platform === "win32" ? "junction" : "dir");
     writeFileSync(join(root, "package.json"), '{"type":"module"}');
-    writeFileSync(join(root, ".env"), "PR670_BIND_HOST=127.0.0.1\n");
+    writeFileSync(join(root, ".env"), "TEST_BIND_HOST=127.0.0.5\n");
     mkdirSync(join(root, "home"));
-    writeFileSync(join(root, "home/config.yaml"), "server:\n  host: $env{PR670_BIND_HOST}\n  port: 8790\n");
-    writeFileSync(join(root, "selected.env"), "PR670_SELECTED_HOST=127.0.0.3\n");
+    writeFileSync(join(root, "home/config.yaml"), "server:\n  host: $env{TEST_BIND_HOST}\n  port: 8790\n");
+    writeFileSync(join(root, "home/.env"), "TEST_BIND_HOST=127.0.0.1\n");
+    writeFileSync(join(root, "selected.env"), "TEST_BIND_HOST=127.0.0.3\n");
     const script = `
 import assert from 'node:assert/strict';
 import { runTui } from './ui/tui/dist/index.js';
@@ -235,13 +241,14 @@ const code = await runTui({ argv, startBackend: async options => {
 }, fetchImpl: async url => { probed = String(url); throw new Error('fixture offline'); } });
 assert.equal(code, 1);
 assert.equal(started, mode === 'remote' ? 0 : 1);
-if (mode === 'root' || mode === 'process') assert.equal(probed, 'http://' + (mode === 'process' ? '127.0.0.2' : '127.0.0.1') + ':8790/healthz');
+if (mode === 'home') assert.equal(probed, 'http://127.0.0.1:8790/healthz');
+if (mode === 'process') assert.equal(probed, 'http://127.0.0.2:8790/healthz');
 if (mode === 'remote') assert.equal(probed, 'http://127.0.0.4:8790/healthz');
 `;
-    for (const mode of ["root", "process", "selected", "remote"]) {
+    for (const mode of ["home", "process", "selected", "remote"]) {
       const env: NodeJS.ProcessEnv = { ...process.env, DATAAGENT_HOME: join(root, "home"), TEST_MODE: mode };
-      delete env.PR670_BIND_HOST;
-      if (mode === "process") env.PR670_BIND_HOST = "127.0.0.2";
+      delete env.TEST_BIND_HOST;
+      if (mode === "process") env.TEST_BIND_HOST = "127.0.0.2";
       const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: root, env, encoding: "utf8" });
       assert.equal(result.status, 0, result.stderr);
     }

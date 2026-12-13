@@ -1,6 +1,7 @@
 /** Ordered python-dotenv-compatible bindings and interpolation for server configuration. */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isSecretName, registerLogSecrets } from './log-redaction.mjs';
 import { configurationExists } from './config-yaml.mjs';
 
 function* bindings(source, file) {
@@ -64,4 +65,10 @@ export function effectiveEnvironment(env, home, envFile) {
   }
   for (const [key, value] of Object.entries(env)) if (value) values[key] = value;
   return values;
+}
+
+/** Mask backend credentials in captured output without exporting them to child processes. */
+export function registerLauncherSecrets(env, home, envFile) {
+  const entries = Object.entries(effectiveEnvironment(env, home, envFile));
+  registerLogSecrets(entries.filter(([name]) => isSecretName(name)).map(([, value]) => value));
 }

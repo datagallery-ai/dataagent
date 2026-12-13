@@ -33,7 +33,17 @@ from dataagent.bootstrap.paths import SessionPaths
 from dataagent.config.declarations import HITLConfig
 from dataagent.config.plugins import resolve_plugins
 from dataagent.config.settings import ModelSettings
+from dataagent.core.middleware.summarization import compute_summarization_defaults
 from dataagent.semantic_client import SemanticServiceClient
+
+
+def context_limits(model) -> dict:
+    limit = (model.profile or {}).get("max_input_tokens")
+    kind, value = compute_summarization_defaults(model)["trigger"]
+    return {
+        "maxInputTokens": limit,
+        "summaryThreshold": int(limit * value) if kind == "fraction" else value,
+    }
 
 
 def build_model(runtime: PreparedRuntime, name: str | None = None) -> BaseChatModel:
@@ -64,15 +74,19 @@ def build_model(runtime: PreparedRuntime, name: str | None = None) -> BaseChatMo
         kwargs["max_tokens"] = config.max_tokens
     if config.extra_body:
         kwargs["extra_body"] = dict(config.extra_body)
-    return ChatOpenAI(
+    model = ChatOpenAI(
         model=config.name,
         base_url=config.base_url,
         api_key=config.api_key,
         use_responses_api=False,
+        stream_usage=config.stream_usage,
         max_retries=config.max_retries,
         timeout=config.timeout_seconds,
         **kwargs,
     )
+    if config.max_input_tokens is not None:
+        model.profile = {**(model.profile or {}), "max_input_tokens": config.max_input_tokens}
+    return model
 
 
 class AgentContext(BaseModel):

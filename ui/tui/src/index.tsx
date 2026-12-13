@@ -10,7 +10,7 @@ import { App } from "./ui/App.js";
 import type { AgentClient } from "./protocol/types.js";
 import type { TuiContext } from "./protocol/session-client.js";
 import { normalizeRuntimeUrl, connectTui } from "./connect.js";
-import { configuredListen, formatListenBase, projectEnvironment, startBackend } from "./backend.js";
+import { configuredListen, formatListenBase, startBackend } from "./backend.js";
 import { terminalText } from "./utils/terminal-text.js";
 import { getLogger } from "./utils/logger.js";
 
@@ -116,7 +116,7 @@ Usage:
 
 Options:${sourceCheckout ? `
   --config <path>         Use this file instead of Home config.yaml
-  --env-file <path>       Optional environment file, resolved by the backend
+  --env-file <path>       Use this file instead of Home .env
   --user <id>             Local profile (default: default)
   --session <id>          Resume a session in the selected profile` : ""}
   --runtime-url <url>     Attach to this control plane and do not start
@@ -212,8 +212,7 @@ export async function runTui(options: RunTuiOptions = {}): Promise<number> {
     if (!sourceCheckout && localStartup) {
       throw new Error("Pass local startup options to dataagent serve, then connect with --runtime-url.");
     }
-    const sourceEnv = options.env ?? process.env;
-    const env = getOptionalArg(args, "--runtime-url") ? sourceEnv : projectEnvironment(sourceEnv);
+    const env = options.env ?? process.env;
     const runtimeUrl = (() => {
       const explicit = getOptionalArg(args, "--runtime-url");
       return explicit ? normalizeRuntimeUrl(explicit, env) : undefined;

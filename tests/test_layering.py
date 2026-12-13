@@ -22,6 +22,7 @@ FOUNDATION = LEAVES | {
 }
 MODEL_TOOLING = ("langchain", "langgraph", "deepagents", "ag_ui", "mcp")
 EXTENSION_DEPENDENCIES = {
+    "context_usage": set(),
     "a2a": set(),
     "loop_detection": set(),
     "tracing": {"trace_exporter"},
@@ -40,6 +41,7 @@ EXTENSION_DEPENDENCIES = {
     "__init__": {"compiler", "loading"},
 }
 EXTENSION_CORE_DEPENDENCIES = {
+    "context_usage": set(),
     "a2a": {"config.declarations", "diagnostics.errors"},
     "loop_detection": {"diagnostics.errors"},
     "tracing": {"diagnostics.render", "diagnostics.logging"},
@@ -376,6 +378,7 @@ def test_public_sdk_exports_only_the_high_level_path():
         "read_yaml",
     }
     assert set(dataagent.host.__all__) == {
+        "model_context_limits",
         "ERROR_CODES",
         "OPAQUE_ID_PATTERN",
         "error_code",

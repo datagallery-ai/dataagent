@@ -1,71 +1,72 @@
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { copyFile, link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { parseEnv } from "node:util";
+import { randomUUID } from "node:crypto";
+import { effectiveEnvironment } from "../../ui/shared/config-env.mjs";
 
-/** Use the same dotenv syntax as Node's loadEnvFile in the launchers. */
-export function parseDeploymentEnvironment(sourceText = "") {
-  return parseEnv(String(sourceText));
+export function deploymentToolEnvironment(home, processEnv) {
+  const env = { ...processEnv };
+  let hasShellRegistry = false;
+  for (const name of Object.keys(env)) {
+    if (name.toLowerCase() !== "npm_config_registry") continue;
+    if (env[name]) hasShellRegistry = true;
+    else delete env[name];
+  }
+  for (const [name, value] of Object.entries(effectiveEnvironment(processEnv, home))) {
+    // npm treats different spellings of the registry key as the same option.
+    if (hasShellRegistry && name.toLowerCase() === "npm_config_registry") continue;
+    // The runtime and uv must agree on the virtual environment selected by the shell.
+    if ((name.startsWith("UV_") && name !== "UV_PROJECT_ENVIRONMENT") || /^npm_config_/i.test(name)) {
+      env[name] = value;
+    }
+  }
+  return env;
 }
 
-const PLACEHOLDER_SECRETS = new Set(["", "change-me", "replace-me"]);
 const SENSITIVE_KEY_PATTERN = /KEY|SECRET|TOKEN|PASSWORD|COOKIE|AUTHORIZATION/i;
 const SENSITIVE_JSON_KEY_PATTERN = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|token|password|authorization|auth)$/i;
-
-export function isPlaceholderSecret(value) {
-  return value == null || PLACEHOLDER_SECRETS.has(String(value).trim());
-}
 
 function maskSecret(value = "") {
   return "*".repeat(Math.min(8, Math.max(4, String(value).length || 4)));
 }
 
-export function ensureDeploymentEnvironment(sourceText = "") {
-  const text = sourceText.endsWith("\n") || sourceText === "" ? sourceText : `${sourceText}\n`;
-  return { text, env: parseDeploymentEnvironment(text) };
-}
-
-async function writeAtomic(filePath, content, mode = 0o600) {
-  await mkdir(path.dirname(filePath), { recursive: true });
-  const tempPath = path.join(
-    path.dirname(filePath),
-    `.${path.basename(filePath)}.${process.pid}.${Date.now()}.tmp`
-  );
+export async function readHomeEnvText(home) {
   try {
-    await writeFile(tempPath, content, { encoding: "utf8", mode });
-    await rename(tempPath, filePath);
+    return await readFile(path.join(home, ".env"), "utf8");
   } catch (error) {
-    await rm(tempPath, { force: true }).catch(() => {});
+    if (error.code === "ENOENT") return "";
     throw error;
   }
 }
 
-export async function writeDeploymentConfiguration(root, rootText, options = {}) {
-  const envPath = path.join(root, ".env");
-  let backupPath;
-  const { readFile } = await import("node:fs/promises");
-
-  let existing = "";
+export async function prepareDeploymentEnvFile(home) {
+  const envPath = path.join(home, ".env");
+  await mkdir(home, { recursive: true, mode: 0o700 });
   try {
-    existing = await readFile(envPath, "utf8");
+    await readFile(envPath);
+    return;
   } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
+    if (error.code !== "ENOENT") throw error;
   }
 
-  const existingEnv = parseDeploymentEnvironment(existing);
-  const hasExistingSecrets = Object.entries(existingEnv).some(([key, value]) =>
-    SENSITIVE_KEY_PATTERN.test(key) && !isPlaceholderSecret(value)
-  );
-  const shouldBackup = Boolean(options.backup) || Boolean(options.backupExistingSecrets && hasExistingSecrets);
-
-  if (shouldBackup) {
-    const stamp = options.timestamp ?? new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
-    backupPath = path.join(root, `.env.backup-${stamp}`);
-    await writeAtomic(backupPath, existing, 0o600);
+  const template = await readFile(new URL("../../dataagent/bootstrap/templates/env.example", import.meta.url));
+  const tempPath = `${envPath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tempPath, template, { flag: "wx", mode: 0o600 });
+    try {
+      await link(tempPath, envPath);
+    } catch (error) {
+      if (!["EPERM", "ENOTSUP", "EOPNOTSUPP"].includes(error.code)) throw error;
+      await copyFile(tempPath, envPath, constants.COPYFILE_EXCL);
+    }
+  } catch (error) {
+    // A concurrent launcher can create .env first.
+    if (error.code !== "EEXIST") throw error;
+  } finally {
+    await rm(tempPath, { force: true });
   }
-
-  await writeAtomic(envPath, rootText, 0o600);
-  return { envPath, backupPath };
 }
+
 export function redactSensitiveText(text) {
   let result = String(text ?? "");
 

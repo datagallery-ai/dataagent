@@ -105,6 +105,9 @@ async function main() {
     console.log(`[smoke:native-deploy] checkout=${tempRoot}`);
     console.log(`[smoke:native-deploy] web=${webPort} api=${apiPort}`);
     await copyCheckout(tempRoot);
+    const rootEnv = path.join(tempRoot, ".env");
+    const ignoredEnv = "LLM_MODEL=wrong-model\nLLM_BASE_URL=http://127.0.0.1:1/v1\nLLM_API_KEY=wrong-key\n";
+    await writeFile(rootEnv, ignoredEnv);
     const home = path.join(tempRoot, "dataagent-home");
     await mkdir(home, { recursive: true });
     const template = parse(await readFile(path.join(tempRoot, "dataagent/bootstrap/templates/config.yaml"), "utf8"));
@@ -159,7 +162,8 @@ async function main() {
     assert.equal(ready.status, 503);
     assert.ok(web.ok, `Web should be reachable, got ${web.status}`);
 
-    const envText = await readFile(path.join(tempRoot, ".env"), "utf8");
+    assert.equal(await readFile(rootEnv, "utf8"), ignoredEnv);
+    const envText = await readFile(path.join(home, ".env"), "utf8");
     assert.doesNotMatch(envText, /^LLM_API_KEY=.+$/m);
     assert.doesNotMatch(envText, /^LLM_MODEL=.+$/m);
 

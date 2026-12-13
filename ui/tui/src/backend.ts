@@ -1,24 +1,17 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { parseEnv } from "node:util";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { loadEnvFile } from "node:process";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { readServerListen } from "../../shared/server-listen.mjs";
+import { registerLauncherSecrets } from "../../shared/config-env.mjs";
+import { readServerListen, resolveHome } from "../../shared/server-listen.mjs";
 import { terminalText } from "./utils/terminal-text.js";
 import { captureOutput, createLogger, redactLogText } from "../../shared/logging.mjs";
 import { venvPython } from "../../shared/python-environment.mjs";
 
 function bareHost(value: string): string {
   return value.trim().replace(/^\[(.*)\]$/u, "$1");
-}
-
-/** Source-checkout defaults; existing process values retain precedence. */
-export function projectEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const rootEnv = fileURLToPath(new URL("../../../.env", import.meta.url));
-  return existsSync(rootEnv) ? { ...parseEnv(readFileSync(rootEnv, "utf8")), ...env } : env;
 }
 
 export function configuredListen(env: NodeJS.ProcessEnv = process.env, configPath?: string, envFile?: string): { host: string; port: string } {
@@ -80,8 +73,6 @@ export async function startBackend(options: {
 } = {}) {
   const cwd = process.cwd();
   const backendPackage = fileURLToPath(new URL("../../../.", import.meta.url));
-  const rootEnv = resolve(backendPackage, ".env");
-  if (existsSync(rootEnv)) loadEnvFile(rootEnv);
   const instanceId = randomUUID();
   const args = ["serve", "--stdio-ready"];
   for (const [flag, path] of [
@@ -101,6 +92,7 @@ export async function startBackend(options: {
   if (!options.spawnBackend && !existsSync(python)) {
     throw new Error(`Python environment is missing at ${python}. Run uv sync in the project root before starting the TUI.`);
   }
+  registerLauncherSecrets(process.env, resolveHome(), options.envFile);
   // Direct Python avoids uv synchronization and Windows console launcher windows.
   const child = options.spawnBackend
     ? options.spawnBackend(args, launchOpts)

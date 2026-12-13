@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -95,11 +95,23 @@ test("control plane probe accepts the conversation health envelope", async () =>
   assert.equal(down, false);
 });
 
-test("API startup reports a missing environment without preparing it", (t) => {
+test("API startup reads Home settings and reports the missing local interpreter", (t) => {
   const root = mkdtempSync(join(tmpdir(), "dataagent-start-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const result = spawnSync(process.execPath, [fileURLToPath(new URL("./start.mjs", import.meta.url)), "--api"], {
-    env: { ...process.env, UV_PROJECT_ENVIRONMENT: join(root, "missing"), DATAAGENT_HOME: root },
+  const source = fileURLToPath(new URL("../", import.meta.url));
+  cpSync(join(source, "scripts"), join(root, "scripts"), { recursive: true });
+  cpSync(join(source, "ui/shared"), join(root, "ui/shared"), { recursive: true });
+  symlinkSync(join(source, "node_modules"), join(root, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+  const home = join(root, ".dataagent");
+  mkdirSync(home);
+  writeFileSync(join(home, "config.yaml"), "server:\n  port: $env{TEST_STACK_PORT}\n");
+  writeFileSync(join(home, ".env"), "TEST_STACK_PORT=8790\n");
+  writeFileSync(join(root, ".env"), "TEST_STACK_PORT=invalid\n");
+  const env = { ...process.env, HOME: root, USERPROFILE: root, UV_PROJECT_ENVIRONMENT: join(root, "missing") };
+  delete env.DATAAGENT_HOME;
+  delete env.TEST_STACK_PORT;
+  const result = spawnSync(process.execPath, [join(root, "scripts/start.mjs"), "--api"], {
+    cwd: root, env,
     encoding: "utf8", timeout: 5000,
   });
   assert.equal(result.status, 1, result.stderr);

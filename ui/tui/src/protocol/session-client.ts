@@ -6,6 +6,7 @@ import type { LiveToolCallRecord } from "../state/live-run-state.js";
 import { toolResultPayloadLooksFailed } from "../state/tool-result.js";
 import type { DataArtifact } from "../state/data-task-state.js";
 import { AguiClientError } from "./agui-client.js";
+import { contextUsageSchema, contextWindowSchema, type ContextWindow } from "./context-usage.js";
 
 const summary = z.object({
   threadId: z.string(), title: z.string(), createdAt: z.string(), updatedAt: z.string(),
@@ -17,6 +18,9 @@ export const interaction = z.object({
 });
 export type PendingInteraction = z.infer<typeof interaction>;
 const session = summary.extend({
+  model: z.string().optional(),
+  contextWindow: contextWindowSchema.nullish(),
+  contextUsage: contextUsageSchema.nullish(),
   pendingInteractions: z.array(interaction).default([]),
   messages: z.array(z.unknown().transform((value) => MessageSchema.parse(value))),
   notice: z.string().nullable(),
@@ -132,5 +136,6 @@ export interface TuiContext {
   sessions: SessionClient;
   model: string;
   home: string;
+  contextWindow?: ContextWindow | undefined;
   mounts?: string | undefined;
 }

@@ -1,47 +1,76 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import fs, { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import {
-  ensureDeploymentEnvironment,
-  redactSensitiveText,
-  writeDeploymentConfiguration
-} from "./config.mjs";
+import { deploymentToolEnvironment, prepareDeploymentEnvFile, redactSensitiveText } from "./config.mjs";
 
-test("leaves an empty env file empty", () => {
-  const result = ensureDeploymentEnvironment("");
-  assert.equal(result.text, "");
-  assert.deepEqual(result.env, {});
-});
-
-test("leaves existing env lines unchanged", () => {
-  const source = "LLM_MODEL=qwen-plus\nCUSTOM_VALUE=keep-me\n";
-  const result = ensureDeploymentEnvironment(source);
-  assert.equal(result.text, source);
-  assert.equal(result.env.LLM_MODEL, "qwen-plus");
-  assert.equal(result.env.CUSTOM_VALUE, "keep-me");
-});
-
-test("reconfigure creates a backup and atomically writes .env", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "datagallery-config-"));
-  await writeFile(path.join(root, ".env"), "LLM_API_KEY=old-secret\n");
-  const result = ensureDeploymentEnvironment(await readFile(path.join(root, ".env"), "utf8"));
-  const written = await writeDeploymentConfiguration(root, result.text, {
-    backup: true,
-    timestamp: "20260722-120000"
-  });
-  assert.equal(await readFile(written.backupPath, "utf8"), "LLM_API_KEY=old-secret\n");
-
-  if (process.platform !== "win32") {
-    for (const filePath of [
-      path.join(root, ".env"),
-      written.backupPath
-    ]) {
-      assert.equal((await stat(filePath)).mode & 0o777, 0o600, filePath);
+test("the shell npm registry takes precedence regardless of case", async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "datagallery-registry-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const homeRegistry = "https://home.example/npm/";
+  const shellRegistry = "https://shell.example/npm/";
+  for (const [fileKey, shellKey] of [
+    ["npm_config_registry", "NPM_CONFIG_REGISTRY"],
+    ["NPM_CONFIG_REGISTRY", "npm_config_registry"],
+  ]) {
+    await writeFile(path.join(home, ".env"), `${fileKey}=${homeRegistry}\n`);
+    for (const shellValue of [shellRegistry, ""]) {
+      const env = deploymentToolEnvironment(home, { [shellKey]: shellValue });
+      const registries = Object.entries(env).filter(([name]) => name.toLowerCase() === "npm_config_registry");
+      assert.deepEqual(registries, shellValue ? [[shellKey, shellRegistry]] : [[fileKey, homeRegistry]]);
     }
   }
 });
+
+test("first deploy creates the private backend env template in Home", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "datagallery-config-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = path.join(root, "home");
+  await prepareDeploymentEnvFile(home);
+  const file = path.join(home, ".env");
+  const template = new URL("../../dataagent/bootstrap/templates/env.example", import.meta.url);
+  assert.equal(await readFile(file, "utf8"), await readFile(template, "utf8"));
+  if (process.platform !== "win32") assert.equal((await stat(file)).mode & 0o777, 0o600);
+  await assert.rejects(stat(path.join(root, ".env")), { code: "ENOENT" });
+});
+
+test("initializers on a filesystem without hard links keep the first .env", async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "datagallery-config-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = path.join(home, ".env");
+  let concurrentWrite = false;
+  const link = t.mock.method(fs, "link", async () => {
+    if (concurrentWrite) await writeFile(file, "user settings", { flag: "wx", mode: 0o600 });
+    throw Object.assign(new Error("hard links unsupported"), { code: "ENOTSUP" });
+  });
+  syncBuiltinESMExports();
+  t.after(() => { link.mock.restore(); syncBuiltinESMExports(); });
+  await prepareDeploymentEnvFile(home);
+  const template = new URL("../../dataagent/bootstrap/templates/env.example", import.meta.url);
+  assert.equal(await readFile(file, "utf8"), await readFile(template, "utf8"));
+  assert.deepEqual(await readdir(home), [".env"]);
+  if (process.platform !== "win32") assert.equal((await stat(file)).mode & 0o777, 0o600);
+
+  await rm(file);
+  concurrentWrite = true;
+  await prepareDeploymentEnvFile(home);
+  assert.equal(await readFile(file, "utf8"), "user settings");
+  assert.deepEqual(await readdir(home), [".env"]);
+});
+
+for (const content of ["", "# user settings", "LLM_API_KEY=fixture-key"]) {
+  test(`redeploy preserves a Home file of ${content.length} bytes without copying it`, async t => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "datagallery-config-"));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const file = path.join(home, ".env");
+    await writeFile(file, content);
+    await prepareDeploymentEnvFile(home);
+    assert.equal(await readFile(file, "utf8"), content);
+    assert.deepEqual(await readdir(home), [".env"]);
+  });
+}
 
 test("redactSensitiveText masks secret-like keys", () => {
   const redacted = redactSensitiveText("LLM_API_KEY=super-secret\nNOTE=3000\n");
@@ -66,20 +95,4 @@ test("redactSensitiveText masks JSON keys, bearer tokens, URL userinfo, and toke
   assert.match(redacted, /https:\/\/\*\*\*\*:\*\*\*\*@example\.com\/path/);
   assert.match(redacted, /postgres:\/\/\*\*\*\*:\*\*\*\*@localhost:5432\/app/);
   assert.match(redacted, /NOTE=3000/);
-});
-
-test("writeDeploymentConfiguration backs up existing secrets even without reconfigure", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "datagallery-config-secret-backup-"));
-  const existing = "LLM_API_KEY=existing-secret-value\nNOTE=3000";
-  await writeFile(path.join(root, ".env"), `${existing}\n`);
-
-  const next = "LLM_API_KEY=existing-secret-value\nNOTE=3310";
-  const written = await writeDeploymentConfiguration(root, `${next}\n`, {
-    backup: false,
-    backupExistingSecrets: true,
-    timestamp: "20260726-120000"
-  });
-  assert.ok(written.backupPath);
-  assert.match(await readFile(written.backupPath, "utf8"), /LLM_API_KEY=existing-secret-value/);
-  assert.match(await readFile(path.join(root, ".env"), "utf8"), /NOTE=3310/);
 });
