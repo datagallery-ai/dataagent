@@ -227,7 +227,10 @@ extra:
       Writing Plugin Extensions: 编写插件扩展
       Skills: 编写 Skill
       Hooks: 编写 Hook
-      de-agent policy example: 示例：为 de-agent 的 SQL 任务加入人工复核
+      Usage examples: 使用示例
+      Launch the semantic-construct agent: 使用插件拉起semantic-construct agent
+      Query SQLite with the Python SDK: 通过 Python SDK 连接 SQLite 并问数
+      Human feedback in de-agent: 为 de-agent 的 SQL 任务加入人工复核
       Development: 参与DataAgent项目开发
       Development, testing and releases: 开发、测试与发布
       Developer guide: 开发者导读：从扩展到源码
@@ -333,7 +336,10 @@ nav:
           - Skills: en/reference/2.3-Skills.md
           - Hooks: en/reference/2.5-Hooks.md
           - Writing Plugin Extensions: en/reference/2.2-Plugins.md
-          - de-agent policy example: en/reference/2.8-de-agent-hitl.md
+      - Usage examples:
+          - Launch the semantic-construct agent: en/reference/3.1-semantic-construct.md
+          - Query SQLite with the Python SDK: en/reference/3.2-database-query.md
+          - Human feedback in de-agent: en/reference/2.8-de-agent-hitl.md
   - Development:
       - Development, testing and releases:
           - Developer guide: en/development/1.1-developer-guide.md
