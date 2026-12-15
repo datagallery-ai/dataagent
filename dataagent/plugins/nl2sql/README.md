@@ -82,7 +82,7 @@ plugins:
 | 独立 YAML 中的模型、库和节点参数 | 根级 `models`、`semantic`，以及 `plugins.config.nl2sql` |
 | 主代理把问题派给 nl2sql | 入口图没有 Deep Agents 根；用户消息就是问题 |
 
-入口模式的其余限制见 [子代理](../../../docs/zh/reference/2.6-Subagents.md#entry-mode)。
+入口模式的其余限制见 [编写插件扩展 · 入口模式](../../../docs/zh/reference/2.2-Plugins.md#entry-mode)。
 
 ### 主代理提示放在哪里
 

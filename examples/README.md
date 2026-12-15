@@ -47,7 +47,7 @@ npm run start:tui -- --config examples/nl2sql-entry.yaml
 
 扩展相关配置可在下一轮请求前刷新；模型、宿主路径、`dataagent.entry` 和服务配置仍需重启，见 [扩展生命周期](../docs/zh/development/2.7-extension-lifecycle.md)。字段定义见 [配置参考](../docs/zh/administration/1.2-configuration-fields.md)。
 
-SDK 的调用示例见[第一次调用](../docs/zh/reference/1.2-python-sdk.md#without-file-logging)，需要文件日志时见[接入 backend.log](../docs/zh/reference/1.2-python-sdk.md#backend-log)。A2A 请求参数、等待/异步任务及认证见 [A2A](../docs/zh/reference/3.4-a2a-reference.md)。
+SDK 的调用示例见[第一次调用](../docs/zh/reference/1.2-python-sdk.md#without-file-logging)，需要文件日志时见[接入 backend.log](../docs/zh/reference/1.2-python-sdk.md#backend-log)。A2A 请求参数、等待/异步任务及认证见 [A2A](../docs/zh/reference/1.4-a2a-integration.md)。
 
 ## 产品字段
 

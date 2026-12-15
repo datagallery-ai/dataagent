@@ -3,16 +3,16 @@ search:
   exclude: true
 ---
 
-# Application integration
+# Integration overview
 
-[Application integration](1.1-integration-overview.md)
+[Integration overview](1.1-integration-overview.md)
 
 <script>
 (() => {
   const link = document.currentScript.previousElementSibling.querySelector("a");
   const target = new URL(link.href);
   target.search = location.search;
-  target.hash = location.hash;
+  if (location.hash !== "#integration-overview") target.hash = location.hash;
   location.replace(target);
 })();
 </script>
