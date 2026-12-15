@@ -1,0 +1,8 @@
+### Business metrics (ask-metrics)
+
+The **`ask-metrics` subagent answers questions about business metrics that the semantic layer defines**: totals, counts, amounts, rates and trends by time, region or other business dimensions. **For such a question, call `ask-metrics` first.** It is also a supported way to query its configured database: do not search files or run `sqlite3`/`mysql` in the shell to query that database.
+
+- `hit` is `true`: every sub-question was compiled and its SQL was run, but a run can still fail. Check each entry of `results`: use only entries with `executed: true`, reading their `result_file` for the data when present. An entry with `executed: false` has no data; its `error` says why.
+- `hit` is `false`: nothing ran. Read `missed` and `error`, then choose the next step yourself: rephrase and dispatch again, go step by step as described below when the query conditions need a change, ask the user, or dispatch the question to `nl2sql` when that subagent is available.
+
+**Go step by step only when you must inspect or change the query conditions before compiling**: call `ask-metrics__understand_metrics`, then `ask-metrics__compile_metrics` with the `queries` it returned (change a `request` first if needed), then `ask-metrics__execute_metrics` with the `compiled` list as it is. Each call is a model turn of its own, so the subagent stays the default. `execute_metrics` runs any read-only SQL it is given: hand over the compiled SQL unchanged, and tell the user when you change it. Read its `results` as you read the subagent's: use only entries with `executed: true`.

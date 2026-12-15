@@ -1,0 +1,12 @@
+schema_version: 3
+id: ask-metrics
+system_prompt_file: prompts/routing.md
+tools:
+  understand_metrics:
+    entrypoint: tools/understand_metrics.py:understand_metrics
+  compile_metrics:
+    entrypoint: tools/compile_metrics.py:compile_metrics
+  execute_metrics:
+    entrypoint: tools/execute_metrics.py:execute_metrics
+subagents:
+- subagents/ask-metrics.yaml

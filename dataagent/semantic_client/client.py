@@ -19,6 +19,7 @@ import re
 import ssl
 import time
 from base64 import b64encode
+from collections.abc import Mapping
 from threading import Condition
 from typing import Any
 from urllib.parse import quote
@@ -218,6 +219,59 @@ class SemanticServiceClient:
             payload["evidence"] = evidence
         return self.post(
             "semantic/retrieve", json=payload, headers={"Content-Type": "application/json"}
+        )
+
+    def metric_retrieve(
+        self,
+        query: str,
+        *,
+        business_context: str | None = None,
+        dialect: str | None = None,
+    ) -> dict:
+        """Compile a natural-language metric question into parameterized SQL.
+
+        ``POST metrics/query/retrieve`` asks the service to split ``query`` into
+        sub-questions and compile each one. The returned bundle reports the
+        outcome in ``compiledQueries`` and ``missedQueries``. Omitting the
+        optional arguments leaves them out of the request body, so the service
+        applies its own defaults.
+        """
+        payload: dict[str, Any] = {"query": query}
+        if business_context is not None:
+            payload["business_context"] = business_context
+        if dialect is not None:
+            payload["dialect"] = dialect
+        return self.post(
+            "metrics/query/retrieve", json=payload, headers={"Content-Type": "application/json"}
+        )
+
+    def metric_understand(self, query: str, *, business_context: str | None = None) -> dict:
+        """Split a natural-language metric question into QueryRequest objects.
+
+        ``POST metrics/query/understand`` runs only the intent stage of
+        ``metrics/query/retrieve``: it returns one QueryRequest per sub-question
+        and compiles no SQL. The service ignores every other request field,
+        ``dialect`` included. Omitting ``business_context`` leaves it out of the
+        request body.
+        """
+        payload: dict[str, Any] = {"query": query}
+        if business_context is not None:
+            payload["business_context"] = business_context
+        return self.post(
+            "metrics/query/understand", json=payload, headers={"Content-Type": "application/json"}
+        )
+
+    def metric_compile(self, request: Mapping[str, Any]) -> dict:
+        """Compile one QueryRequest into parameterized SQL.
+
+        ``POST metrics/query/compile`` takes the QueryRequest as its body, as
+        the caller supplies it. Without ``dataSource.dialect`` the service
+        compiles for its own default dialect.
+        """
+        return self.post(
+            "metrics/query/compile",
+            json=dict(request),
+            headers={"Content-Type": "application/json"},
         )
 
     def semantic_search_columns(

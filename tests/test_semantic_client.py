@@ -24,6 +24,9 @@ from dataagent.semantic_client import SemanticServiceClient, normalize_semantic_
             "advanced-search/column-value-info",
         ),
         ("semantic_retrieve", ("orders",), "POST", "semantic/retrieve"),
+        ("metric_retrieve", ("orders",), "POST", "metrics/query/retrieve"),
+        ("metric_understand", ("orders",), "POST", "metrics/query/understand"),
+        ("metric_compile", ({"metrics": ["revenue"]},), "POST", "metrics/query/compile"),
         (
             "semantic_search_columns",
             ("db", ["orders"]),
@@ -66,7 +69,7 @@ from dataagent.semantic_client import SemanticServiceClient, normalize_semantic_
     ],
 )
 def test_all_semantic_endpoints(method, args, verb, path):
-    """Preserve all eighteen public endpoint paths and HTTP methods."""
+    """Preserve all nineteen public endpoint paths and HTTP methods."""
     requests = []
 
     def respond(request):
@@ -278,6 +281,92 @@ def test_semantic_retrieve_bird_payload_and_bundle(evidence):
         expected["evidence"] = evidence
     assert json.loads(requests[0].content) == expected
     assert result == bundle
+
+
+@pytest.mark.parametrize(
+    ("business_context", "dialect"),
+    [(None, None), ("销量=支付订单数", "MYSQL"), ("", "gauss")],
+)
+def test_metric_retrieve_sends_only_the_supplied_options(business_context, dialect):
+    """The retrieve body carries the question plus exactly the options the caller passed."""
+    requests = []
+    bundle = {
+        "query": "四月收入",
+        "compiledQueries": [{"question": "四月收入", "sql": "SELECT 1", "bindParams": []}],
+        "missedQueries": [],
+    }
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json=bundle)
+
+    with SemanticServiceClient("semantic.test", transport=httpx.MockTransport(respond)) as client:
+        result = client.metric_retrieve(
+            "四月收入", business_context=business_context, dialect=dialect
+        )
+
+    expected = {"query": "四月收入"}
+    if business_context is not None:
+        expected["business_context"] = business_context
+    if dialect is not None:
+        expected["dialect"] = dialect
+    (request,) = requests
+    assert request.headers.get("content-type") == "application/json"
+    assert json.loads(request.content) == expected
+    assert result == bundle
+
+
+@pytest.mark.parametrize("business_context", [None, "销量=支付订单数"])
+def test_metric_understand_sends_the_question_and_only_the_supplied_context(business_context):
+    """Intent understanding takes no dialect; the body carries the question and the context."""
+    requests = []
+    intent = {
+        "query": "四月收入",
+        "queries": [{"question": "四月收入", "request": {"metrics": ["revenue"]}}],
+        "missedQueries": [],
+    }
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json=intent)
+
+    with SemanticServiceClient("semantic.test", transport=httpx.MockTransport(respond)) as client:
+        result = client.metric_understand("四月收入", business_context=business_context)
+
+    expected = {"query": "四月收入"}
+    if business_context is not None:
+        expected["business_context"] = business_context
+    (request,) = requests
+    assert request.method == "POST"
+    assert request.url.path == "/api/semantic/v1/metrics/query/understand"
+    assert request.headers.get("content-type") == "application/json"
+    assert json.loads(request.content) == expected
+    assert result == intent
+
+
+def test_metric_compile_sends_the_query_request_as_the_body():
+    """Compilation posts the QueryRequest unchanged; the caller owns ``dataSource.dialect``."""
+    requests = []
+    query_request = {
+        "metrics": ["revenue"],
+        "dataSource": {"dialect": "MYSQL"},
+        "limit": 50,
+    }
+    compiled = {"sql": "SELECT 1", "bindParams": [], "columnLineage": {}, "warnings": []}
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json=compiled)
+
+    with SemanticServiceClient("semantic.test", transport=httpx.MockTransport(respond)) as client:
+        result = client.metric_compile(query_request)
+
+    (request,) = requests
+    assert request.method == "POST"
+    assert request.url.path == "/api/semantic/v1/metrics/query/compile"
+    assert request.headers.get("content-type") == "application/json"
+    assert json.loads(request.content) == query_request
+    assert result == compiled
 
 
 @pytest.mark.parametrize(

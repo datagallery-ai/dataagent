@@ -479,6 +479,13 @@ def test_parent_agent_sees_bound_database_and_routing_without_connection_keys(tm
     assert "SQL has not been executed" in description
     assert "do not translate them" in child["description"]
     assert "only way to query the configured database" in extensions["system_prompt"]
+    # The rule yields only to a subagent that another enabled plugin provides
+    # for querying a database; the prompt does not name that plugin.
+    assert (
+        "only way to query the configured database**, unless another enabled plugin "
+        "provides its own subagent" in extensions["system_prompt"]
+    )
+    assert "ask-metrics" not in extensions["system_prompt"]
     assert "write_todos" not in extensions["system_prompt"]
     assert "rows_note" not in extensions["system_prompt"]
 
