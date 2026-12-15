@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve this project. See the [developer docs](docs/en/development/index.md) for setup, architecture, testing, and releases.
+Thanks for helping improve this project. See the [developer docs](docs/en/development/1.1-developer-guide.md) for setup, architecture, testing, and releases.
 
 ## Before You Start
 

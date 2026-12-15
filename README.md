@@ -23,7 +23,7 @@
   <a href="docs/en/getting-started/3.1-installation-options.md"><img src="https://img.shields.io/badge/deployment-self--hosted-15803d" alt="Self-hosted deployment" /></a>
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-be185d" alt="Pull requests welcome" /></a>
   <br />
-  <a href="docs/en/reference/3.2-rest-api.md"><img src="https://img.shields.io/badge/AG--UI-event%20stream-6f42c1" alt="AG-UI event stream" /></a>
+  <a href="docs/en/reference/1.3-http-ag-ui.md"><img src="https://img.shields.io/badge/AG--UI-event%20stream-6f42c1" alt="AG-UI event stream" /></a>
   <a href="docs/en/getting-started/4.3-tui.md"><img src="https://img.shields.io/badge/Ink-terminal%20UI-0f766e" alt="Ink terminal UI" /></a>
 </p>
 
@@ -62,7 +62,7 @@ Use `./deploy.sh status` to check service health and `./deploy.sh logs` to follo
 
 ## Choose an interface
 
-Use the Web workbench for day-to-day analysis and file previews, or the TUI when working from a terminal or over SSH. Both connect to the same server and can resume its sessions. To integrate the agent into your own application, use [REST and AG-UI](docs/en/reference/3.2-rest-api.md), [A2A](docs/en/reference/3.4-a2a-reference.md), or the [Python SDK](docs/en/reference/1.2-python-sdk.md).
+Use the Web workbench for day-to-day analysis and file previews, or the TUI when working from a terminal or over SSH. Both connect to the same server and can resume its sessions. To integrate the agent into your own application, use [REST and AG-UI](docs/en/reference/1.3-http-ag-ui.md), [A2A](docs/en/reference/1.4-a2a-integration.md), or the [Python SDK](docs/en/reference/1.2-python-sdk.md).
 
 <p align="center">
   <a href="docs/assets/readme/readme-tui.webp"><img src="docs/assets/readme/readme-tui.webp" alt="DataAgent TUI showing a quarterly order analysis, the CSV write operation, and session status" width="100%" /></a><br />
@@ -75,7 +75,7 @@ Use the Web workbench for day-to-day analysis and file previews, or the TUI when
 | --- | --- |
 | Analyze local files or query a database | [Local input directories](docs/en/data-analysis/1.1-data-sources.md) · [NL2SQL configuration example](examples/nl2sql-entry.yaml) |
 | Resume a conversation or find a generated file | [Sessions and outputs](docs/en/administration/2.2-sessions-and-outputs.md) |
-| Integrate an application or extend the tools | [REST and AG-UI](docs/en/reference/3.2-rest-api.md) · [A2A](docs/en/reference/3.4-a2a-reference.md) · [Python SDK](docs/en/reference/1.2-python-sdk.md) · [Plugins and MCP](docs/en/reference/2.1-extension-overview.md) |
+| Integrate an application or extend the tools | [REST and AG-UI](docs/en/reference/1.3-http-ag-ui.md) · [A2A](docs/en/reference/1.4-a2a-integration.md) · [Python SDK](docs/en/reference/1.2-python-sdk.md) · [Plugins and MCP](docs/en/reference/2.1-extension-overview.md) |
 | Configure a model or the server, or troubleshoot | [Configuration](docs/en/getting-started/4.1-configuration.md) · [Security](docs/en/getting-started/2.4-security.md) · [Troubleshooting](docs/en/administration/3.1-troubleshooting.md) |
 | Develop DataAgent or migrate from the legacy release | [Developer docs](docs/en/development/1.1-developer-guide.md) · [Legacy Python Runtime and CLI migration](docs/en/administration/2.4-main-legacy-migration.md) |
 

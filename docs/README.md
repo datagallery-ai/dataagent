@@ -7,7 +7,7 @@ This directory in the [DataAgent repository on GitCode](https://gitcode.com/data
 - Developer guides in [English](en/development/1.1-developer-guide.md) and [Chinese](zh/development/1.1-developer-guide.md)
 - [Community](en/development/3.1-community.md) and [社区](zh/development/3.1-community.md)
 
-Maintain public HTTP routes, responses, and AG-UI requests and events in the bilingual REST references. Keep the A2A contract in the bilingual A2A references. Integration and architecture pages link to those contracts.
+Keep request fields, responses, and examples together in the [Python SDK](en/reference/1.2-python-sdk.md), [HTTP and AG-UI](en/reference/1.3-http-ag-ui.md), and [A2A](en/reference/1.4-a2a-integration.md) guides and their Chinese counterparts. Link directly to the relevant section from other pages. Keep compatibility redirects out of the navigation and search results.
 
 ## Documentation scope
 
@@ -19,7 +19,7 @@ Sidebar groups at every depth support folding. `extra.navigation.default_expande
 
 ## Maintenance rules
 
-- Quick start owns the shortest path to a first reply. Scenarios own complete business tasks. Configuration guides own installing and using existing Skills, MCP services, and plugins; they must include a minimum configuration, evidence of success, and troubleshooting. Custom extension authoring belongs in `reference/`. Runtime implementation and verification belong in `development/`. Reference pages own public contracts, field constraints, defaults, and errors.
+- Quick start owns the shortest path to a first reply. Scenarios own complete business tasks. Configuration guides own installing and using existing Skills, MCP services, and plugins; they must include a minimum configuration, evidence of success, and troubleshooting. Custom extension authoring belongs in `reference/`. Runtime implementation and verification belong in `development/`. Integration guides cover the public request and response fields, constraints, defaults, and errors for each interface.
 - Keep the old page and section targets when splitting or consolidating published content. Link readers to the section that now owns the explanation.
 
 - Product and Python technical guides share this documentation tree; link to the relevant guide rather than duplicating it.

@@ -14,7 +14,7 @@ search:
   const link = document.currentScript.previousElementSibling.querySelector("a");
   const target = new URL(link.getAttribute("href"), base);
   target.search = location.search;
-  target.hash = location.hash;
+  if (location.hash !== "#developer-documentation") target.hash = location.hash;
   location.replace(target);
 })();
 </script>

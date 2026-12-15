@@ -3,9 +3,9 @@ search:
   exclude: true
 ---
 
-# 选择调用方式：Python、HTTP 或 A2A
+# 调用方式总览
 
-[选择调用方式：Python、HTTP 或 A2A](1.1-integration-overview.md)
+[调用方式总览](1.1-integration-overview.md)
 
 <script>
 (() => {
