@@ -1,0 +1,29 @@
+# ask-metrics: the semantic layer compiles a metric question into SQL, the plugin executes it.
+# Run from the repository root:
+# npm run start:tui -- --config examples/ask-metrics.yaml --env-file /absolute/path/ask-metrics.env
+schema_version: 4
+dataagent:
+  model: primary
+models:
+  primary:
+    provider: openai
+    name: $env{LLM_MODEL}
+    base_url: $env{LLM_BASE_URL}
+    api_key: $env{LLM_API_KEY}
+plugins:
+  enabled:
+  - ask-metrics
+  config:
+    ask-metrics:
+      database:
+        db_id: mydb
+        dialect: sqlite
+        engine: sqlite
+        path: $env{ASK_METRICS_DATABASE_PATH}
+semantic:
+  base_url: $env{SEMANTIC_BASE_URL}
+  # One retrieve request includes a model call in the semantic layer; the default is 30.
+  timeout_seconds: 120
+
+server:
+  run_timeout_seconds: 180

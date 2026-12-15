@@ -45,6 +45,7 @@ def test_all_shipped_json_and_document_examples_are_valid():
         product / "config.example.yaml",
         product / "examples/config.yaml",
         product / "examples/nl2sql-entry.yaml",
+        product / "examples/ask-metrics.yaml",
         product / "dataagent/bootstrap/templates/config.yaml",
         *list((product / "dataagent/plugins").rglob("*.yaml")),
         *list((product / "examples/plugins").rglob("*.yaml")),

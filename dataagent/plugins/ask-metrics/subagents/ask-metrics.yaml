@@ -1,0 +1,5 @@
+schema_version: 1
+kind: compiled
+name: ask-metrics
+description_file: subagents/ask-metrics.description.md
+entrypoint: subagents/ask_metrics.py:build_subagent

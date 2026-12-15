@@ -13,6 +13,7 @@
 | 最小配置示例 | `config.example.yaml` | 手动复制或显式指定 |
 | 完整配置示例 | `examples/config.yaml` | 显式指定，随附 `hooks/` |
 | nl2sql 入口 | `examples/nl2sql-entry.yaml` | 显式指定；`dataagent.entry` 为 `nl2sql` |
+| ask-metrics 指标查询 | `examples/ask-metrics.yaml` | 显式指定；主 Agent 把指标问题委派给 `ask-metrics` 子代理，由语义层编译 SQL |
 | SemanticLayer 交互 | [semantic-service.yaml](semantic-service.yaml) | 配合随附的 [semantic-service 插件](plugins/semantic-service/.plugin.yaml)，通过 TUI 查询语义元数据 |
 | NL2SQL 专用查询：SQLite → CSV | [sqlite-tutorial/config.example.yaml](sqlite-tutorial/config.example.yaml) | [案例脚本](sqlite-tutorial/run.py)默认直接运行 NL2SQL，验证 CSV 产物；见[专用查询案例](../docs/zh/data-analysis/3.2-sqlite-tutorial.md) |
 | 主子代理数据分析 | [sqlite-tutorial/config.parent.yaml](sqlite-tutorial/config.parent.yaml) | [主子案例脚本](sqlite-tutorial/run_parent.py)让主代理委派查询、读取 CSV 并生成报告；见[主子代理案例](../docs/zh/data-analysis/3.3-nl2sql-parent.md) |
@@ -42,6 +43,17 @@ npm run start:tui -- --config examples/nl2sql-entry.yaml
 `NL2SQL_DATABASE_PATH` 是 sqlite 文件路径。这一层会把 `plugins.enabled` 换成 `["nl2sql"]`。
 示例的 `server.run_timeout_seconds` 是服务端执行时限，`plugins.config.nl2sql.model_call_budget` 是单次任务的模型调用上限。
 这份文件省略的 `hooks`、`model_calls_per_agent`、`tool_calls_per_agent` 和 `input_workspaces` 来自程序默认值，留在配置里，不装进这张图。
+
+ask-metrics 示例同样不带 Hook：
+
+```bash
+npm run start:tui -- --config examples/ask-metrics.yaml
+```
+
+除模型的三项外，在同一个 `.env` 中设置 `SEMANTIC_BASE_URL` 和 `ASK_METRICS_DATABASE_PATH`（sqlite 文件路径）。
+示例把 `semantic.timeout_seconds` 设为 120，因为一次指标检索包含语义层内部的模型调用。
+`plugins.config.ask-metrics` 没有 `model` 参数：`ask-metrics` 子代理不调用 Agent 配置的模型。
+这个示例不设置 `dataagent.entry`，仍由主 Agent 通过 `task` 工具委派问题。
 
 配置文件选择、插件依赖顺序、`defaults_file` 与 `plugins.config` 的合并/覆盖规则，以及环境文件优先级统一见 [配置操作](../docs/zh/getting-started/4.1-configuration.md#优先级)。Home 和显式配置二选一，当前内置 nl2sql 没有声明默认配置文件。显式写出的值会覆盖插件默认值，省略项才继承；Hook 数组按相应契约追加。
 

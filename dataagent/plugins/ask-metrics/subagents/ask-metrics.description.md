@@ -1,0 +1,7 @@
+Metric subagent. It hands one natural-language question to the semantic layer, which compiles it into SQL, and then executes that SQL. **It does not analyze, explain or summarize the data.**
+
+Task: **one complete question about business metrics**, for example "monthly order revenue by region for April 2026". The semantic layer answers with the metrics it defines and may split the question into sub-questions. Include the time range, filters and business terms from the conversation. Keep the user's original wording for filter values, entity names and business terms; do not translate them. Do not write SQL. The subagent cannot see the conversation.
+
+Reply: `hit` is `true` when every sub-question was compiled; the subagent then runs each compiled SQL, and a run can still fail. Each entry of `results` reports its own sql, executed, error, row_count and rows_preview, and rows_note explains an incomplete preview. An entry with `executed: false` returned no data; its `error` says why. When result_file is present, it contains all fetched rows of that entry (CSV); **read that file for follow-up analysis**.
+
+`hit` is `false` when the question could not be compiled completely or the request failed: **nothing was executed.** Read missed, compiled and error, then choose the next step: rephrase and dispatch the question again, ask the user, or dispatch it to another subagent that queries the database, such as `nl2sql`, when that subagent is available.
