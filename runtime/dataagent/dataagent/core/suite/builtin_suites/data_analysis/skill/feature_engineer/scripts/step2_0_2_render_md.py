@@ -67,12 +67,38 @@ def _format_unique(n_unique: Any, sample_values: str) -> str:
     return text
 
 
-def _delimiter_of(sample_values: str) -> str:
-    text = str(sample_values or "")
-    if "#" in text:
-        return '"#"'
-    if "^" in text:
-        return '"^"'
+def _accepted_delimiters(schema: dict[str, Any]) -> tuple[str, ...]:
+    """List delimiters declared by the step1 scene binding; packaged default otherwise."""
+    binding = schema.get("scene_binding") if isinstance(schema.get("scene_binding"), dict) else {}
+    declared = binding.get("list_delimiters")
+    tokens: list[str] = []
+    if isinstance(declared, list):
+        for item in declared:
+            text = str(item or "").strip()
+            if text and text not in tokens:
+                tokens.append(text)
+    return tuple(tokens) if tokens else ("#", "^")
+
+
+def _delimiter_of(record: dict[str, Any], accepted: tuple[str, ...]) -> str:
+    """First declared delimiter visible in the sample text; ``"null"`` when none.
+
+    The profile joins up to 5 distinct sample values with ``,``. A comma inside the
+    data itself therefore shows up as at least one comma per distinct sample; the
+    plain sample join only contributes ``sample_count - 1``.
+    """
+    text = str(record.get("sample_values") or "")
+    n_unique = record.get("n_unique")
+    limit = min(n_unique, 5) if isinstance(n_unique, int) and n_unique > 0 else 0
+    for token in accepted:
+        if not token:
+            continue
+        if token == ",":
+            if limit > 1 and text.count(",") >= limit:
+                return '","'
+            continue
+        if token in text:
+            return f'"{token}"'
     return "null"
 
 
@@ -80,28 +106,33 @@ def _no_info_keywords() -> tuple[str, ...]:
     return ("未知", "无", "其他", "其它", "暂无", "空", "none", "null", "nan", "unknown", "-", "n/a")
 
 
-def _is_semantic_candidate(record: dict[str, Any], max_unique: int) -> bool:
+def _is_semantic_candidate(record: dict[str, Any], max_unique: int, accepted: tuple[str, ...]) -> bool:
     n_unique = record.get("n_unique")
     if not isinstance(n_unique, int) or n_unique <= 1 or n_unique > max_unique:
         return False
     data_type = str(record.get("data_type") or "")
     if "String" not in data_type:
         return False
-    if _delimiter_of(record.get("sample_values")) != "null":
+    if _delimiter_of(record, accepted) != "null":
         return False
     samples = [part.strip().lower() for part in str(record.get("sample_values") or "").split(",") if part.strip()]
     return any(any(key in value for key in _no_info_keywords()) for value in samples)
 
 
-def _distribution(record: dict[str, Any], is_protected: bool, max_unique: int) -> tuple[str, bool]:
+def _distribution(
+    record: dict[str, Any],
+    is_protected: bool,
+    max_unique: int,
+    accepted: tuple[str, ...],
+) -> tuple[str, bool]:
     """Return ``(distribution_cell, needs_agent)``."""
-    delimiter = _delimiter_of(record.get("sample_values"))
+    delimiter = _delimiter_of(record, accepted)
     n_unique = record.get("n_unique")
     if delimiter != "null":
         return f'constant:false, delimiter:{delimiter}', False
     if isinstance(n_unique, int) and n_unique <= 1:
         return "constant:true, delimiter:null", False
-    if not is_protected and _is_semantic_candidate(record, max_unique):
+    if not is_protected and _is_semantic_candidate(record, max_unique, accepted):
         return "constant:TODO, delimiter:null", True
     return "constant:false, delimiter:null", False
 
@@ -163,6 +194,7 @@ def render(
         str(schema.get("age") or "").strip(),
         str(schema.get("gender") or "").strip(),
     } - {""}
+    accepted = _accepted_delimiters(schema)
 
     ordered_tables = [str(item.get("table_name") or "").strip() for item in schema.get("source_tables") or []]
     if not ordered_tables:
@@ -199,7 +231,7 @@ def render(
             field = str(record.get("column_name") or "").strip()
             data_type = str(record.get("data_type") or "Unknown").strip()
             is_protected = field in protected
-            distribution, needs_agent = _distribution(record, is_protected, max_unique)
+            distribution, needs_agent = _distribution(record, is_protected, max_unique, accepted)
             if needs_agent:
                 semantic_todo.append(
                     {
@@ -220,8 +252,8 @@ def render(
                 "String" in data_type
                 and isinstance(record.get("n_unique"), int)
                 and record["n_unique"] > 5
-            ) or _delimiter_of(record.get("sample_values")) != "null":
-                list_rows.append((field, table_name, _delimiter_of(record.get("sample_values"))))
+            ) or _delimiter_of(record, accepted) != "null":
+                list_rows.append((field, table_name, _delimiter_of(record, accepted)))
 
         lines.append("")
 
@@ -234,7 +266,7 @@ def render(
     lines.append("")
 
     list_fields = sorted(
-        {field for field, _table, delimiter in list_rows if delimiter in {'"#"', '"^"'}}
+        {field for field, _table, delimiter in list_rows if delimiter != "null"}
     )
     return "\n".join(lines), semantic_todo, list_fields
 

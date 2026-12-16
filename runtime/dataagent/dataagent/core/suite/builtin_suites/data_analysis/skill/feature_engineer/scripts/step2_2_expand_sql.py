@@ -45,14 +45,50 @@ from pathlib import Path
 from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
+SUITE_ROOT = SCRIPTS_DIR.parents[2]
+if str(SUITE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SUITE_ROOT))
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+
+import sql_dialect  # noqa: E402
+from step2_driver_common import load_data_source  # noqa: E402
+
+PROFILE: sql_dialect.WarehouseProfile | None = None
+
+
+def current_profile() -> sql_dialect.WarehouseProfile:
+    """Resolve the warehouse profile once per process (workspace data_source.json first)."""
+    global PROFILE
+    if PROFILE is None:
+        PROFILE = sql_dialect.profile_from_data_source(load_data_source(Path(".")))
+    return PROFILE
+
+
+def _materialize_head_text(
+    target: str,
+    *,
+    order_by=(),
+    settings=(),
+    column_ddl=None,
+) -> str:
+    """Join ``create_head`` prefixes into template text ending right before the body.
+
+    Standalone statements keep their ``;``; the template then emits the body on the
+    following line, so the last prefix carries the trailing ``AS`` here.
+    """
+    prefixes = current_profile().create_head(
+        target, order_by=order_by, settings=settings, column_ddl=column_ddl
+    )
+    *standalone, last = prefixes
+    return "\n".join([part + ";" for part in standalone] + [last + "\nAS"])
 
 TEMPLATE_AGGREGATION = SCRIPTS_DIR / "step2_2_feature_aggregation.sql"
 TEMPLATE_VALIDATION = SCRIPTS_DIR / "step2_2_validation.sql"
 POLICY_JSON = SCRIPTS_DIR.parent / "references" / "aggregation_policy.json"
 
 AGGREGATION_BODY_BLOCK = "/*__AGGREGATION_BODY__*/"
+MATERIALIZE_HEAD_BLOCK = "/*__MATERIALIZE_HEAD__*/"
 LIST_FIELD_NAMES_BLOCK = "/*__LIST_FIELD_NAMES__*/"
 GEO_MATCH_BLOCK = "/*__GEO_COLUMN_MATCH__*/"
 ALLOWED_STRING_BLOCK = "/*__ALLOWED_STRING_COLUMNS__*/"
@@ -72,19 +108,29 @@ _ASCII_TOKEN_RE = re.compile(r"[A-Za-z0-9_]")
 TABLE_TYPE_CLASSIFICATION = {
     "user_table": ONE_TO_ONE,
     "one_to_one_table": ONE_TO_ONE,
+    "user_keyed": ONE_TO_ONE,
     "one_to_many_table": ONE_TO_MANY,
     "n_to_one_table": ONE_TO_MANY,
     "event_fact_table": ONE_TO_MANY,
     "pay_event_table": ONE_TO_MANY,
     "dimension_table": DIMENSION,
     "entity_dim_table": DIMENSION,
+    "entity_keyed": DIMENSION,
     "entity_attr_table": DIMENSION,
     "entity_brand_table": DIMENSION,
 }
 
-# Placeholders intentionally left for submit-time binding (per references/data_source.md), not
+# Placeholders intentionally left for submit-time binding (per the workspace data_source.md), not
 # expand-time: the warehouse's column-catalog table name.
-DEFERRED_PLACEHOLDERS = {"catalog_columns", "catalog_tables"}
+DEFERRED_PLACEHOLDERS = {
+    "catalog_columns",
+    "catalog_tables",
+    "catalog_db_expr",
+    "catalog_table_expr",
+    "catalog_name_expr",
+    "catalog_type_expr",
+    "catalog_position_expr",
+}
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -135,23 +181,19 @@ def _base_type(data_type: str) -> str:
 
 
 def _classify_type(data_type: str, policy: dict[str, Any]) -> str:
-    """Return one of numeric / datetime / bool / low_card_string / unsupported."""
-    inner, _nullable = _strip_nullable(data_type)
-    if inner.startswith("LowCardinality("):
-        return "low_card_string"
-    base = _base_type(inner)
-    if base in policy["numeric_types"]:
-        return "numeric"
-    if base in policy["datetime_types"]:
-        return "datetime"
-    if base in policy["bool_types"]:
-        return "bool"
-    if base in policy["low_card_string_types"] or base == "String":
-        return "low_card_string"
-    for token in policy["drop_types"]:
-        if base == token or base.startswith(token):
-            return "unsupported"
-    return "unsupported"
+    """Return one of numeric / datetime / bool / low_card_string / unsupported.
+
+    Physical type names (either dialect) are normalized by ``sql_dialect.logical_type``;
+    the policy file stays responsible only for aggregation rules and thresholds.
+    """
+    category = sql_dialect.logical_type(data_type)
+    return {
+        "numeric": "numeric",
+        "datetime": "datetime",
+        "bool": "bool",
+        "string": "low_card_string",
+        "complex": "unsupported",
+    }[category]
 
 
 def _aggregation_for(kind: str, policy: dict[str, Any]) -> dict[str, Any] | None:
@@ -321,9 +363,36 @@ def _resolve_user_key(table: dict[str, Any], columns: list[str], aliases: list[s
     return None
 
 
-def _delimiter_of(sample_values: Any, accepted: tuple[str, ...] = ("#", "^")) -> str:
-    text = str(sample_values or "")
+def _accepted_delimiters(schema: dict[str, Any]) -> tuple[str, ...]:
+    """List delimiters declared by the step1 scene binding; packaged default otherwise."""
+    binding = schema.get("scene_binding") if isinstance(schema.get("scene_binding"), dict) else {}
+    declared = binding.get("list_delimiters")
+    tokens: list[str] = []
+    if isinstance(declared, list):
+        for item in declared:
+            text = str(item or "").strip()
+            if text and text not in tokens:
+                tokens.append(text)
+    return tuple(tokens) if tokens else ("#", "^")
+
+
+def _delimiter_of(record: dict[str, Any], accepted: tuple[str, ...] = ("#", "^")) -> str:
+    """First declared delimiter visible in the profile sample text; empty when none.
+
+    The profile joins up to 5 distinct sample values with ``,``. A comma inside the
+    data itself therefore shows up as at least one comma per distinct sample; the
+    plain sample join only contributes ``sample_count - 1``.
+    """
+    text = str(record.get("sample_values") or "")
+    n_unique = record.get("n_unique")
+    limit = min(n_unique, 5) if isinstance(n_unique, int) and n_unique > 0 else 0
     for token in accepted:
+        if not token:
+            continue
+        if token == ",":
+            if limit > 1 and text.count(",") >= limit:
+                return ","
+            continue
         if token in text:
             return token
     return ""
@@ -332,11 +401,25 @@ def _delimiter_of(sample_values: Any, accepted: tuple[str, ...] = ("#", "^")) ->
 def _read_list_fields(path: Path) -> list[str]:
     if not path.is_file():
         return []
+    text = path.read_text(encoding="utf-8-sig")
+    stripped = text.strip()
+    if stripped.startswith(("{", "[")):
+        raise SystemExit(
+            f"{path} 是 JSON 而非字段清单：--list-fields 需要 list_fields.txt"
+            "（每行一个裸列名，无引号无逗号）。语义候选请用 semantic_todo 的专用参数。"
+        )
     names: list[str] = []
     seen: set[str] = set()
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
+    for line in text.splitlines():
         name = line.strip()
-        if name and name not in seen:
+        if not name or name.startswith("#"):
+            continue
+        if name.startswith(("{", "[", '"', "}")):
+            raise SystemExit(
+                f"{path} 第 {text.splitlines().index(line) + 1} 行 {name!r} 不是合法的裸列名；"
+                "list_fields.txt 每行只放一个列名（无引号、无 JSON 结构）。"
+            )
+        if name not in seen:
             seen.add(name)
             names.append(name)
     return names
@@ -617,49 +700,107 @@ def _aggregate_expression(column: ColumnPlan, alias: str) -> str:
 
 
 def _term_expression(alias: str, column: str, delimiter: str, term: str, aggregate: bool) -> str:
-    inner = (
-        f"has(splitByChar({_quote(delimiter)}, assumeNotNull({alias}.{column})), {_quote(term)})"
-    )
+    inner = current_profile().term_indicator(f"{alias}.{column}", delimiter, term)
     return f"max({inner})" if aggregate else inner
 
 
 def _list_length_expression(alias: str, column: str, delimiter: str, aggregate: bool) -> str:
-    inner = f"length(splitByChar({_quote(delimiter)}, assumeNotNull({alias}.{column})))"
+    inner = current_profile().list_length(f"{alias}.{column}", delimiter)
     return f"max({inner})" if aggregate else inner
 
 
 def _list_empty_expression(alias: str, column: str, aggregate: bool) -> str:
-    inner = f"toUInt8({alias}.{column} IS NULL OR toString({alias}.{column}) = '')"
+    profile = current_profile()
+    inner = profile.bool_to_int(profile.list_is_empty(f"{alias}.{column}"))
     return f"max({inner})" if aggregate else inner
 
 
 def _render_cte(table_plan: TablePlan, output_database: str, user_id: str) -> str:
-    alias = table_plan.alias
-    lines: list[str] = ["SELECT", f"    {alias}.{table_plan.user_key} AS {user_id}"]
+    safe = current_profile().safe_identifier
+    lines: list[str] = ["SELECT", f"    {table_plan.alias}.{table_plan.user_key} AS {user_id}"]
     for column in table_plan.columns:
         lines.append(
-            f"    , {_aggregate_expression(column, alias)} AS {table_plan.table}_{column.name}"
+            f"    , {_aggregate_expression(column, table_plan.alias)} "
+            f"AS {safe(table_plan.table + '_' + column.name)}"
         )
     for list_field in table_plan.list_fields:
         column = list_field.column
         delimiter = list_field.delimiter
         for term, slug in list_field.suffixes:
             lines.append(
-                f"    , {_term_expression(alias, column, delimiter, term, True)} "
-                f"AS {table_plan.table}_{column}_term_{slug}"
+                f"    , {_term_expression(table_plan.alias, column, delimiter, term, True)} "
+                f"AS {safe(table_plan.table + '_' + column + '_term_' + slug)}"
             )
         lines.append(
-            f"    , {_list_length_expression(alias, column, delimiter, True)} "
-            f"AS {table_plan.table}_{column}_list_length"
+            f"    , {_list_length_expression(table_plan.alias, column, delimiter, True)} "
+            f"AS {safe(table_plan.table + '_' + column + '_list_length')}"
         )
         lines.append(
-            f"    , {_list_empty_expression(alias, column, True)} "
-            f"AS {table_plan.table}_{column}_is_empty"
+            f"    , {_list_empty_expression(table_plan.alias, column, True)} "
+            f"AS {safe(table_plan.table + '_' + column + '_is_empty')}"
         )
-    lines.append(f"    , count() AS {table_plan.table}_row_count")
-    lines.append(f"FROM {output_database}.{table_plan.table} AS {alias}")
+    lines.append(
+        f"    , {current_profile().count_all()} AS {safe(table_plan.table + '_row_count')}"
+    )
+    lines.append(f"FROM {output_database}.{table_plan.table} AS {table_plan.alias}")
     lines.append(f"GROUP BY {table_plan.user_key}")
     return "\n".join(lines)
+
+
+def _cte_output_columns(table_plan: TablePlan, user_id: str) -> list[str]:
+    """Exact output column inventory of one aggregation CTE (for explicit projections)."""
+    profile = current_profile()
+    safe = profile.safe_identifier
+    columns = [user_id]
+    columns.extend(f"{safe(table_plan.table + '_' + column.name)}" for column in table_plan.columns)
+    for list_field in table_plan.list_fields:
+        column = list_field.column
+        columns.extend(
+            f"{safe(table_plan.table + '_' + column + '_term_' + slug)}"
+            for _term, slug in list_field.suffixes
+        )
+        columns.append(f"{safe(table_plan.table + '_' + column + '_list_length')}")
+        columns.append(f"{safe(table_plan.table + '_' + column + '_is_empty')}")
+    columns.append(f"{safe(table_plan.table + '_row_count')}")
+    return columns
+
+
+def _dim_exclusions(dim: dict[str, Any], user_id: str) -> list[str]:
+    """Columns a dimension layer must not re-emit: geo scrub + user key + collisions."""
+    excluded = [str(name) for name in (dim.get("geo_columns") or [])]
+    excluded.extend(str(name) for name in (dim.get("drop_columns") or []))
+    if user_id in (dim.get("columns") or []) and user_id not in excluded:
+        excluded.append(user_id)
+    return excluded
+
+
+def _outer_projection_names(
+    base_columns: list[str],
+    ctes: list[TablePlan],
+    dims: list[dict[str, Any]],
+    user_id: str,
+) -> list[str]:
+    """Ordered names of the outermost projection (base → CTE outputs → dims).
+
+    Single source for the MySQL explicit outer projection and the typed-DDL column
+    list — both must match the SELECT positionally. CTE outputs drop *user_id*: the
+    join layers already exclude it from every ``cte_star`` (the base side re-emits it
+    exactly once), so re-listing it here would project the same column once per CTE
+    and blow up MySQL's CREATE with 1060 ``Duplicate column``.
+    """
+    names: list[str] = list(base_columns or [])
+    for table_plan in ctes:
+        names.extend(
+            name
+            for name in _cte_output_columns(table_plan, user_id)
+            if name != user_id
+        )
+    for dim in dims:
+        excluded = set(_dim_exclusions(dim, user_id))
+        names.extend(
+            str(name) for name in (dim.get("columns") or []) if str(name) not in excluded
+        )
+    return names
 
 
 def _render_body(
@@ -670,8 +811,10 @@ def _render_body(
     except_columns: list[str],
     outer_columns: list[str],
     outer_except: list[str] | None = None,
+    base_columns: list[str] | None = None,
 ) -> str:
     """``WITH`` the per-table aggregation CTEs, then a 1-JOIN-per-layer nested chain."""
+    profile = current_profile()
     except_clause = ""
     if except_columns:
         except_clause = " EXCEPT (" + ", ".join(except_columns) + ")"
@@ -699,15 +842,22 @@ def _render_body(
         prev = last_alias
         if sql is None:
             from_expr = f"{output_database}.step2_1_wide_joined AS {BASE_ALIAS}"
-            left_star = f"{BASE_ALIAS}.*{except_clause}"
+            left_star = profile.select_star(
+                BASE_ALIAS, except_columns, all_columns=base_columns or []
+            )
         else:
             from_expr = "(\n" + textwrap.indent(sql, "    ") + f"\n) AS {prev}"
             left_star = f"{prev}.*"
+        cte_star = profile.select_star(
+            table_plan.alias,
+            (user_id,),
+            all_columns=_cte_output_columns(table_plan, user_id),
+        )
         sql = (
-            f"SELECT\n    {left_star},\n    {table_plan.alias}.* EXCEPT ({user_id})\n"
+            f"SELECT\n    {left_star},\n    {cte_star}\n"
             f"FROM {from_expr}\n"
             f"LEFT JOIN {table_plan.cte_name} AS {table_plan.alias} "
-            f"ON {prev}.{user_id} = {table_plan.alias}.{user_id}"
+            f"ON {profile.join_key_equality(f'{prev}.{user_id}', f'{table_plan.alias}.{user_id}')}"
         )
         last_alias = f"j{layer}"
 
@@ -716,16 +866,16 @@ def _render_body(
         prev = last_alias
         if sql is None:
             from_expr = f"{output_database}.step2_1_wide_joined AS {BASE_ALIAS}"
-            left_star = f"{BASE_ALIAS}.*{except_clause}"
+            left_star = profile.select_star(
+                BASE_ALIAS, except_columns, all_columns=base_columns or []
+            )
         else:
             from_expr = "(\n" + textwrap.indent(sql, "    ") + f"\n) AS {prev}"
             left_star = f"{prev}.*"
-        dim_except = list(dim.get("geo_columns") or [])
-        if user_id in (dim.get("columns") or []) and user_id not in dim_except:
-            dim_except.append(user_id)
+        dim_except = _dim_exclusions(dim, user_id)
+        dim_columns = [str(name) for name in (dim.get("columns") or [])]
         project = [
-            f"{dim['alias']}.*"
-            + (f" EXCEPT ({', '.join(dim_except)})" if dim_except else "")
+            profile.select_star(dim["alias"], dim_except, all_columns=dim_columns)
         ]
         project.extend(dim["tier_expressions"])
         row_limit = dim.get("row_limit")
@@ -747,12 +897,17 @@ def _render_body(
         # No join layers: every EXCEPT column (including those moved into outer_except
         # by the alias-bug workaround) must land on the base star.
         sole = list(dict.fromkeys([*(except_columns or []), *(outer_except or [])]))
-        sole_clause = (" EXCEPT (" + ", ".join(sole) + ")") if sole else ""
-        head = f"SELECT\n    {BASE_ALIAS}.*{sole_clause}"
+        head = f"SELECT\n    {profile.select_star(BASE_ALIAS, sole, all_columns=base_columns or [])}"
         tail = f"\nFROM {output_database}.step2_1_wide_joined AS {BASE_ALIAS}"
         outer_ref = BASE_ALIAS
     else:
-        head = f"SELECT\n    {last_alias}.*{outer_except_clause}"
+        # Outermost inventory: base columns + every CTE output (user_id re-emitted once
+        # by the base side only) + dimension columns minus their exclusions.
+        outer_all: list[str] = _outer_projection_names(base_columns or [], ctes, dims, user_id)
+        outer_star = profile.select_star(
+            last_alias, dict.fromkeys(outer_except or []), all_columns=outer_all
+        )
+        head = f"SELECT\n    {outer_star}"
         tail = f"\nFROM (\n{textwrap.indent(sql, '    ')}\n) AS {last_alias}"
         outer_ref = last_alias
 
@@ -773,17 +928,76 @@ def _render_string_cast(
     """
     rules = policy.get("string_cast_rules") or {}
     if rule in {"numeric", "datetime", "lowcard"}:
-        key = "low_cardinality" if rule == "lowcard" else rule
-        spec = rules.get(key) or {}
-        expression = str(spec.get("expression") or "{col}").replace("{col}", f"{{alias}}.{column}")
+        profile = current_profile()
+        ref = f"{{alias}}.{column}"
+        if rule == "numeric":
+            expression = profile.try_numeric(ref)
+        elif rule == "datetime":
+            expression = profile.parse_datetime(ref)
+        else:
+            expression = profile.lowcard_cast(ref)
         return [f"{expression} AS {column}"]
     if rule == "comma_list":
         return [
-            f"length(splitByChar(',', assumeNotNull({{alias}}.{column}))) AS {column}_list_length",
-            f"toUInt8({{alias}}.{column} IS NULL OR toString({{alias}}.{column}) = '') "
+            f"{current_profile().list_length(f'{{alias}}.{column}', ',')} AS {column}_list_length",
+            f"{current_profile().bool_to_int(current_profile().list_is_empty(f'{{alias}}.{column}'))} "
             f"AS {column}_is_empty",
         ]
     return []
+
+
+_ALIAS_TAIL_RE = re.compile(r"^[A-Za-z0-9_`]+$")
+
+
+def _strip_output_alias(expression: str) -> str:
+    """剥掉表达式尾部 depth-0 的 ``AS <ident>`` 输出别名；没有则原样返回。
+    """
+    text = str(expression or "").strip()
+    # 逐字符记录括号深度（字符串字面量内的括号不计），再找 depth-0 的 " AS "。
+    depth = 0
+    quote: str | None = None
+    depth_at: list[int] = []
+    for ch in text:
+        if quote is not None:
+            depth_at.append(depth)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            depth_at.append(depth)
+        elif ch == "(":
+            depth_at.append(depth)
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            depth_at.append(depth)
+        else:
+            depth_at.append(depth)
+    last = -1
+    for match in re.finditer(r"\sAS\s", text):
+        start = match.start()
+        if start < len(depth_at) and depth_at[start] == 0:
+            last = match.start()
+    if last < 0:
+        return text
+    alias = text[last + len(" AS ") :].strip()
+    if _ALIAS_TAIL_RE.fullmatch(alias):
+        return text[:last].rstrip()
+    return text
+
+
+def _string_cast_contract_expression(rule: str, ref: str) -> str:
+    """契约版字符串转换表达式：与 ``_render_string_cast`` 同一逻辑算子，按当前仓渲染。
+    """
+    profile = current_profile()
+    if rule == "numeric":
+        return profile.try_numeric(ref)
+    if rule == "datetime":
+        return profile.parse_datetime(ref)
+    if rule == "lowcard":
+        return profile.lowcard_cast(ref)
+    raise ValueError(f"未知 string cast 规则: {rule}")
 
 
 def _replace_outside_comments(template: str, replacements: dict[str, str]) -> str:
@@ -848,7 +1062,7 @@ def combine_validation_sql(parts: list[str]) -> str:
     """Merge single-row SELECT gates with CROSS JOIN into one statement.
 
     Always emits ``SELECT 'step2_2_validation' AS gate, g1.*, ... FROM (...) AS g1
-    CROSS JOIN ... FORMAT JSON;`` so ``raw_wide_stats.json`` carries a ``gate`` field.
+    CROSS JOIN ... <tail>`` so ``raw_wide_stats.json`` carries a ``gate`` field.
     Each part must be a single-row SELECT (no ``GROUP BY``).
     """
     cleaned: list[str] = []
@@ -873,7 +1087,9 @@ def combine_validation_sql(parts: list[str]) -> str:
     from_clause = f"(\n{cleaned[0]}\n) AS {aliases[0]}"
     for alias, body in zip(aliases[1:], cleaned[1:]):
         from_clause += f"\nCROSS JOIN (\n{body}\n) AS {alias}"
-    return f"SELECT\n    {select_list}\nFROM {from_clause}\nFORMAT JSON;"
+    tail = current_profile().collect_output_tail()
+    suffix = f"\n{tail};" if tail else ";"
+    return f"SELECT\n    {select_list}\nFROM {from_clause}{suffix}"
 
 
 def _assert_expanded(path: Path, text: str) -> None:
@@ -918,7 +1134,12 @@ def _wide_columns(
     columns_by_table: dict[str, list[dict[str, str]]],
     meta: dict[str, Any],
 ) -> list[str]:
-    """Reproduce step2_1's wide-table spelling: base verbatim, right tables prefixed."""
+    """Reproduce step2_1's wide-table spelling: base verbatim, right tables prefixed.
+
+    Uses the same identifier-limit-safe rename step2_1 applied (a no-op on warehouses
+    without a column-name length cap, byte-identical there).
+    """
+    profile = current_profile()
     base_table = str(schema.get("user_table") or "").strip()
     aliases = _user_key_columns(meta, schema)
     wide: list[str] = [column["name"] for column in columns_by_table.get(base_table, [])]
@@ -933,8 +1154,40 @@ def _wide_columns(
         for column in columns:
             if column == key:
                 continue
-            wide.append(f"{name}_{column}")
+            wide.append(profile.safe_identifier(f"{name}_{column}"))
     return wide
+
+
+def _wide_forward_map(
+    schema: dict[str, Any],
+    columns_by_table: dict[str, list[dict[str, str]]],
+    meta: dict[str, Any],
+) -> dict[str, tuple[str, str]]:
+    """Wide column -> ``(owner table, bare column)`` forward index.
+
+    Replaces prefix-stripping (``wide[len(owner)+1:]``), which breaks once the
+    identifier-length cap renames a wide column.
+    """
+    profile = current_profile()
+    base_table = str(schema.get("user_table") or "").strip()
+    aliases = _user_key_columns(meta, schema)
+    forward: dict[str, tuple[str, str]] = {
+        column["name"]: (base_table, column["name"])
+        for column in columns_by_table.get(base_table, [])
+    }
+    for table in _source_tables(schema):
+        name = str(table.get("table_name") or "").strip()
+        if not name or name == base_table:
+            continue
+        if _classification(schema, name, table) != ONE_TO_ONE:
+            continue
+        columns = [column["name"] for column in columns_by_table.get(name, [])]
+        key = _resolve_user_key(table, columns, aliases)
+        for column in columns:
+            if column == key:
+                continue
+            forward[profile.safe_identifier(f"{name}_{column}")] = (name, column)
+    return forward
 
 
 def expand(
@@ -963,9 +1216,11 @@ def expand(
     profile_by_table = _profile_by_table(dump)
     totals = _table_rows(dump)
     aliases = _user_key_columns(meta, schema)
+    accepted = _accepted_delimiters(schema)
 
     one_to_one, one_to_many, dim_tables = _classification_buckets(schema)
     wide = _wide_columns(schema, columns_by_table, meta)
+    wide_forward = _wide_forward_map(schema, columns_by_table, meta)
     wide_set = set(wide)
 
     # Resolve every delimiter field to its owning table via the profiling dump, then map to
@@ -983,7 +1238,11 @@ def expand(
         )
 
     def wide_spelling(owner: str, column: str) -> str:
-        return column if owner == base_table else f"{owner}_{column}"
+        return (
+            column
+            if owner == base_table
+            else current_profile().safe_identifier(f"{owner}_{column}")
+        )
 
     terms = _terms_by_field(term_records)
 
@@ -1021,7 +1280,7 @@ def expand(
             if list_field_table.get(field_name) != name:
                 continue
             record = profile.get(field_name) or {}
-            delimiter = _delimiter_of(record.get("sample_values"))
+            delimiter = _delimiter_of(record, accepted)
             if not delimiter:
                 continue
             plan.list_fields.append(
@@ -1051,7 +1310,7 @@ def expand(
         tier_expressions: list[str] = []
         tier_outputs: list[dict[str, str]] = []
         for column in dim_geo:
-            output = f"{name}_{column}_tier"
+            output = current_profile().safe_identifier(f"{name}_{column}_tier")
             expression = _city_tier_expression(f"{alias}.{column}", output)
             if expression is None:
                 continue
@@ -1083,18 +1342,10 @@ def expand(
     base_plan_id = f"{base_table}_base"
 
     def one_to_one_owner(wide_column: str) -> tuple[str, str]:
-        if wide_column in {column["name"] for column in columns_by_table.get(base_table, [])}:
-            return base_table, wide_column
-        for candidate in one_to_one:
-            name = str(candidate.get("table_name") or "").strip()
-            if not name or name == base_table:
-                continue
-            prefix = f"{name}_"
-            if wide_column.startswith(prefix):
-                bare = wide_column[len(prefix) :]
-                if bare in {column["name"] for column in columns_by_table.get(name, [])}:
-                    return name, bare
-        return base_table, wide_column
+        """Wide column -> (owner, bare) via the forward map; never prefix-stripping."""
+        return wide_forward.get(wide_column, (base_table, wide_column))
+
+    safe = current_profile().safe_identifier
 
     def physical_ref(wide_column: str) -> tuple[str, str]:
         """Map a wide-table column back to its physical owner table + bare column.
@@ -1130,7 +1381,7 @@ def expand(
         if owner not in one_to_one_names:
             continue
         record = (profile_by_table.get(owner) or {}).get(field_name) or {}
-        delimiter = _delimiter_of(record.get("sample_values"))
+        delimiter = _delimiter_of(record, accepted)
         if not delimiter:
             continue
         spelling = wide_spelling(owner, field_name)
@@ -1146,37 +1397,54 @@ def expand(
                 "column": field_name,
                 "wide_column": spelling,
                 "delimiter": delimiter,
-                "terms": [{"term": term, "suffix": slug} for term, slug in field_plan.suffixes],
+                "terms": [
+                    {
+                        "term": term,
+                        "suffix": slug,
+                        "output": safe(f"{spelling}_term_{slug}"),
+                    }
+                    for term, slug in field_plan.suffixes
+                ],
+                "list_length": safe(f"{spelling}_list_length"),
+                "is_empty": safe(f"{spelling}_is_empty"),
             }
         )
         alias, bare = physical_ref(spelling)
+        safe = current_profile().safe_identifier
         for term, slug in field_plan.suffixes:
+            term_name = safe(f"{spelling}_term_{slug}")
             expression = _term_expression("{alias}", spelling, delimiter, term, False)
-            outer_columns.append(f"{expression} AS {spelling}_term_{slug}")
+            outer_columns.append(f"{expression} AS {term_name}")
             add_feature(
-                f"{spelling}_term_{slug}",
+                term_name,
                 base_plan_id,
                 _term_expression(alias, bare, delimiter, term, False),
                 [{"alias": alias, "column": bare}],
                 "UInt8",
                 {"kind": "preserve"},
             )
+        length_name = safe(f"{spelling}_list_length")
         length_expression = _list_length_expression("{alias}", spelling, delimiter, False)
-        outer_columns.append(f"{length_expression} AS {spelling}_list_length")
+        outer_columns.append(f"{length_expression} AS {length_name}")
         add_feature(
-            f"{spelling}_list_length",
+            length_name,
             base_plan_id,
             _list_length_expression(alias, bare, delimiter, False),
             [{"alias": alias, "column": bare}],
             "UInt64",
             {"kind": "preserve"},
         )
-        empty_expression = f"toUInt8({{alias}}.{spelling} IS NULL OR toString({{alias}}.{spelling}) = '')"
-        outer_columns.append(f"{empty_expression} AS {spelling}_is_empty")
+        empty_name = safe(f"{spelling}_is_empty")
+        empty_expression = (
+            current_profile().bool_to_int(
+                current_profile().list_is_empty(f"{{alias}}.{spelling}")
+            )
+        )
+        outer_columns.append(f"{empty_expression} AS {empty_name}")
         add_feature(
-            f"{spelling}_is_empty",
+            empty_name,
             base_plan_id,
-            f"toUInt8({alias}.{bare} IS NULL OR toString({alias}.{bare}) = '')",
+            current_profile().bool_to_int(current_profile().list_is_empty(f"{alias}.{bare}")),
             [{"alias": alias, "column": bare}],
             "UInt8",
             {"kind": "preserve"},
@@ -1194,33 +1462,35 @@ def expand(
             # geo columns are rendered by the ``{col}_tier`` branch below; a cast rule must
             # not pull them into ``except_columns`` without producing a replacement.
             continue
-        record = _profile_for_wide(column, base_table, one_to_one, columns_by_table, profile_by_table)
+        record = _profile_for_wide(column, wide_forward, base_table, profile_by_table)
         kind = _classify_type(str((record or {}).get("data_type") or ""), policy)
         alias, bare = physical_ref(column)
         if rule == "comma_list":
             if kind != "low_card_string":
                 continue
             except_columns.append(column)
+            list_len_name = current_profile().safe_identifier(f"{column}_list_length")
             outer_columns.append(
-                f"length(splitByChar(',', assumeNotNull({{alias}}.{column}))) "
-                f"AS {column}_list_length"
+                f"{current_profile().list_length(f'{{alias}}.{column}', ',')} "
+                f"AS {list_len_name}"
             )
             add_feature(
-                f"{column}_list_length",
+                list_len_name,
                 base_plan_id,
-                f"length(splitByChar(',', assumeNotNull({alias}.{bare})))",
+                current_profile().list_length(f"{alias}.{bare}", ','),
                 [{"alias": alias, "column": bare}],
                 "UInt64",
                 {"kind": "preserve"},
             )
+            list_empty_name = current_profile().safe_identifier(f"{column}_is_empty")
             outer_columns.append(
-                f"toUInt8({{alias}}.{column} IS NULL OR toString({{alias}}.{column}) = '') "
-                f"AS {column}_is_empty"
+                f"{current_profile().bool_to_int(current_profile().list_is_empty(f'{{alias}}.{column}'))} "
+                f"AS {list_empty_name}"
             )
             add_feature(
-                f"{column}_is_empty",
+                list_empty_name,
                 base_plan_id,
-                f"toUInt8({alias}.{bare} IS NULL OR toString({alias}.{bare}) = '')",
+                current_profile().bool_to_int(current_profile().list_is_empty(f"{alias}.{bare}")),
                 [{"alias": alias, "column": bare}],
                 "UInt8",
                 {"kind": "preserve"},
@@ -1238,11 +1508,7 @@ def expand(
         spec = (policy.get("string_cast_rules") or {}).get(
             "low_cardinality" if rule == "lowcard" else rule
         ) or {}
-        contract_expression = (
-            str(spec.get("expression") or "{col}")
-            .replace("{col}", f"{alias}.{bare}")
-            .rsplit(" AS ", 1)[0]
-        )
+        contract_expression = _string_cast_contract_expression(rule, f"{alias}.{bare}")
         add_feature(
             column,
             base_plan_id,
@@ -1258,7 +1524,7 @@ def expand(
     for column in geo_columns:
         if column in except_columns:
             continue
-        output_alias = f"{column}_tier"
+        output_alias = current_profile().safe_identifier(f"{column}_tier")
         alias, bare = physical_ref(column)
         expression = _city_tier_expression(f"{{alias}}.{column}", output_alias)
         if expression is None:
@@ -1271,7 +1537,9 @@ def expand(
         add_feature(
             output_alias,
             base_plan_id,
-            _city_tier_expression(f"{alias}.{bare}", output_alias) or "",
+            _strip_output_alias(
+                _city_tier_expression(f"{alias}.{bare}", output_alias) or ""
+            ),
             [{"alias": alias, "column": bare}],
             "LowCardinality(String)",
             {"kind": "preserve"},
@@ -1307,7 +1575,7 @@ def expand(
             add_feature(
                 item["output"],
                 plan_id,
-                str(item["expression"]).rsplit(" AS ", 1)[0],
+                _strip_output_alias(str(item["expression"])),
                 [{"alias": dim["alias"], "column": item["column"]}],
                 "LowCardinality(String)",
                 {"kind": "preserve"},
@@ -1324,7 +1592,9 @@ def expand(
         for plan_column in table_plan.columns:
             if plan_column.kind != "low_card_string":
                 continue
-            wide_column = f"{table_plan.table}_{plan_column.name}"
+            wide_column = current_profile().safe_identifier(
+                f"{table_plan.table}_{plan_column.name}"
+            )
             if wide_column in string_plan:
                 continue
             unconverted_required_casts.append(wide_column)
@@ -1337,7 +1607,10 @@ def expand(
     cte_owners: dict[str, tuple] = {}
     for table_plan in table_plans:
         for plan_column in table_plan.columns:
-            cte_owners[f"{table_plan.table}_{plan_column.name}"] = (table_plan, plan_column.name)
+            cte_owners[safe(f"{table_plan.table}_{plan_column.name}")] = (
+                table_plan,
+                plan_column.name,
+            )
 
     for column, (table_plan, bare) in cte_owners.items():
         rule = string_plan.get(column)
@@ -1355,13 +1628,12 @@ def expand(
                 (("_list_length", "UInt64"), ("_is_empty", "UInt8"))
             ):
                 contract_expression = (
-                    expressions[index]
-                    .rsplit(" AS ", 1)[0]
+                    _strip_output_alias(expressions[index])
                     .replace(f"{{alias}}.{column}", f"{cte_alias}.{bare}")
                     .replace("{alias}", cte_alias)
                 )
                 add_feature(
-                    f"{column}{suffix}",
+                    safe(f"{column}{suffix}"),
                     f"{table_plan.table}_by_user",
                     contract_expression,
                     [{"alias": cte_alias, "column": bare}],
@@ -1372,10 +1644,8 @@ def expand(
         spec = (policy.get("string_cast_rules") or {}).get(
             "low_cardinality" if rule == "lowcard" else rule
         ) or {}
-        contract_expression = (
-            str(spec.get("expression") or "{col}")
-            .replace("{col}", f"{cte_alias}.{bare}")
-            .rsplit(" AS ", 1)[0]
+        contract_expression = _string_cast_contract_expression(
+            rule, f"{cte_alias}.{bare}"
         )
         add_feature(
             column,
@@ -1391,7 +1661,7 @@ def expand(
         plan_id = f"{table_plan.table}_by_user"
         alias = table_plan.alias
         for column in table_plan.columns:
-            wide_column = f"{table_plan.table}_{column.name}"
+            wide_column = safe(f"{table_plan.table}_{column.name}")
             # When a sampled CAST replaces the aggregated String, skip the raw max(...)
             # feature so the contract keeps the converted expression only.
             cast_rule = string_plan.get(wide_column)
@@ -1408,7 +1678,7 @@ def expand(
         for field_plan in table_plan.list_fields:
             for term, slug in field_plan.suffixes:
                 add_feature(
-                    f"{table_plan.table}_{field_plan.column}_term_{slug}",
+                    safe(f"{table_plan.table}_{field_plan.column}_term_{slug}"),
                     plan_id,
                     _term_expression(alias, field_plan.column, field_plan.delimiter, term, True),
                     [{"alias": alias, "column": field_plan.column}],
@@ -1416,7 +1686,7 @@ def expand(
                     {"kind": "preserve"},
                 )
             add_feature(
-                f"{table_plan.table}_{field_plan.column}_list_length",
+                safe(f"{table_plan.table}_{field_plan.column}_list_length"),
                 plan_id,
                 _list_length_expression(alias, field_plan.column, field_plan.delimiter, True),
                 [{"alias": alias, "column": field_plan.column}],
@@ -1424,7 +1694,7 @@ def expand(
                 {"kind": "preserve"},
             )
             add_feature(
-                f"{table_plan.table}_{field_plan.column}_is_empty",
+                safe(f"{table_plan.table}_{field_plan.column}_is_empty"),
                 plan_id,
                 _list_empty_expression(alias, field_plan.column, True),
                 [{"alias": alias, "column": field_plan.column}],
@@ -1432,30 +1702,50 @@ def expand(
                 {"kind": "preserve"},
             )
         add_feature(
-            f"{table_plan.table}_row_count",
+            safe(f"{table_plan.table}_row_count"),
             plan_id,
-            "count()",
+            current_profile().count_all(),
             [],
             "UInt64",
             {"kind": "fill", "value": 0},
         )
 
+    cte_output_names: set[str] = set()
+    for table_plan in table_plans:
+        cte_output_names.update(_cte_output_columns(table_plan, user_id))
+    accumulated_dim_names = set(wide) | cte_output_names
+    for dim in dim_plans:
+        drop_columns = [
+            str(name)
+            for name in (dim.get("columns") or [])
+            if str(name) in accumulated_dim_names
+            and str(name) not in (dim.get("geo_columns") or [])
+            and str(name) != user_id
+        ]
+        if drop_columns:
+            dim["drop_columns"] = drop_columns
+        for name in dim.get("columns") or []:
+            str_name = str(name)
+            if str_name not in (dim.get("geo_columns") or []) and str_name not in drop_columns:
+                accumulated_dim_names.add(str_name)
+
     output_columns: list[str] = []
     for table_plan in table_plans:
         output_columns.extend(
-            f"{table_plan.table}_{column.name}" for column in table_plan.columns
+            safe(f"{table_plan.table}_{column.name}") for column in table_plan.columns
         )
         for field_plan in table_plan.list_fields:
             output_columns.extend(
-                f"{table_plan.table}_{field_plan.column}_term_{slug}"
+                safe(f"{table_plan.table}_{field_plan.column}_term_{slug}")
                 for _term, slug in field_plan.suffixes
             )
-            output_columns.append(f"{table_plan.table}_{field_plan.column}_list_length")
-            output_columns.append(f"{table_plan.table}_{field_plan.column}_is_empty")
-        output_columns.append(f"{table_plan.table}_row_count")
+            output_columns.append(safe(f"{table_plan.table}_{field_plan.column}_list_length"))
+            output_columns.append(safe(f"{table_plan.table}_{field_plan.column}_is_empty"))
+        output_columns.append(safe(f"{table_plan.table}_row_count"))
     for dim in dim_plans:
+        dim_drop = set(_dim_exclusions(dim, user_id))
         output_columns.extend(
-            column for column in dim["columns"] if column not in dim["geo_columns"]
+            str(column) for column in dim["columns"] if str(column) not in dim_drop
         )
         output_columns.extend(item["output"] for item in dim["tier_outputs"])
     for column in wide:
@@ -1481,14 +1771,69 @@ def expand(
         except_columns,
         outer_columns,
         outer_except,
+        wide,
     )
 
-    aggregation_sql = _replace_outside_comments(
-        TEMPLATE_AGGREGATION.read_text(encoding="utf-8"),
-        {"output_database": output_database, "user_id": user_id},
-    )
+    types_by_table: dict[str, dict[str, str]] = {
+        table: {column["name"]: str(column.get("type") or "") for column in columns}
+        for table, columns in columns_by_table.items()
+    }
+    dim_alias_to_table = {str(dim["alias"]): str(dim["table"]) for dim in dim_plans}
+
+    def _ddl_type_of(name: str) -> str:
+        feature = features.get(name)
+        if feature:
+            output_type = str(feature.get("output_type") or "")
+            if output_type and output_type != "Unknown":
+                return sql_dialect.ddl_type(output_type)
+            source_columns = feature.get("source_columns") or []
+            if source_columns:
+                first = source_columns[0]
+                owner = dim_alias_to_table.get(
+                    str(first.get("alias") or ""), str(first.get("alias") or "")
+                )
+                bare = str(first.get("column") or "")
+                physical = types_by_table.get(owner, {}).get(bare, "")
+                if physical:
+                    return sql_dialect.ddl_type(physical)
+        mapped = wide_forward.get(name)
+        if mapped:
+            owner, bare = mapped
+            physical = types_by_table.get(owner, {}).get(bare, "")
+            if physical:
+                return sql_dialect.ddl_type(physical)
+        return "TEXT"
+
+    ddl_inventory = [
+        name
+        for name in _outer_projection_names(wide, table_plans, dim_plans, user_id)
+        if name not in set(outer_except)
+    ]
+    for expression in outer_columns:
+        match = re.search(r"\bAS\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", expression)
+        if match:
+            ddl_inventory.append(match.group(1))
+    ddl_inventory = list(dict.fromkeys(ddl_inventory))
+    column_ddl = [
+        f"{current_profile().quote_ident(name)} {_ddl_type_of(name)}"
+        for name in ddl_inventory
+    ]
+
     aggregation_sql = _replace_blocks_outside_comments(
-        aggregation_sql, {AGGREGATION_BODY_BLOCK: body}
+        TEMPLATE_AGGREGATION.read_text(encoding="utf-8"),
+        {
+            MATERIALIZE_HEAD_BLOCK: _materialize_head_text(
+                "{{output_database}}.step2_2_wide_aggregated",
+                order_by=("<user_id>",),
+                settings=("allow_nullable_key = 1",),
+                column_ddl=column_ddl,
+            ),
+            AGGREGATION_BODY_BLOCK: body,
+        },
+    )
+    aggregation_sql = _replace_outside_comments(
+        aggregation_sql,
+        {"output_database": output_database, "user_id": user_id},
     )
 
     validation_sql = _replace_outside_comments(
@@ -1500,14 +1845,37 @@ def expand(
             "user_table": base_table,
         },
     )
+
+    profile = current_profile()
+    catalog = profile.catalog
+    name_col = catalog.column_name_column
+    count_all = profile.count_all()
+    expected_rows_sql = f"(SELECT {count_all} FROM {output_database}.step2_1_wide_joined)"
+    list_names_literal = ", ".join(f"'{name}'" for name in list_fields) or "'__no_list_fields__'"
     validation_sql = _replace_blocks_outside_comments(
         validation_sql,
         {
-            LIST_FIELD_NAMES_BLOCK: ", ".join(f"'{name}'" for name in list_fields),
+            "/*__COUNT_ALL__*/": count_all,
+            "/*__UNIQ_USER__*/": profile.count_distinct(user_id),
+            "/*__USER_KEY_UNIQUE__*/": f"{count_all} = {profile.count_distinct(user_id)}",
+            "/*__EXPECTED_ROWS__*/": expected_rows_sql,
+            "/*__ROW_COUNT_UNCHANGED__*/": f"{count_all} = {expected_rows_sql}",
+            "/*__LIST_LEAK_COUNT__*/": profile.count_if(
+                f"{name_col} IN ({LIST_FIELD_NAMES_BLOCK})"
+            ),
+            "/*__UNCONVERTED_COUNT__*/": profile.count_if(
+                f"{name_col} NOT IN ({LIST_FIELD_NAMES_BLOCK}) "
+                f"AND ({profile.residual_string_predicate(catalog.type_column)})"
+            ),
+            "/*__GEO_LEAK_COUNT__*/": profile.count_if(
+                f"{name_col} NOT LIKE '%_tier' AND ({GEO_MATCH_BLOCK})"
+            ),
+            LIST_FIELD_NAMES_BLOCK: list_names_literal,
             GEO_MATCH_BLOCK: _geo_match_sql(),
             ALLOWED_STRING_BLOCK: ", ".join(
                 f"'{name}'" for name in _allowed_string_columns(columns_by_table)
-            ),
+            )
+            or "'__no_passthrough_columns__'",
         },
     )
 
@@ -1530,6 +1898,7 @@ def expand(
                 "alias": item["alias"],
                 "columns": item["columns"],
                 "geo_columns": item["geo_columns"],
+                "drop_columns": item.get("drop_columns") or [],
                 "rows": item.get("rows"),
                 "row_limit": item.get("row_limit"),
             }
@@ -1557,9 +1926,15 @@ def expand(
                         "column": field_plan.column,
                         "delimiter": field_plan.delimiter,
                         "terms": [
-                            {"term": term, "suffix": slug}
+                            {
+                                "term": term,
+                                "suffix": slug,
+                                "output": safe(f"{item.table}_{field_plan.column}_term_{slug}"),
+                            }
                             for term, slug in field_plan.suffixes
                         ],
+                        "list_length": safe(f"{item.table}_{field_plan.column}_list_length"),
+                        "is_empty": safe(f"{item.table}_{field_plan.column}_is_empty"),
                     }
                     for field_plan in item.list_fields
                 ],
@@ -1596,24 +1971,13 @@ def expand(
 
 def _profile_for_wide(
     wide_column: str,
+    forward: dict[str, tuple[str, str]],
     base_table: str,
-    one_to_one: list[dict[str, Any]],
-    columns_by_table: dict[str, list[dict[str, str]]],
     profile_by_table: dict[str, dict[str, dict[str, Any]]],
 ) -> dict[str, Any] | None:
-    if wide_column in (profile_by_table.get(base_table) or {}):
-        return (profile_by_table.get(base_table) or {}).get(wide_column)
-    for table in one_to_one:
-        name = str(table.get("table_name") or "").strip()
-        if name == base_table or not name:
-            continue
-        prefix = f"{name}_"
-        if wide_column.startswith(prefix):
-            bare = wide_column[len(prefix) :]
-            record = (profile_by_table.get(name) or {}).get(bare)
-            if record is not None:
-                return record
-    return None
+    """Profile record of the physical column behind a wide spelling (forward map)."""
+    owner, bare = forward.get(wide_column, (base_table, wide_column))
+    return (profile_by_table.get(owner) or {}).get(bare)
 
 
 def _geo_columns(names: list[str]) -> list[str]:
@@ -1877,23 +2241,15 @@ _STRING_SAMPLE_CONDITION_SQL = (
 
 def _physical_owner(
     wide_column: str,
+    forward: dict[str, tuple[str, str]],
     base_table: str,
-    one_to_one: list[dict[str, Any]],
-    columns_by_table: dict[str, list[dict[str, str]]],
 ) -> tuple[str, str]:
-    """Map a wide-table spelling back to its physical ``(table, bare column)``."""
-    if wide_column in {column["name"] for column in columns_by_table.get(base_table, [])}:
-        return base_table, wide_column
-    for candidate in one_to_one:
-        name = str(candidate.get("table_name") or "").strip()
-        if not name or name == base_table:
-            continue
-        prefix = f"{name}_"
-        if wide_column.startswith(prefix):
-            bare = wide_column[len(prefix) :]
-            if bare in {column["name"] for column in columns_by_table.get(name, [])}:
-                return name, bare
-    return base_table, wide_column
+    """Map a wide-table spelling back to its physical ``(table, bare column)``.
+
+    Forward-map lookup only: prefix stripping (``wide[len(owner)+1:]``) breaks once the
+    identifier-length cap renames a wide column.
+    """
+    return forward.get(wide_column, (base_table, wide_column))
 
 
 def string_cast_candidates(
@@ -1924,6 +2280,7 @@ def string_cast_candidates(
     aliases = _user_key_columns(meta, schema)
     one_to_one, one_to_many, _dims = _classification_buckets(schema)
     wide = _wide_columns(schema, columns_by_table, meta)
+    wide_forward = _wide_forward_map(schema, columns_by_table, meta)
 
     list_field_table: dict[str, str] = {}
     for table_name, columns in profile_by_table.items():
@@ -1932,7 +2289,11 @@ def string_cast_candidates(
                 list_field_table[column_name] = table_name
 
     def wide_spelling(owner: str, column: str) -> str:
-        return column if owner == base_table else f"{owner}_{column}"
+        return (
+            column
+            if owner == base_table
+            else current_profile().safe_identifier(f"{owner}_{column}")
+        )
 
     list_spellings = {
         wide_spelling(list_field_table[field], field)
@@ -1966,7 +2327,7 @@ def string_cast_candidates(
         for column_plan in kept:
             if column_plan.kind != "low_card_string":
                 continue
-            wide_column = f"{name}_{column_plan.name}"
+            wide_column = current_profile().safe_identifier(f"{name}_{column_plan.name}")
             if wide_column in seen:
                 continue
             seen.add(wide_column)
@@ -1984,10 +2345,10 @@ def string_cast_candidates(
     for column in wide:
         if column in seen or column in list_spellings or column in geo:
             continue
-        record = _profile_for_wide(column, base_table, one_to_one, columns_by_table, profile_by_table)
+        record = _profile_for_wide(column, wide_forward, base_table, profile_by_table)
         if _classify_type(str((record or {}).get("data_type") or ""), policy) != "low_card_string":
             continue
-        owner, bare = _physical_owner(column, base_table, one_to_one, columns_by_table)
+        owner, bare = _physical_owner(column, wide_forward, base_table)
         candidates.append(
             {
                 "wide_column": column,
@@ -2017,23 +2378,23 @@ def build_string_sample_query(
         branches.append(
             "(\n"
             f"    SELECT {_quote(table)} AS source_table, {_quote(column)} AS source_column,\n"
-            "        count() AS n_sample,\n"
-            "        uniqExact(val) AS n_unique_sample,\n"
-            f"        countIf(match(trimBoth(val), {_quote(_NUMERIC_RE_SQL)})) AS n_numeric,\n"
-            "        countIf(position(val, ',') > 0) AS n_has_comma,\n"
-            "        countIf(parseDateTimeBestEffortOrNull(val) IS NOT NULL) AS n_datetime\n"
+            f"        {current_profile().count_all()} AS n_sample,\n"
+            f"        {current_profile().count_distinct('val')} AS n_unique_sample,\n"
+            f"        {current_profile().count_if(current_profile().regex_match(current_profile().trim('val'), _NUMERIC_RE_SQL))} AS n_numeric,\n"
+            f"        {current_profile().count_if(current_profile().position_of('val', ',') + ' > 0')} AS n_has_comma,\n"
+            f"        {current_profile().count_if(current_profile().parse_datetime('val') + ' IS NOT NULL')} AS n_datetime\n"
             "    FROM\n"
             "    (\n"
-            f"        SELECT toString(assumeNotNull({column})) AS val\n"
+            f"        SELECT {current_profile().string_cast_default(column)} AS val\n"
             f"        FROM {output_database}.{table}\n"
-            f"        WHERE {column} IS NOT NULL AND toString({column}) != ''\n"
+            f"        WHERE {column} IS NOT NULL AND {current_profile().string_cast(column)} != ''\n"
             f"        LIMIT {limit}\n"
-            "    )\n"
+            "    ) AS sample_src\n"
             ")"
         )
     if not branches:
         raise SystemExit("没有需要采样的 String 候选列；跳过本趟，finalize 无需 --string-plan。")
-    return "SELECT *\nFROM\n(\n" + "\nUNION ALL\n".join(branches) + "\n);"
+    return "SELECT *\nFROM\n(\n" + "\nUNION ALL\n".join(branches) + "\n) AS string_sample_union;"
 
 
 def string_cast_rule_from_sample(
@@ -2112,6 +2473,7 @@ def _term_branches(
     output_database = str(schema.get("output_database") or "").strip()
     base_table = str(schema.get("user_table") or "").strip()
     profile_by_table = _profile_by_table(dump)
+    accepted = _accepted_delimiters(schema)
     fetch = int(policy.get("term_fetch_limit") or 101)
 
     owner: dict[str, str] = {}
@@ -2128,7 +2490,7 @@ def _term_branches(
                 f"list_fields.txt 中的字段 {field_name} 在 step2_0_profile_dump.json 里找不到所属表"
             )
         record = (profile_by_table.get(table_name) or {}).get(field_name) or {}
-        delimiter = _delimiter_of(record.get("sample_values"))
+        delimiter = _delimiter_of(record, accepted)
         if not delimiter:
             continue
         if table_name == base_table:
@@ -2137,9 +2499,9 @@ def _term_branches(
             source = f"{output_database}.{table_name}"
         branches.append(
             f"(SELECT {_quote(table_name)} AS table_name, {_quote(field_name)} AS column_name, "
-            f"term, count() AS freq\n"
+            f"term, {current_profile().count_all()} AS freq\n"
             f"FROM {source}\n"
-            f"ARRAY JOIN splitByChar({_quote(delimiter)}, assumeNotNull({field_name})) AS term\n"
+            f"{current_profile().explode_terms(field_name, delimiter)}\n"
             f"WHERE term != ''\n"
             f"GROUP BY term\n"
             f"ORDER BY freq DESC\n"
@@ -2154,7 +2516,7 @@ def _term_query_from_branches(branches: list[str]) -> str:
             "list_fields.txt 中没有任何带 delimiter 的字段，无需查询词项频次；"
             "跳过本趟，直接运行 finalize（无需 --raw-terms）。"
         )
-    return "SELECT *\nFROM\n(\n" + "\nUNION ALL\n".join(branches) + "\n);"
+    return "SELECT *\nFROM\n(\n" + "\nUNION ALL\n".join(branches) + "\n) AS term_union;"
 
 
 def build_term_query(

@@ -20,6 +20,7 @@ disable-model-invocation: true
 |---|---|---|
 | `source_database` | 必填 | 只读源库 |
 | `output_database` | 必填 | 产物库 |
+| `warehouse` | 必填 | 仓方言（`clickhouse` / `mysql` …，取 `sql_dialect.SUPPORTED_DIALECTS`），传给 `materialize_scene.py --warehouse`；任务文本未指明时停下询问，**禁止默认值** |
 | `scene_name` | 必填 | 按下面的顺序从任务文本选出 `config/scenes/<scene_name>.yaml`，并传给 `semantic_download` |
 | `objective` | 必填 | 要优化的行为，用来匹配标签族 |
 | `target_entity` | 必填 | 要圈选的实体，写入 `entity_scope.target` |
@@ -43,7 +44,7 @@ mode 由 step1_0 判定，结果写入 plan：
 
 ## 顺序
 
-step1_0 一开始用上面选出的文件名运行 `python skill/user_sampling/scripts/materialize_scene.py --scene-name <scene_name>`。脚本按这个名字把对应 yaml 拷成工作区的 `scene.yaml`，并拷入 `data_source.md`。`semantic_download` 使用同一个文件名。文件里的 `scene_id` 只写入 plan。
+step1_0 一开始用上面选出的文件名运行 `python skill/user_sampling/scripts/materialize_scene.py --scene-name <scene_name> --warehouse <warehouse>`。`<warehouse>` 是任务参数指明的仓方言（**必填，无缺省**；任务文本没指明时停下向用户询问，猜错方言只会在仓执行时更晚、更贵地失败）。脚本按名字把对应 yaml 拷成工作区的 `scene.yaml`，并按 `--warehouse` 从仓 profile 物化 `data_source.json` 和 `data_source.md`。`semantic_download` 使用工作区 `scene.yaml` 里 `semantic_scene` 声明的名字；该字段缺省时用文件名。文件里的 `scene_id` 只写入 plan。
 
 | 步骤 | 文档 | 产物 |
 |---|---|---|
@@ -62,4 +63,4 @@ step1_0 一开始用上面选出的文件名运行 `python skill/user_sampling/s
 
 `step1_sample_stats.json` 记录查询得到的 `test_set_stats.train_overlap`。定稿条件是这个值为 0。
 
-receipt 登记 `step1_output_meta.json`、`step1_sample_stats.json`、`step1_test_users` 和全部同名交付表。表产物的 kind 和 URI 按 `data_source.md` 的 `<table_kind>`、`<uri_scheme>` 填写。
+receipt 登记 `step1_0_sampling_plan.json`、`step1_output_meta.json`、`step1_sample_stats.json`、`data_source.json`、`step1_test_users` 和全部同名交付表（见 `scripts/step1_5_finalize.md`）。表产物的 kind 和 URI 按 `data_source.md` 的 `<table_kind>`、`<uri_scheme>` 填写。

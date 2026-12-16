@@ -3,12 +3,12 @@
 -- 占位符由 step2_4_driver.py prepare 绑定，禁止手工替换。
 
 SELECT
-    count() AS n_rows,
-    uniqExact(<user_id>) AS n_users,
-    count() = uniqExact(<user_id>) AS user_key_unique,
-    countIf(<label> IS NULL OR toString(<label>) = '') AS n_label_missing,
-    countIf(toString(<label>) NOT IN ('0', '1')) AS n_label_invalid,
-    countIf(toString(<label>) = '1') AS n_pos,
-    countIf(toString(<label>) = '0') AS n_neg
+    /*__COUNT_ALL__*/ AS n_rows,
+    /*__UNIQ_USER__*/ AS n_users,
+    /*__USER_KEY_UNIQUE__*/ AS user_key_unique,
+    /*__LABEL_MISSING_COUNT__*/ AS n_label_missing,
+    /*__LABEL_INVALID_COUNT__*/ AS n_label_invalid,
+    /*__N_POS__*/ AS n_pos,
+    /*__N_NEG__*/ AS n_neg
 FROM {{output_database}}.step2_4_wide_userfiltered
 FORMAT JSON;

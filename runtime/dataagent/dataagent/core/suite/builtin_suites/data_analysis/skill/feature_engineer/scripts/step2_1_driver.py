@@ -23,9 +23,12 @@ from pathlib import Path
 from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+SUITE_ROOT = SCRIPTS_DIR.parents[2]
+for entry in (str(SCRIPTS_DIR), str(SUITE_ROOT)):
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
 
+import sql_dialect  # noqa: E402
 from step2_1_expand_sql import _assert_expanded, _non_comment_text, expand  # noqa: E402
 from step2_driver_common import (  # noqa: E402
     bind_placeholders,
@@ -63,23 +66,34 @@ def _prepare(args: argparse.Namespace) -> None:
     data_source = load_data_source(out_dir)
     merge_sql = bind_placeholders(merge_sql, data_source)
     validation_sql = bind_placeholders(validation_sql, data_source)
+    profile = sql_dialect.profile_from_data_source(data_source)
 
     out_merge = out_dir / MERGE_SQL
     _assert_expanded(out_merge, merge_sql)
-    out_merge.write_text(_non_comment_text(merge_sql).rstrip() + "\n", encoding="utf-8")
+    out_merge.write_text(
+        sql_dialect.normalize_collect_format(
+            _non_comment_text(merge_sql).rstrip() + "\n", profile
+        ),
+        encoding="utf-8",
+    )
     print(f"已写出 {out_merge}")
 
     out_validation = out_dir / VALIDATION_SQL
     _assert_expanded(out_validation, validation_sql)
-    out_validation.write_text(_non_comment_text(validation_sql).rstrip() + "\n", encoding="utf-8")
+    out_validation.write_text(
+        sql_dialect.normalize_collect_format(
+            _non_comment_text(validation_sql).rstrip() + "\n", profile
+        ),
+        encoding="utf-8",
+    )
     print(f"已写出 {out_validation}")
 
     leftovers = unbound_placeholders(validation_sql)
     if leftovers:
         print(
             f"警告：{VALIDATION_SQL} 仍有未绑定占位符 {leftovers}；"
-            "工作区缺 data_source.json，已回退套件 references/data_source.json；"
-            "仍有未绑定占位符，提交前需按 references/data_source.md 手工替换。",
+            "工作区 data_source.json 的 catalog 映射不完整（重新物化或从 Sampling "
+            "产物区复制完整副本），禁止手工替换占位符。",
             file=sys.stderr,
         )
 

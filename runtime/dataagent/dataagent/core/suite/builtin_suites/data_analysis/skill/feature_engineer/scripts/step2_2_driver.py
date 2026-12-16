@@ -41,6 +41,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from step2_2_expand_sql import (  # noqa: E402
     _assert_expanded,
+    current_profile,
     _load_policy,
     _non_comment_text,
     _read_json,
@@ -57,13 +58,19 @@ from step2_2_expand_sql import (  # noqa: E402
 )
 from step2_driver_common import (  # noqa: E402
     bind_placeholders,
+    split_materialize_statements,
     load_data_source,
     run_script,
     unbound_placeholders,
     write_manifest,
 )
+import sql_dialect  # noqa: E402
 
 MANIFEST = "step2_2_run.json"
+AGGREGATION_DROP_SQL = "step2_2_feature_aggregation_drop.sql"
+
+
+
 TERM_SQL = "step2_2_term_query_expanded.sql"
 AGGREGATION_SQL = "step2_2_feature_aggregation_expanded.sql"
 VALIDATION_SQL = "step2_2_validation_expanded.sql"
@@ -187,8 +194,8 @@ def _warn_unbound(path: str, text: str) -> None:
     if leftovers:
         print(
             f"警告：{path} 仍有未绑定占位符 {leftovers}；"
-            "工作区缺 data_source.json，已回退套件 references/data_source.json；"
-            "仍有未绑定占位符，提交前需按 references/data_source.md 手工替换。",
+            "工作区 data_source.json 的 catalog 映射不完整（重新物化或从 Sampling "
+            "产物区复制完整副本），禁止手工替换占位符。",
             file=sys.stderr,
         )
 
@@ -309,7 +316,16 @@ def _finalize(args: argparse.Namespace) -> None:
     dump = _read_json(args.dump)
     list_fields = _read_list_fields(args.list_fields)
     policy = _load_policy()
-    string_plan = _read_string_plan(args.string_plan)
+    string_plan_path = args.string_plan
+    if string_plan_path is None:
+        # 与 --raw-terms 的缺省行为对齐：工作区已有 string_cast_plan.txt 就自动采用，
+        # 消灭「忘带 --string-plan 导致 finalize 产出无 CAST 的旧 plan、gate 2k 打回重跑」
+        # 这一整圈试错。显式传参永远优先；不存在时按原语义跳过（2k 会兜底拦截）。
+        candidate = out_dir / STRING_PLAN
+        if candidate.is_file():
+            string_plan_path = candidate
+            print(f"未传 --string-plan，自动采用工作区 {candidate}")
+    string_plan = _read_string_plan(string_plan_path)
 
     raw_term_paths = list(args.raw_terms)
     if not raw_term_paths:
@@ -327,17 +343,40 @@ def _finalize(args: argparse.Namespace) -> None:
 
     out_aggregation = out_dir / AGGREGATION_SQL
     _assert_expanded(out_aggregation, aggregation_sql)
-    out_aggregation.write_text(
-        _non_comment_text(aggregation_sql).rstrip() + "\n", encoding="utf-8"
-    )
-    print(f"已写出 {out_aggregation}")
+    profile = current_profile()
+    aggregation_jobs: list[dict] = []
+    if profile.capabilities.create_or_replace:
+        out_aggregation.write_text(
+            _non_comment_text(aggregation_sql).rstrip() + "\n", encoding="utf-8"
+        )
+        print(f"已写出 {out_aggregation}")
+        aggregation_jobs = [
+            {"name": "step2_2_feature_aggregation", "command_file": AGGREGATION_SQL, "collect_as": None},
+        ]
+    else:
+        # 无 CREATE OR REPLACE 的仓：DROP 与 CTAS 拆成两条顺序命令。
+        drop_sql, create_sql = split_materialize_statements(
+            _non_comment_text(aggregation_sql)
+        )
+        out_drop = out_dir / AGGREGATION_DROP_SQL
+        out_drop.write_text(drop_sql, encoding="utf-8")
+        print(f"已写出 {out_drop}")
+        out_aggregation.write_text(create_sql, encoding="utf-8")
+        print(f"已写出 {out_aggregation}（仅 CREATE；DROP 已拆为独立前置命令）")
+        aggregation_jobs = [
+            {"name": "step2_2_feature_aggregation_drop", "command_file": AGGREGATION_DROP_SQL, "collect_as": None},
+            {"name": "step2_2_feature_aggregation", "command_file": AGGREGATION_SQL, "collect_as": None},
+        ]
     sidecar = _write_sha256(out_aggregation)
     print(f"已写出 {sidecar}")
 
     out_validation = out_dir / VALIDATION_SQL
     _assert_expanded(out_validation, validation_sql)
     out_validation.write_text(
-        _non_comment_text(validation_sql).rstrip() + "\n", encoding="utf-8"
+        sql_dialect.normalize_collect_format(
+            _non_comment_text(validation_sql).rstrip() + "\n", profile
+        ),
+        encoding="utf-8",
     )
     print(f"已写出 {out_validation}")
     _warn_unbound(VALIDATION_SQL, validation_sql)
@@ -347,14 +386,24 @@ def _finalize(args: argparse.Namespace) -> None:
     for index, part in enumerate(parts, start=1):
         split_name = f"step2_2_validation_{index}.sql"
         split_path = out_dir / split_name
-        split_path.write_text(_non_comment_text(part).rstrip() + "\n", encoding="utf-8")
+        split_path.write_text(
+            sql_dialect.normalize_collect_format(
+                _non_comment_text(part).rstrip() + "\n", profile
+            ),
+            encoding="utf-8",
+        )
         print(f"已写出 {split_path}")
         validation_files.append(split_name)
 
     combined = combine_validation_sql(parts)
     out_combined = out_dir / COMBINED_VALIDATION_SQL
     _assert_expanded(out_combined, combined)
-    out_combined.write_text(_non_comment_text(combined).rstrip() + "\n", encoding="utf-8")
+    out_combined.write_text(
+        sql_dialect.normalize_collect_format(
+            _non_comment_text(combined).rstrip() + "\n", profile
+        ),
+        encoding="utf-8",
+    )
     print(f"已写出 {out_combined}")
 
     out_plan = out_dir / PLAN
@@ -378,9 +427,7 @@ def _finalize(args: argparse.Namespace) -> None:
         out_dir,
         args,
         "finalize",
-        [
-            {"name": "step2_2_feature_aggregation", "command_file": AGGREGATION_SQL, "collect_as": None},
-        ],
+        aggregation_jobs,
         {
             "except_columns": result.plan["except_columns"],
             "list_fields": list_fields,
@@ -394,7 +441,10 @@ def _finalize(args: argparse.Namespace) -> None:
             },
             "save_note": (
                 SAVE_NOTE_HARD_RULES
-                + "CREATE 无 collect；validation 只提交 combined SELECT，"
+                + ("先提交 DROP 命令再提交 CREATE 命令；两者均无 collect；"
+                   if not profile.capabilities.create_or_replace
+                   else "CREATE 无 collect；")
+                + "validation 只提交 combined SELECT，"
                 f"save-collect 落到 {RAW_WIDE_STATS}。"
             ),
             "after_collect": _collect_guard(

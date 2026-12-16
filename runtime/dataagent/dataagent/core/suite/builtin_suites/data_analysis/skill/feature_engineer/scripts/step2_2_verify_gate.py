@@ -40,6 +40,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from step2_2_check_join_nesting import _strip_comments_and_literals, check_join_nesting  # noqa: E402
 from step2_2_expand_sql import (  # noqa: E402
     _aggregation_for,
+    current_profile,
     _classification_buckets,
     _classify_type,
     _key_validation,
@@ -59,7 +60,7 @@ DEFAULT_REPORT = Path("step2_2_feature_gate.json")
 DEFAULT_MARKER = Path("gate_data_verified_2_2.txt")
 
 GROUPS = (
-    ("2a", "结构：单条 CREATE / EXCEPT / 无诊断表"),
+    ("2a", "结构：单条 CREATE 单语句 / 无诊断表"),
     ("2b", "列名：代码区无中文字符"),
     ("2c", "列表二元展开：词项数与计划一致"),
     ("2d", "列表列：_list_length 与 _is_empty 成对"),
@@ -70,7 +71,7 @@ GROUPS = (
     ("2i", "JOIN 嵌套：每层 1 个 JOIN"),
     ("2j", "地理列：{col}_tier 存在且原列被 EXCEPT"),
     ("2k", "String CAST：1:N 派生 String 列已转换"),
-    ("2l", "用户键唯一：JOIN 右表 * 投影 EXCEPT(<user_id>)"),
+    ("2l", "用户键唯一：JOIN 右表投影不重复透传 <user_id>"),
 )
 
 
@@ -81,16 +82,20 @@ def _non_comment_sql(sql: str) -> str:
 
 def check_structure(sql: str, code: str) -> list[str]:
     errors: list[str] = []
+    profile = current_profile()
     creates = len(re.findall(r"CREATE\s+(?:OR\s+REPLACE\s+)?TABLE", code, re.IGNORECASE))
     if creates != 1:
         errors.append(f"必须恰好 1 条 CREATE 语句，实际 {creates}")
     statements = [part for part in code.split(";") if part.strip()]
     if len(statements) > 1:
         errors.append(f"必须恰好 1 条语句，实际 {len(statements)} 段以分号分隔的 SQL")
-    if "REPLACE TABLE" in code.upper() and "CREATE OR REPLACE TABLE" not in code.upper():
-        errors.append("CREATE 必须使用 CREATE OR REPLACE TABLE")
-    if "EXCEPT (" not in code:
-        errors.append("最外层 SELECT 缺少 EXCEPT(...) 子句")
+    if profile.capabilities.create_or_replace:
+        if "REPLACE TABLE" in code.upper() and "CREATE OR REPLACE TABLE" not in code.upper():
+            errors.append("CREATE 必须使用 CREATE OR REPLACE TABLE")
+        if "EXCEPT (" not in code:
+            errors.append("最外层 SELECT 缺少 EXCEPT(...) 子句")
+    # 无 EXCEPT 能力的仓（如 MySQL）走显式列清单投影：结构校验只看单 CREATE/单语句，
+    # 列排除的正确性由 2h/2l/2j 的计划级检查兜底。
     leftovers = BLOCK_RE.findall(code)
     if leftovers:
         errors.append(f"仍含未展开动态块：{', '.join(sorted(set(leftovers)))}")
@@ -124,7 +129,9 @@ def check_list_expansion(code: str, plan: dict[str, Any]) -> list[str]:
             list_fields.append(
                 {
                     "label": f"{entry['table']}.{field['column']}",
-                    "spelling": f"{entry['table']}_{field['column']}",
+                    "spelling": current_profile().safe_identifier(
+                        f"{entry['table']}_{field['column']}"
+                    ),
                     "terms": field.get("terms") or [],
                 }
             )
@@ -136,10 +143,21 @@ def check_list_expansion(code: str, plan: dict[str, Any]) -> list[str]:
                 "terms": field.get("terms") or [],
             }
         )
-    if list_fields and "splitByChar" not in code:
-        errors.append("存在列表字段，但 SQL 中没有任何 splitByChar 展开")
+    marker = current_profile().list_term_marker
+    if list_fields and marker not in code:
+        errors.append(f"存在列表字段，但 SQL 中没有任何 {marker} 展开")
     for field in list_fields:
-        expected = len(field["terms"])
+        terms = field.get("terms") or []
+        if terms and all("output" in entry for entry in terms):
+            # 精确名匹配：plan 记录了每个词项列的最终输出名（含标识符长度重命名）。
+            for entry in terms:
+                alias = str(entry["output"])
+                if f"AS {alias}" not in code:
+                    errors.append(
+                        f"{field['label']}：缺少词项列 {alias}（{entry.get('term')}）"
+                    )
+            continue
+        expected = len(terms)
         produced = len(re.findall(
             r"\bAS\s+" + re.escape(field["spelling"]) + r"_term_[A-Za-z0-9_]+\b", code
         ))
@@ -148,7 +166,7 @@ def check_list_expansion(code: str, plan: dict[str, Any]) -> list[str]:
                 f"{field['label']}：{field['spelling']}_term_* 产出 {produced} 列 "
                 f"≠ 计划词项数 {expected}"
             )
-        for entry in field["terms"]:
+        for entry in terms:
             alias = f"{field['spelling']}_term_{entry['suffix']}"
             if alias not in code:
                 errors.append(f"{field['label']}：缺少词项列 {alias}（{entry['term']}）")
@@ -160,16 +178,18 @@ def check_list_pairs(code: str, plan: dict[str, Any]) -> list[str]:
     pairs: list[tuple[str, str]] = []
     for field in plan.get("one_to_one_list_fields") or []:
         spelling = field["wide_column"]
-        pairs.append((spelling, spelling))
+        pairs.append((spelling, str(field.get("list_length") or f"{spelling}_list_length")))
+        pairs.append((spelling, str(field.get("is_empty") or f"{spelling}_is_empty")))
     for entry in plan.get("aggregations") or []:
         for field in entry.get("list_fields") or []:
-            spelling = f"{entry['table']}_{field['column']}"
-            pairs.append((spelling, spelling))
-    for table, spelling in pairs:
-        if f"{spelling}_list_length" not in code:
-            errors.append(f"{spelling}：缺少 {spelling}_list_length")
-        if f"{spelling}_is_empty" not in code:
-            errors.append(f"{spelling}：缺少 {spelling}_is_empty")
+            spelling = current_profile().safe_identifier(
+                f"{entry['table']}_{field['column']}"
+            )
+            pairs.append((spelling, str(field.get("list_length") or f"{spelling}_list_length")))
+            pairs.append((spelling, str(field.get("is_empty") or f"{spelling}_is_empty")))
+    for spelling, derived in pairs:
+        if derived not in code:
+            errors.append(f"{spelling}：缺少 {derived}")
     return errors
 
 
@@ -194,8 +214,10 @@ def check_one_to_many_coverage(
         entry = planned[table]
         if f"{entry['cte']} AS " not in code:
             errors.append(f"{table}：SQL 中找不到 CTE {entry['cte']} 的引用")
-        if f"count() AS {table}_row_count" not in code:
-            errors.append(f"{table}：缺少 {table}_row_count = count()")
+        row_count_name = current_profile().safe_identifier(f"{table}_row_count")
+        row_count_expr = f"{current_profile().count_all()} AS {row_count_name}"
+        if row_count_expr not in code:
+            errors.append(f"{table}：缺少 {row_count_name} 聚合计数")
 
     for table, entry in planned.items():
         reason_keys = set((policy.get("drop_reasons") or {}).keys())
@@ -297,7 +319,7 @@ def check_dimensions(code: str, plan: dict[str, Any], schema: dict[str, Any]) ->
     return errors
 
 
-def check_usid_uniqueness(code: str, plan: dict[str, Any]) -> list[str]:
+def check_user_key_uniqueness(code: str, plan: dict[str, Any]) -> list[str]:
     """Require EXCEPT(<user_id>) only for join-right stars that re-emit the user key.
 
     - Aggregation aliases always re-emit ``<user_id>`` → must ``EXCEPT (<user_id>)``.
@@ -306,7 +328,9 @@ def check_usid_uniqueness(code: str, plan: dict[str, Any]) -> list[str]:
     - Other ``alias.*`` projections that appear in SQL are not forced.
     Only validates projections that actually appear as ``, alias.*``.
     """
-    user_id = str(plan.get("user_id") or "usid").strip() or "usid"
+    user_id = str(plan.get("user_id") or "").strip()
+    if not user_id:
+        return ["plan 缺少 user_id，无法校验 EXCEPT 用户键"]
     agg_aliases = {
         str(item.get("alias") or "").strip()
         for item in (plan.get("aggregations") or [])
@@ -323,6 +347,22 @@ def check_usid_uniqueness(code: str, plan: dict[str, Any]) -> list[str]:
     required = agg_aliases | dim_aliases_needing_except
 
     errors: list[str] = []
+    if not current_profile().capabilities.except_select:
+        # 显式列清单仓：扫描投影行（非 JOIN/ON 行）确认右表投影没有裸透传 user_id；
+        # CTE 内的 AS <user_id> 定义不在此列。
+        for alias in sorted(required):
+            for line in code.splitlines():
+                stripped = line.strip()
+                if "JOIN" in stripped or stripped.upper().startswith("ON"):
+                    continue
+                if re.search(
+                    rf"\b{re.escape(alias)}\.(?:`?){re.escape(user_id)}(?:`?)(?=\s*[,\n]|$)",
+                    stripped,
+                ):
+                    errors.append(
+                        f"{alias} 投影包含裸 {user_id}（用户键会重复透传）：" + stripped[:120]
+                    )
+        return errors
     for match in re.finditer(
         r",\s*([A-Za-z_][A-Za-z0-9_]*)\.\*(?:\s+EXCEPT\s*\(([^)]*)\))?",
         code,
@@ -358,13 +398,23 @@ def check_residual_list_columns(code: str, plan: dict[str, Any]) -> list[str]:
     uses) is what catches a removed EXCEPT.
     """
     errors: list[str] = []
-    except_groups = re.findall(r"EXCEPT\s*\(([^)]*)\)", code)
-    excepted = {
-        token.strip().strip("`")
-        for group in except_groups
-        for token in group.split(",")
-        if token.strip()
-    }
+    profile = current_profile()
+    excepted: set[str] = set()
+    if profile.capabilities.except_select:
+        except_groups = re.findall(r"EXCEPT\s*\(([^)]*)\)", code)
+        excepted = {
+            token.strip().strip("`")
+            for group in except_groups
+            for token in group.split(",")
+            if token.strip()
+        }
+    else:
+        # 显式列清单仓：列表原列被排除的事实记录在计划的 except_columns 里
+        #（生成器在显式投影时按该清单剔除），计划级核对与 SQL 级 EXCEPT 扫描等价。
+        excepted = {
+            str(name).strip().strip("`")
+            for name in (plan.get("except_columns") or [])
+        }
 
     for field in plan.get("one_to_one_list_fields") or []:
         spelling = str(field["wide_column"])
@@ -415,11 +465,19 @@ def check_string_casts(code: str, plan: dict[str, Any]) -> list[str]:
     for column in plan.get("unconverted_required_casts") or []:
         errors.append(
             f"1:N 派生 String 列 {column} 未转换：宽表会残留 String 并触发高基数门禁。"
-            "按 step2_2_run.json 的 after_collect 跑 sample → string-plan，再带 --string-plan 重跑 finalize"
+            "补救链（在 step2_2 工作区按序执行，即 step2_2_run.json 的 after_collect 链）：\n"
+            "  1) step2_2_driver.py sample --schema schema_resolution.json --meta step1_output_meta.json "
+            "--dump step2_0_profile_dump.json --list-fields list_fields.txt\n"
+            "  2) 提交 step2_2_string_sample_expanded.sql 并 save-collect 到 raw_string_sample.json，然后\n"
+            "     step2_2_driver.py string-plan --schema schema_resolution.json --meta step1_output_meta.json "
+            "--dump step2_0_profile_dump.json --list-fields list_fields.txt "
+            "--raw-sample raw_string_sample.json\n"
+            "  3) 重跑 finalize（工作区已生成 string_cast_plan.txt 时无需 --string-plan，"
+            "驱动自动采用）→ 重提交 DROP+CREATE+combined 校验 → 重跑 gate"
         )
     for item in plan.get("cast_columns") or []:
         column = str(item.get("column") or "")
-        if column and f"EXCEPT" in code and column not in code:
+        if column and column not in code:
             errors.append(f"已声明的 CAST 列 {column} 未出现在 SQL 中")
     return errors
 
@@ -499,7 +557,7 @@ def main() -> None:
         "2i": check_join_nesting(sql),
         "2j": check_geo_columns(sql, code, plan),
         "2k": check_string_casts(code, plan),
-        "2l": check_usid_uniqueness(code, plan),
+        "2l": check_user_key_uniqueness(code, plan),
     }
     if validation_sql:
         checks["2a"] = checks["2a"] + check_validation_sql(validation_sql, validation_code, plan)

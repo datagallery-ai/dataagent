@@ -35,11 +35,18 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 import textwrap
 from pathlib import Path
 from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
+SUITE_ROOT = SCRIPTS_DIR.parents[2]
+if str(SUITE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SUITE_ROOT))
+
+import sql_dialect  # noqa: E402
+from step2_driver_common import load_data_source  # noqa: E402
 TEMPLATE_MERGE = SCRIPTS_DIR / "step2_1_join.sql"
 TEMPLATE_VALIDATION = SCRIPTS_DIR / "step2_1_validation.sql"
 
@@ -50,6 +57,20 @@ EXPECTED_COLUMNS_BLOCK = "/*__EXPECTED_COLUMNS_LITERAL__*/"
 
 ONE_TO_ONE = "1:1用户表"
 BASE_ALIAS = "u"
+
+_PROFILE: sql_dialect.WarehouseProfile | None = None
+
+
+def _profile() -> sql_dialect.WarehouseProfile:
+    """Resolve the warehouse profile from the workspace ``data_source.json``.
+
+    No silent fallback: a missing profile raises with the copy instruction instead of
+    rendering ClickHouse SQL against a non-ClickHouse warehouse.
+    """
+    global _PROFILE
+    if _PROFILE is None:
+        _PROFILE = sql_dialect.profile_from_data_source(load_data_source(Path(".")))
+    return _PROFILE
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _ANGLE_RE = re.compile(r"<([A-Za-z_][A-Za-z0-9_]*)>")
@@ -78,6 +99,23 @@ def _columns_by_table(meta: dict[str, Any]) -> dict[str, list[str]]:
             for col in (table.get("columns") or [])
             if isinstance(col, dict) and str(col.get("name") or "").strip()
         ]
+    return result
+
+
+def _types_by_table(meta: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """{table: {column: valueType}} — the DDL type source for the wide table."""
+    result: dict[str, dict[str, str]] = {}
+    for table in meta.get("tables") or []:
+        if not isinstance(table, dict):
+            continue
+        name = str(table.get("name") or "").strip()
+        if not name:
+            continue
+        result[name] = {
+            str(col.get("name") or "").strip(): str(col.get("valueType") or col.get("type") or "").strip()
+            for col in (table.get("columns") or [])
+            if isinstance(col, dict) and str(col.get("name") or "").strip()
+        }
     return result
 
 
@@ -191,36 +229,59 @@ def build_merge_body(
     base_table: str,
     user_id: str,
     rights: list[dict[str, Any]],
-) -> tuple[str, list[dict[str, Any]]]:
-    """Return ``(body_sql, joined_plan)`` where ``body_sql`` is the SELECT..FROM..JOIN."""
+    base_columns: list[str],
+) -> tuple[str, list[dict[str, Any]], list[tuple[str, str, str]]]:
+    """Return ``(body_sql, joined_plan, wide_map)``.
+
+    ``body_sql`` is the SELECT..FROM..JOIN; ``wide_map`` is one ``(owner_table, bare
+    column, wide spelling)`` triple per projected column — the authoritative forward
+    mapping (base verbatim, right tables prefixed, identifier-limit-safe on warehouses
+    that cap column-name length), so downstream never re-derives spelling by stripping
+    prefixes off the wide name.
+    """
     user_table_ref = f"{output_database}.{base_table}"
     if not rights:
-        return f"SELECT\n    {BASE_ALIAS}.*\nFROM {user_table_ref} AS {BASE_ALIAS}", []
+        left = _profile().select_star(BASE_ALIAS, all_columns=base_columns)
+        return (
+            f"SELECT\n    {left}\nFROM {user_table_ref} AS {BASE_ALIAS}",
+            [],
+            [(base_table, column, column) for column in base_columns],
+        )
 
     joined_plan: list[dict[str, Any]] = []
+    wide_map: list[tuple[str, str, str]] = [(base_table, column, column) for column in base_columns]
     sql = ""
     left_key = f"{BASE_ALIAS}.{user_id}"
+    accumulated = list(base_columns)
     for index, right in enumerate(rights, start=1):
         table = right["table"]
         key = right["user_key"]
         alias = f"t{index}"
         prefix = f"{table}_"
 
-        select_items: list[str] = [f"{BASE_ALIAS}.*" if index == 1 else f"j{index - 1}.*"]
+        left_star = _profile().select_star(
+            BASE_ALIAS if index == 1 else f"j{index - 1}", all_columns=accumulated
+        )
+        select_items: list[str] = [left_star]
         for column in right["columns"]:
             if column == key:
                 continue
-            select_items.append(f"{alias}.{column} AS {prefix}{column}")
+            wide = _profile().safe_identifier(prefix + column)
+            select_items.append(f"{alias}.{column} AS {wide}")
+            wide_map.append((table, column, wide))
+            accumulated.append(wide)
 
         from_expr = (
             f"{user_table_ref} AS {BASE_ALIAS}"
             if index == 1
             else f"(\n{textwrap.indent(sql, '    ')}\n) AS j{index - 1}"
         )
+
         sql = (
             "SELECT\n    "
             + ",\n    ".join(select_items)
-            + f"\nFROM {from_expr}\nLEFT JOIN {output_database}.{table} AS {alias} ON {left_key} = {alias}.{key}"
+            + f"\nFROM {from_expr}\nLEFT JOIN {output_database}.{table} AS {alias} "
+            f"ON {_profile().join_key_equality(left_key, f'{alias}.{key}')}"
         )
         left_key = f"j{index}.{user_id}"
         joined_plan.append(
@@ -229,11 +290,13 @@ def build_merge_body(
                 "alias": alias,
                 "user_key": key,
                 "prefix": prefix,
-                "select_columns": [f"{prefix}{col}" for col in right["columns"] if col != key],
-                "select_column_count": len([col for col in right["columns"] if col != key]),
+                "select_columns": [wide for owner, bare, wide in wide_map if owner == table],
+                "select_column_count": len(
+                    [column for column in right["columns"] if column != key]
+                ),
             }
         )
-    return sql, joined_plan
+    return sql, joined_plan, wide_map
 
 
 def _replace_outside_comments(template: str, replacements: dict[str, str]) -> str:
@@ -257,9 +320,17 @@ def _non_comment_text(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
 
 
-# Placeholders intentionally left for submit-time binding (per references/data_source.md), not
+# Placeholders intentionally left for submit-time binding (per the workspace data_source.md), not
 # expand-time: the warehouse's column-catalog table name.
-DEFERRED_PLACEHOLDERS = {"catalog_columns", "catalog_tables"}
+DEFERRED_PLACEHOLDERS = {
+    "catalog_columns",
+    "catalog_tables",
+    "catalog_db_expr",
+    "catalog_table_expr",
+    "catalog_name_expr",
+    "catalog_type_expr",
+    "catalog_position_expr",
+}
 
 
 def _assert_expanded(path: Path, text: str) -> None:
@@ -272,12 +343,6 @@ def _assert_expanded(path: Path, text: str) -> None:
     for match in _ANGLE_RE.finditer(active):
         if match.group(1) not in DEFERRED_PLACEHOLDERS:
             raise SystemExit(f"{path} 仍含未替换占位符 {match.group(0)}")
-
-
-def _sql_string_array(values: list[str]) -> str:
-    """Render a ClickHouse array-of-strings literal for inlining expected names."""
-    items = ", ".join("'" + str(value).replace("\\", "\\\\").replace("'", "''") + "'" for value in values)
-    return f"[{items}]"
 
 
 def expand(
@@ -308,26 +373,25 @@ def expand(
     if errors:
         raise SystemExit("step2_1 展开被阻塞：\n- " + "\n- ".join(errors))
 
-    body, joined_plan = build_merge_body(output_database, base_table, user_id, rights)
+    types_by_table = _types_by_table(meta)
+    body, joined_plan, wide_map = build_merge_body(
+        output_database, base_table, user_id, rights, base_columns
+    )
 
-    expected_columns = list(base_columns)
-    for right in joined_plan:
-        expected_columns.extend(right["select_columns"])
+    expected_columns = [wide for _owner, _bare, wide in wide_map]
+    column_ddl = [
+        f"{_profile().quote_ident(wide)} {sql_dialect.ddl_type(types_by_table.get(owner, {}).get(bare, ''))}"
+        for owner, bare, wide in wide_map
+    ]
 
-    # Wide-table spelling -> owning source table, plus a bare-name index.  Kept as the
-    # authoritative 1:1 column-spelling record for downstream diagnostics.
-    column_sources: dict[str, str] = {column: base_table for column in base_columns}
-    for right in joined_plan:
-        for column in right["select_columns"]:
-            column_sources[column] = right["table"]
+    # Wide-table spelling -> owning source table, built from the forward map (never by
+    # stripping the ``<table>_`` prefix off the wide name: identifier-limit renames make
+    # that reconstruction wrong). Kept as the authoritative 1:1 column-spelling record.
+    column_sources: dict[str, str] = {wide: owner for owner, _bare, wide in wide_map}
 
     bare_to_wide: dict[str, list[str]] = {}
-    for wide in expected_columns:
-        owner = column_sources.get(wide)
-        # Only right-table columns are prefixed; base columns stay verbatim, so a base
-        # column literally named ``<base_table>_x`` must not expose a bare ``x``.
-        if owner is not None and owner != base_table and wide.startswith(f"{owner}_"):
-            bare = wide[len(owner) + 1 :]
+    for owner, bare, wide in wide_map:
+        if owner != base_table:
             bare_to_wide.setdefault(bare, []).append(wide)
         bare_to_wide.setdefault(wide, []).append(wide)
     ambiguous = sorted(bare for bare, wides in bare_to_wide.items() if len(wides) > 1)
@@ -339,8 +403,13 @@ def expand(
     one_to_one_tables = {base_table, *[item["table"] for item in joined_plan]}
     column_spellings: dict[str, dict[str, str]] = {}
     for table_name, columns in columns_by_table.items():
-        prefix = "" if table_name == base_table else f"{table_name}_"
-        column_spellings[table_name] = {column: f"{prefix}{column}" for column in columns}
+        if table_name == base_table:
+            column_spellings[table_name] = {column: column for column in columns}
+        else:
+            column_spellings[table_name] = {
+                column: _profile().safe_identifier(f"{table_name}_{column}")
+                for column in columns
+            }
 
     common = {
         "output_database": output_database,
@@ -348,13 +417,46 @@ def expand(
         "user_table": base_table,
         "expected_columns_literal": EXPECTED_COLUMNS_BLOCK,
     }
-    merge_sql = _replace_outside_comments(TEMPLATE_MERGE.read_text(encoding="utf-8"), common)
-    merge_sql = merge_sql.replace(MERGE_BODY_BLOCK, body)
+    profile = _profile()
 
+    # 方言块先注入、占位符替换随后：块值里的 {{output_database}} / <user_id>
+    # 由 common 替换循环绑定。
+    merge_sql = TEMPLATE_MERGE.read_text(encoding="utf-8")
+    merge_sql = merge_sql.replace(MERGE_BODY_BLOCK, body)
+    merge_sql = merge_sql.replace(
+        "/*__MATERIALIZE_HEAD__*/",
+        profile.materialize_head_text(
+            "{{output_database}}.step2_1_wide_joined",
+            order_by=("<user_id>",),
+            column_ddl=column_ddl,
+        ),
+    )
+    merge_sql = _replace_outside_comments(merge_sql, common)
+
+    recon = profile.column_reconciliation_sql(
+        output_database, "step2_1_wide_joined", expected_columns
+    )
+    count_all = profile.count_all()
     validation_sql = _replace_outside_comments(
         TEMPLATE_VALIDATION.read_text(encoding="utf-8"), common
     )
-    validation_sql = validation_sql.replace(EXPECTED_COLUMNS_BLOCK, _sql_string_array(expected_columns))
+    validation_sql = validation_sql.replace(EXPECTED_COLUMNS_BLOCK, "")
+    validation_sql = validation_sql.replace("/*__COUNT_ALL__*/", count_all)
+    validation_sql = validation_sql.replace(
+        "/*__UNIQ_USER__*/", profile.count_distinct(user_id)
+    )
+    validation_sql = validation_sql.replace(
+        "/*__USER_KEY_UNIQUE__*/",
+        f"{count_all} = {profile.count_distinct(user_id)}",
+    )
+    validation_sql = validation_sql.replace(
+        "/*__ROW_COUNT_UNCHANGED__*/",
+        f"{count_all} = (SELECT {count_all} FROM {output_database}.{base_table})",
+    )
+    validation_sql = validation_sql.replace(
+        "/*__EXPECTED_COLUMN_COUNT__*/", str(len(expected_columns))
+    )
+    validation_sql = validation_sql.replace("/*__COLUMN_RECON__*/", recon)
 
     plan = {
         "output_table": "step2_1_wide_joined",
@@ -396,7 +498,13 @@ def main() -> None:
 
     out_validation = args.out_dir / "step2_1_validation_expanded.sql"
     _assert_expanded(out_validation, validation_sql)
-    out_validation.write_text(_non_comment_text(validation_sql).rstrip() + "\n", encoding="utf-8")
+
+    out_validation.write_text(
+        sql_dialect.normalize_collect_format(
+            _non_comment_text(validation_sql).rstrip() + "\n", _profile()
+        ),
+        encoding="utf-8",
+    )
     print(f"已写出 {out_validation}")
 
     out_plan = args.out_dir / "step2_1_merge_plan.json"

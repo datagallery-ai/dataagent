@@ -8,15 +8,15 @@ disable-model-invocation: true
 
 # Feature Engineering Pipeline（step2_0 → step2_5）
 
-输入：采样阶段传来的 `step1_output_meta.json` + `step1_sample_stats.json` + 全部交付表（output_database 内与源表同名）。
+输入：从 Sampling 阶段产物区复制 `step1_0_sampling_plan.json`（user_id / user_table / user_key 的机器可读权威来源）+ `step1_output_meta.json` + `step1_sample_stats.json` + `data_source.json`（仓 profile：驱动脚本与门禁靠它选择方言，**缺失会直接报障退出，没有任何默认方言兜底**）+ 全部交付表（output_database 内与源表同名）。
 输出：`step2_4_wide_userfiltered.csv`（模型唯一训练数据）、`step2_2_deployment_feature_contract.json`
 （供 NL2SQL 在全量源表上确定性回放特征）以及各阶段分析产物。
 
 **路径**：`read_file` 与 bash 一律使用 `skill/feature-engineer/scripts/...` 与 `skill/feature-engineer/references/...`。禁止裸写 `scripts/...` 或 `references/...`，禁止写成 `skill/feature_engineer/...`。
 
-具体表名、列名、地理列模式只写在 `skill/feature-engineer/references/scene.yaml`。`skill/feature-engineer/scripts/*.sql` 与全部命令只用占位符（`<user_table>`、`<user_id>`、`<list_col>` 等）。地理列门禁通过 `skill/feature-engineer/scripts/step2_2_city_tier_sql.py` 读取该配置并展开；禁止直接读 `scene.yaml`，禁止把场景表名/列名写进 SQL 模板或其它脚本。
+场景事实（表名、列名、地理列模式）不落在 FE skill 内：step1 把工作区 `scene.yaml`（由 `config/scenes/<scene>.yaml` 物化）的关键事实收进 `step1_sample_stats.json` 的 `scene_binding` 段，`step2_0_0` 再写入 `schema_resolution.json`，全流水线只认这一份。`skill/feature-engineer/scripts/*.sql` 与全部命令只用占位符（`<user_table>`、`<user_id>`、`<list_col>` 等）。地理列门禁通过 `skill/feature-engineer/scripts/step2_2_city_tier_sql.py` 按 `scene_binding.geo_columns` 展开（无 scene_binding 时用通用城市列默认值）；禁止把场景表名/列名写进 SQL 模板或其它脚本。
 
-`<catalog_columns>` / `<catalog_tables>` 由 step2_0/2_1/2_3 的驱动脚本按 `skill/feature-engineer/references/data_source.json` 自动绑定，**不要手工替换**；其余占位符按工作区画像结果与 step1 交接产物绑定。换仓规则见 `skill/feature-engineer/references/data_source.md`。
+`<catalog_columns>` / `<catalog_tables>` / `<catalog_db_expr>` 等仓占位符由 step2_0/2_1/2_3 的驱动脚本按工作区 `data_source.json`（从 Sampling 阶段产物区复制，含当前任务仓方言）自动绑定。**不要手工替换**；工作区缺 `data_source.json` 时脚本直接报障（先回 Sampling 产物区复制，或重跑 `materialize_scene.py --warehouse`），**禁止**在缺 profile 时按任何默认方言生成 SQL。其余占位符按工作区画像结果与 step1 交接产物绑定。换仓不修改任何文件——任务启动时给 `materialize_scene.py --warehouse` 传对应方言即可。
 
 ## 数据操作规则
 
@@ -99,7 +99,7 @@ python skill/feature-engineer/scripts/step2_driver_common.py save-collect \
 | step2_4 | `step2_4_wide_userfiltered` | `gate_data_verified_2_4.txt`、`step2_4_user_filter_report.json`、**`step2_4_wide_userfiltered.csv`** | `prepare` → 建表 / stats / columns / count → `gate` → `export-plan --batch-size 999` → `save-collect --batch` → `append-csv` → `step2_5_driver.py validate-contract` |
 | step2_5 | — | **`receipt.json`** | **`step2_5_driver.py finalize`**（semantic-tail 自动串联 → validate-contract → receipt → verify-all） |
 
-每文件一条 SQL，建表 `CREATE OR REPLACE TABLE ... AS SELECT`，校验 `SELECT`。模板里的 `{{output_database}}` 与 `<...>` 占位符由展开脚本或工作区产物绑定，提交前不得残留未绑定占位符。后续 step2_1 ~ step2_5 使用最终版 `schema_resolution.json`。
+每文件一条提交单元：建表 + `AS SELECT`（仓支持 CREATE OR REPLACE 时一条语句；不支持时为前置 `DROP TABLE IF EXISTS` + 建表两条 job，由驱动自动拆分；MySQL 宽表建表带显式列 DDL 以满足行宽上限），校验 `SELECT`。模板里的 `{{output_database}}` 与 `<...>` 占位符由展开脚本或工作区产物绑定，提交前不得残留未绑定占位符。后续 step2_1 ~ step2_5 使用最终版 `schema_resolution.json`。
 
 ---
 
@@ -117,7 +117,8 @@ python skill/feature-engineer/scripts/step2_driver_common.py save-collect \
 # 1. prepare：构建骨架 + 生成 system.columns 描述查询（job=step2_0_describe_columns，
 #    collect_as=raw_describe_columns.json）
 python skill/feature-engineer/scripts/step2_0_driver.py prepare \
-  --meta step1_output_meta.json --stats step1_sample_stats.json --schema schema_resolution.json
+  --meta step1_output_meta.json --stats step1_sample_stats.json \
+  --plan step1_0_sampling_plan.json --schema schema_resolution.json
 
 # 2. 按清单 submit describe → poll → collect → save-collect 落盘为 raw_describe_columns.json
 
@@ -147,7 +148,7 @@ python skill/feature-engineer/scripts/step2_0_driver.py gate \
 
 ### step2_0_0 / step2_0_1：骨架、描述与画像 SQL
 
-`prepare` 产出 `schema_resolution.json` 骨架（`source_tables` 含 `table_type` / `user_key`、`user_table`、`user_id`、`label`、`age`、`gender`、`user_id_columns`）与描述查询 `step2_0_1_describe_columns_expanded.sql`（建 `step2_0_describe_columns`）。
+`prepare` 产出 `schema_resolution.json` 骨架（`source_tables` 含 `table_type` / `user_key`、`user_table`、`user_id`、`label`、`age`、`gender`、`user_id_columns`；角色优先取 `--plan` 传入的采样计划权威键——`keys.user_key` / `sampling_sources.user_table`，别名匹配仅作兜底）与描述查询 `step2_0_1_describe_columns_expanded.sql`（建 `step2_0_describe_columns`）。角色解析失败时**不落盘** schema_resolution.json，按报错回到 step1_5 / 复制 plan 后重跑。
 
 `purge` 消费 `raw_describe_columns.json`：
 
@@ -223,7 +224,7 @@ python skill/feature-engineer/scripts/step2_1_driver.py gate \
 > ⛔ **step2_2 全流程脚本化**：1:N 聚合函数、列表二元展开、列名后缀、丢弃判定、EXCEPT/CAST、部署契约全部由固定脚本按 `skill/feature-engineer/references/aggregation_policy.json` 生成。**禁止手写 CTE、禁止自选聚合函数、禁止手写契约。**
 
 > **🎯 特征加工下沉边界**：只有 **1:N 表**的最终特征在聚合 CTE 内部一次生成（非列表列聚合 + 列表二元展开/长度/空标记 + `_row_count`），CTE 之后只做拼接。以下三类**不进 CTE**，留在最外层（或维度 CROSS JOIN 层）：
-> - **1:1 表列表字段**：1:1 表已由 step2_1 拍平进 `step2_1_wide_joined` → 最外层直接 `has(splitByChar(...))`，**无 `max()`**
+> - **1:1 表列表字段**：1:1 表已由 step2_1 拍平进 `step2_1_wide_joined` → 最外层直接按分隔符判定词项命中（`term_indicator` 原语），**无 `max()`**
 > - **地理分级 `{col}_tier`**：基表列在最外层生成；维度表列在各自 CROSS JOIN 层生成（逐层 scrub 原列）
 > - **残留 String 采样 CAST**：读 `string_cast_plan.txt`，落最外层
 >
@@ -261,7 +262,7 @@ python skill/feature-engineer/scripts/step2_2_driver.py prepare \
 ### 关键规则
 
 - **聚合函数按 policy 查表，禁止自选**：类型 → 聚合函数与丢弃判定只写在 `skill/feature-engineer/references/aggregation_policy.json`（数值 `sum`+缺省填 0，日期/布尔/低基数字符串 `max`+保留 NULL；`term_query_batch_size` / `dimension_row_limit_threshold` 同此文件）。**不得自行选择聚合函数**，也不得在 SQL 模板或门禁里另写阈值。
-- **列名禁止中文**：所有新列名只允许 `[A-Za-z0-9_]`；中文词项一律转拼音，如 `_term_rexue`。中文只作为 `has(splitByChar(...), '中文')` 的字符串参数。
+- **列名禁止中文**：所有新列名只允许 `[A-Za-z0-9_]`；中文词项一律转拼音，如 `_term_rexue`。中文只作为词项命中判定的字符串参数。
 - **GROUP BY**：`<warehouse>` 要求 `GROUP BY` 直接引用原生列名，**禁止 `GROUP BY toString(col)` 等函数包装**。
 - **缺失值（1:N 聚合层）**：数值聚合 `sum` 无行时落 0（`fill`）；日期/布尔/字符串 `max` 保留 NULL。非聚合透传列仍保留原始 NULL，**不得用 0/均值/空字符串填充**。
 - **ID 守卫**：`n_unique / total_rows ≥ 0.9` 的列（如行级唯一时间戳、UUID）判为标识符并丢弃（reason `identifier_like`），不得产出 `sum(order_id)` 这类特征；丢弃列及 reason 记录在 `step2_2_feature_plan.json`。
@@ -326,7 +327,7 @@ python skill/feature-engineer/scripts/step2_3_driver.py prepare \
 
 **执行时机**：整段 step2_3b 在 **step2_3 全部 todo（含校验）通过之后**、step2_4 之前一次性执行（`generate` → 提交建表/校验 → `gate`）；CSV 导出之后的入选门槛与契约合并由 `step2_5_driver.py finalize` **自动串联**。流水线保持纯线性，不需要跨阶段记忆「什么可以先做」。
 
-> ⛔ **参数来源硬约束**：`generate` 的 `--output-db` / `--target-game` **缺省由脚本自动绑定权威来源**——`--output-db` 取 `schema_resolution.json` 的 `output_database`（与整条 FE 流水线同源），`--target-game` 取采样交接 `step1_sample_stats.json` 的 `target_game`（采样阶段记录的任务参数，与 NL2SQL 渲染同源）；显式传参优先（任务参数原文与上述来源不一致时，以原文为准并显式传参覆盖）。所有来源都拿不到时脚本**立即停止**并在 receipt 写阻塞原因；**禁止**从配置样例的注释/描述、skill 目录残留文件或 `<warehouse>` 数据库清单中猜测、代用目标游戏名或输出库。
+> ⛔ **参数来源硬约束**：`generate` 的 `--output-db` / `--target-entity` **缺省由脚本自动绑定权威来源**——`--output-db` 取 `schema_resolution.json` 的 `output_database`（与整条 FE 流水线同源），`--target-entity` 取采样交接 `step1_sample_stats.json` 的 `entity_scope.target`（采样阶段记录的任务参数，与 NL2SQL 渲染同源）；显式传参优先（任务参数原文与上述来源不一致时，以原文为准并显式传参覆盖）。所有来源都拿不到时脚本**立即停止**并在 receipt 写阻塞原因；**禁止**从配置样例的注释/描述、skill 目录残留文件或 `<warehouse>` 数据库清单中猜测、代用目标实体名或输出库。
 
 **执行流程**：
 
@@ -339,7 +340,7 @@ python skill/feature-engineer/scripts/step2_3b_semantic_features.py generate \
   --out-dir .
 ```
 
-   `--output-db` / `--target-game` / `--user-id` 均可省略（自动绑定，见硬约束）。
+   `--output-db` / `--target-entity` / `--user-id` 均可省略（自动绑定，见硬约束）。
 
    产出 5 个文件 + 提交清单：`semantic_apply.json`（启用特征与配置摘要）、`step2_3b_semantic_features.sql`（整条 CREATE，嵌套 1-JOIN-per-layer）、`step2_3b_validation.sql`（校验 SELECT）、`step2_3b_contract_fragment.json`（契约片段）、`step2_3b_semantic_features.md`（特征文档）、`step2_3b_run.json`。
 
@@ -354,7 +355,7 @@ python skill/feature-engineer/scripts/step2_3b_semantic_features.py gate \
 
 3. **step2_4 输入自动切换**：`step2_4_driver.py prepare` 检测到 `progress_step2_3b.txt` 时自动把输入宽表绑定为 `step2_3b_wide_semantic`（否则 `step2_3_wide_cleaned`）；行过滤与列对账逻辑不变，**不需要手工替换任何 SQL**。
 
-4. **Spearman 入选门槛 + 契约合并（自动）**：CSV 导出后**无需手工执行**——`step2_5_driver.py finalize` 检测到 `progress_step2_3b.txt` + 已导出 CSV + 未跑门槛时，自动依次执行 `spearman-gate` → `merge-contract` 再进入 validate-contract；已跑过的步骤自动跳过（幂等，重试/重跑 finalize 不会重做）。门槛语义：对每个 `sem_` 列算它与全部老数值特征列的平均秩 Spearman，max|ρ| 超阈值即剔除（只判「是否与老特征重复」，不判「有没有用」；常数/样本不足视为通过），细节见自动产出的 `step2_3b_gate_report.md`。**门槛后的 CSV 即模型唯一训练数据。** `merge-contract` 把门槛后的片段原子合并进 `step2_2_deployment_feature_contract.json`（冲突报错；合并摘除旧 `validation` 段，finalize 会自动重跑校验器；`sem_*` 特征使用运行时参数 `{{target_game}}`）。手工命令仅用于诊断：
+4. **Spearman 入选门槛 + 契约合并（自动）**：CSV 导出后**无需手工执行**——`step2_5_driver.py finalize` 检测到 `progress_step2_3b.txt` + 已导出 CSV + 未跑门槛时，自动依次执行 `spearman-gate` → `merge-contract` 再进入 validate-contract；已跑过的步骤自动跳过（幂等，重试/重跑 finalize 不会重做）。门槛语义：对每个 `sem_` 列算它与全部老数值特征列的平均秩 Spearman，max|ρ| 超阈值即剔除（只判「是否与老特征重复」，不判「有没有用」；常数/样本不足视为通过），细节见自动产出的 `step2_3b_gate_report.md`。**门槛后的 CSV 即模型唯一训练数据。** `merge-contract` 把门槛后的片段原子合并进 `step2_2_deployment_feature_contract.json`（冲突报错；合并摘除旧 `validation` 段，finalize 会自动重跑校验器；`sem_*` 特征使用运行时参数 `{{target_entity}}`）。手工命令仅用于诊断：
 
 ```bash
 python skill/feature-engineer/scripts/step2_3b_semantic_features.py spearman-gate --out-dir .

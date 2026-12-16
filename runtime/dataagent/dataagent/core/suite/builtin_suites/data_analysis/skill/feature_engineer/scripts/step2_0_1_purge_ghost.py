@@ -3,8 +3,10 @@
 
 Pure local JSON processing: never connects to a warehouse. Two sub-commands:
 
-  * ``gen``   -- emit a ClickHouse ``system.columns`` describe query from
-    ``schema_resolution.json`` so the Agent can submit + collect it.
+  * ``gen``   -- emit a warehouse catalog describe query (per the current
+    ``data_source.json`` profile: CH ``system.columns`` / MySQL
+    ``information_schema.columns``) from ``schema_resolution.json`` so the Agent can
+    submit + collect it.
   * ``purge`` -- parse the describe payload, drop ghost columns from meta in place
     (backing up ``<meta文件名>.orig.json`` only when ghosts exist), record a
     ``ghost_columns`` audit list on schema, and rebuild ``schema.tables`` physical
@@ -67,6 +69,24 @@ def _output_database(schema: dict[str, Any]) -> str:
     )
 
 
+SCRIPTS_DIR = Path(__file__).resolve().parent
+SUITE_ROOT = SCRIPTS_DIR.parents[2]
+if str(SUITE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SUITE_ROOT))
+
+import sql_dialect  # noqa: E402
+from step2_driver_common import load_data_source  # noqa: E402
+
+_PROFILE: sql_dialect.WarehouseProfile | None = None
+
+
+def current_profile() -> sql_dialect.WarehouseProfile:
+    global _PROFILE
+    if _PROFILE is None:
+        _PROFILE = sql_dialect.profile_from_data_source(load_data_source(Path(".")))
+    return _PROFILE
+
+
 def build_describe_sql(schema: dict[str, Any]) -> str:
     tables = _source_table_names(schema)
     if not tables:
@@ -74,11 +94,14 @@ def build_describe_sql(schema: dict[str, Any]) -> str:
     database = _output_database(schema)
     in_list = ", ".join(_quote(name) for name in tables)
     # First line must be SELECT; no FORMAT JSON; ORDER BY table, name.
+    catalog = current_profile().catalog
     return (
-        "SELECT database, table, name, type\n"
-        "FROM system.columns\n"
-        f"WHERE database = {_quote(database)} AND table IN ({in_list})\n"
-        "ORDER BY table, name\n"
+        f"SELECT {catalog.database_column}, {catalog.column_table_column}, "
+        f"{catalog.column_name_column}, {catalog.type_column}\n"
+        f"FROM {catalog.columns}\n"
+        f"WHERE {catalog.database_column} = {_quote(database)} "
+        f"AND {catalog.column_table_column} IN ({in_list})\n"
+        f"ORDER BY {catalog.column_table_column}, {catalog.column_name_column}\n"
     )
 
 
@@ -181,10 +204,27 @@ def _walk_column_rows(node: Any) -> list[dict[str, Any]]:
     return found
 
 
+def _pick_key(row: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    """Case-insensitive key lookup.
+
+    CH 的 DESCRIBE 行是小写键（table/name/type），MySQL information_schema 返回
+    大写键（TABLE_NAME/COLUMN_NAME/DATA_TYPE）——按键名小写归一后再匹配，
+    否则 MySQL payload 解析出 0 条记录。
+    """
+    for key in keys:
+        if key in row:
+            return row[key]
+    lowered = {str(key).lower(): value for key, value in row.items() if isinstance(key, str)}
+    for key in keys:
+        if key in lowered:
+            return lowered[key]
+    return None
+
+
 def _normalize_column_record(row: dict[str, Any]) -> dict[str, str] | None:
-    table = str(row.get("table") or row.get("table_name") or "").strip()
-    name = str(row.get("name") or row.get("column") or row.get("column_name") or "").strip()
-    col_type = str(row.get("type") or row.get("data_type") or "").strip()
+    table = str(_pick_key(row, ("table", "table_name")) or "").strip()
+    name = str(_pick_key(row, ("name", "column", "column_name")) or "").strip()
+    col_type = str(_pick_key(row, ("type", "data_type")) or "").strip()
     if not table or not name:
         return None
     return {"table": table, "name": name, "type": col_type or "Unknown"}
@@ -347,7 +387,8 @@ def purge(
     if not records:
         raise SystemExit(
             "describe payload 解析出 0 条列记录；勿把「无记录」当成「无幽灵列」。"
-            "请确认 collect 落盘了 system.columns 的结果后再重跑 purge。"
+            "请确认 collect 落盘了仓列目录（CH system.columns / MySQL information_schema.columns）"
+            "的查询结果后再重跑 purge。"
         )
 
     meta = _read_json(meta_path)

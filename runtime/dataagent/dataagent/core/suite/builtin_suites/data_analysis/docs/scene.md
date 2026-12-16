@@ -1,6 +1,6 @@
 # 场景绑定
 
-每个场景一份配置，放在 `config/scenes/<scene_name>.yaml`。文件名去掉扩展名就是 `semantic_download` 的 `scene_name`。`materialize_scene.py` 按这个名字把对应文件拷成工作区里的 `scene.yaml`。Skill 和逻辑 SQL 使用占位符，执行时用这份配置里的名字替换。文件中的 `scene_id` 写入采样 plan。
+每个场景一份配置，放在 `config/scenes/<scene_name>.yaml`。`semantic_scene` 字段是语义服务侧的场景名（缺省回落到文件名去掉扩展名）。`materialize_scene.py` 按文件名把对应文件拷成工作区里的 `scene.yaml`。Skill 和逻辑 SQL 使用占位符，执行时用这份配置里的名字替换。文件中的 `scene_id` 写入采样 plan。
 
 | 配置 | 进入采样后的位置 |
 |---|---|

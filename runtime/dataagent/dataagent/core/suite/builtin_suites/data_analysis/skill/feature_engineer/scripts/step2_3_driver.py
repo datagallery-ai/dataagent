@@ -28,14 +28,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+SUITE_ROOT = SCRIPTS_DIR.parents[2]
+for entry in (str(SCRIPTS_DIR), str(SUITE_ROOT)):
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
 
+import sql_dialect  # noqa: E402
 from step2_3_expand_sql import (  # noqa: E402
     _assert_expanded,
     _non_comment_text,
     _read_json,
     _rows,
+    current_profile,
     _wide_columns,
     build_report_batches,
     expand,
@@ -45,16 +49,21 @@ from step2_driver_common import (  # noqa: E402
     check_collect,
     load_data_source,
     run_script,
+    split_materialize_statements,
     unbound_placeholders,
     write_manifest,
 )
 
 MANIFEST = "step2_3_run.json"
 REPORT_SQL = "step2_3_cleaning_report_expanded.sql"
+REPORT_DROP_SQL = "step2_3_cleaning_report_drop.sql"
+REPORT_BATCH_DROP_SQL = "step2_3_cleaning_report_expanded_batch_{index}_drop.sql"
 REPORT_COMBINE_SQL = "step2_3_cleaning_report_combine.sql"
+REPORT_COMBINE_DROP_SQL = "step2_3_cleaning_report_combine_drop.sql"
 COMBINED_SELECT_SQL = "step2_3_cleaning_report_combined_select.sql"
 REPORT_PAYLOADS_LIST = "cleaning_report_payloads.txt"
 CLEANING_SQL = "step2_3_feature_cleaning_expanded.sql"
+CLEANING_DROP_SQL = "step2_3_feature_cleaning_drop.sql"
 VALIDATION_SQL = "step2_3_validation_expanded.sql"
 PLAN = "step2_3_cleaning_plan.json"
 RAW_CLEANING_REPORT = "raw_cleaning_report.json"
@@ -83,15 +92,20 @@ def _warn_unbound(path: str, text: str) -> None:
     if leftovers:
         print(
             f"警告：{path} 仍有未绑定占位符 {leftovers}；"
-            "工作区缺 data_source.json，已回退套件 references/data_source.json；"
-            "仍有未绑定占位符，提交前需按 references/data_source.md 手工替换。",
+            "工作区 data_source.json 的 catalog 映射不完整（重新物化或从 Sampling "
+            "产物区复制完整副本），禁止手工替换占位符。",
             file=sys.stderr,
         )
 
 
 def _write_sql(path: Path, sql: str) -> None:
     _assert_expanded(path, sql)
-    path.write_text(_non_comment_text(sql).rstrip() + "\n", encoding="utf-8")
+    path.write_text(
+        sql_dialect.normalize_collect_format(
+            _non_comment_text(sql).rstrip() + "\n", current_profile()
+        ),
+        encoding="utf-8",
+    )
     print(f"已写出 {path}")
 
 
@@ -131,34 +145,69 @@ def _prepare(args: argparse.Namespace) -> None:
     columns = _read_columns(args.raw_columns)
     column_count = len(_wide_columns(columns))
     data_source = load_data_source(out_dir)
-    output_database = str(schema.get("output_database") or "{{output_database}}").strip()
+    output_database = str(schema.get("output_database") or "").strip()
 
     batches, combine = build_report_batches(columns, schema)
     jobs: list[dict] = []
     batched = combine is not None
+    create_or_replace = current_profile().capabilities.create_or_replace
     if batched:
         for index, batch_sql in enumerate(batches):
             command_file = f"step2_3_cleaning_report_expanded_batch_{index}.sql"
             name = f"step2_3_cleaning_report_batch_{index}"
             sql = bind_placeholders(batch_sql, data_source)
-            _write_sql(out_dir / command_file, sql)
-            _warn_unbound(command_file, sql)
-            jobs.append({"name": name, "command_file": command_file, "collect_as": None})
+            if create_or_replace:
+                _write_sql(out_dir / command_file, sql)
+                _warn_unbound(command_file, sql)
+                jobs.append({"name": name, "command_file": command_file, "collect_as": None})
+            else:
+                # 无 CREATE OR REPLACE 的仓：DROP 与 CTAS 拆成两条顺序命令
+                # （与 step2_2/step2_4 的拆分约定一致，一条命令一条语句）。
+                drop_sql, create_sql = split_materialize_statements(_non_comment_text(sql))
+                drop_file = REPORT_BATCH_DROP_SQL.format(index=index)
+                _write_sql(out_dir / drop_file, drop_sql)
+                _write_sql(out_dir / command_file, create_sql)
+                _warn_unbound(command_file, sql)
+                jobs.append(
+                    {"name": f"{name}_drop", "command_file": drop_file, "collect_as": None}
+                )
+                jobs.append({"name": name, "command_file": command_file, "collect_as": None})
     else:
         if len(batches) != 1:
             raise SystemExit(f"未拆批时期望恰好 1 条 SQL，实际 {len(batches)}")
         sql = bind_placeholders(batches[0], data_source)
-        _write_sql(out_dir / REPORT_SQL, sql)
-        _warn_unbound(REPORT_SQL, sql)
-        jobs.append(
-            {"name": "step2_3_cleaning_report", "command_file": REPORT_SQL, "collect_as": None}
-        )
+        if create_or_replace:
+            _write_sql(out_dir / REPORT_SQL, sql)
+            _warn_unbound(REPORT_SQL, sql)
+            jobs.append(
+                {"name": "step2_3_cleaning_report", "command_file": REPORT_SQL, "collect_as": None}
+            )
+        else:
+            drop_sql, create_sql = split_materialize_statements(_non_comment_text(sql))
+            _write_sql(out_dir / REPORT_DROP_SQL, drop_sql)
+            _write_sql(out_dir / REPORT_SQL, create_sql)
+            _warn_unbound(REPORT_SQL, sql)
+            jobs.append(
+                {"name": "step2_3_cleaning_report_drop", "command_file": REPORT_DROP_SQL, "collect_as": None}
+            )
+            jobs.append(
+                {"name": "step2_3_cleaning_report", "command_file": REPORT_SQL, "collect_as": None}
+            )
 
     combine_job = None
     if combine is not None:
         combine_sql = bind_placeholders(combine, data_source)
-        _write_sql(out_dir / REPORT_COMBINE_SQL, combine_sql)
-        _warn_unbound(REPORT_COMBINE_SQL, combine_sql)
+        if create_or_replace:
+            _write_sql(out_dir / REPORT_COMBINE_SQL, combine_sql)
+            _warn_unbound(REPORT_COMBINE_SQL, combine_sql)
+        else:
+            drop_sql, create_sql = split_materialize_statements(_non_comment_text(combine_sql))
+            _write_sql(out_dir / REPORT_COMBINE_DROP_SQL, drop_sql)
+            _write_sql(out_dir / REPORT_COMBINE_SQL, create_sql)
+            # DROP 前置命令进入 jobs 顺序清单（combine 本体仍是单条 CREATE）。
+            jobs.append(
+                {"name": "step2_3_cleaning_report_combine_drop", "command_file": REPORT_COMBINE_DROP_SQL, "collect_as": None}
+            )
         combine_job = {
             "name": "step2_3_cleaning_report_combine",
             "command_file": REPORT_COMBINE_SQL,
@@ -267,7 +316,22 @@ def _finalize(args: argparse.Namespace) -> None:
     _write_sql(out_report, report_sql)
 
     out_cleaning = out_dir / CLEANING_SQL
-    _write_sql(out_cleaning, cleaning_sql)
+    cleaning_jobs: list[dict]
+    if current_profile().capabilities.create_or_replace:
+        _write_sql(out_cleaning, cleaning_sql)
+        cleaning_jobs = [
+            {"name": "step2_3_feature_cleaning", "command_file": CLEANING_SQL, "collect_as": None},
+        ]
+    else:
+        # 无 CREATE OR REPLACE 的仓：DROP 与 CTAS 拆成两条顺序命令
+        # （与 step2_2/step2_4 的拆分约定一致，一条命令一条语句）。
+        drop_sql, create_sql = split_materialize_statements(_non_comment_text(cleaning_sql))
+        _write_sql(out_dir / CLEANING_DROP_SQL, drop_sql)
+        _write_sql(out_cleaning, create_sql)
+        cleaning_jobs = [
+            {"name": "step2_3_feature_cleaning_drop", "command_file": CLEANING_DROP_SQL, "collect_as": None},
+            {"name": "step2_3_feature_cleaning", "command_file": CLEANING_SQL, "collect_as": None},
+        ]
 
     out_validation = out_dir / VALIDATION_SQL
     _write_sql(out_validation, validation_sql)
@@ -294,7 +358,7 @@ def _finalize(args: argparse.Namespace) -> None:
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "except_columns": plan["except_columns"],
         "jobs": [
-            {"name": "step2_3_feature_cleaning", "command_file": CLEANING_SQL, "collect_as": None},
+            *cleaning_jobs,
             {"name": "step2_3_validation", "command_file": VALIDATION_SQL, "collect_as": RAW_WIDE_STATS},
         ],
         "gate": guarded,
@@ -349,7 +413,7 @@ def _infer_output_database(out_dir: Path, schema_path: Path | None) -> str:
             return match.group(1).strip("`\"")
     if schema_path is not None and schema_path.is_file():
         schema = _read_json(schema_path)
-        return str(schema.get("output_database") or "{{output_database}}").strip()
+        return str(schema.get("output_database") or "").strip()
     raise SystemExit(
         "--rescue-main-table 无法推断 output_database：请提供 --schema，"
         f"或先确保 {COMBINED_SELECT_SQL} 存在且含 FROM <db>.step2_3_cleaning_report"

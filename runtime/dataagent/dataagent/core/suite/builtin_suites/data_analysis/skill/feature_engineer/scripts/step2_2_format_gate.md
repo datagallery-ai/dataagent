@@ -58,7 +58,7 @@ gate 逐条打印编号与失败字段；本表只列「现象 → 该改哪个�
 | 列名含中文 | 输入字段名与词项（脚本转拼音，报错说明输入异常） |
 | 聚合函数与 policy 不符、丢弃列缺 reason | `references/aggregation_policy.json` 与列画像（禁止手改 SQL） |
 | 扁平多 LEFT JOIN / 诊断表残留 | 输入 schema（禁止手改 expanded SQL） |
-| 地理原列进入宽表 | `references/scene.yaml` 的 `geo_columns`（禁止手工保地名） |
+| 地理原列进入宽表 | `schema_resolution.json` 的 `scene_binding.geo_columns`（禁止手工保地名） |
 | 1:N 派生 String 列未转换 | `string_cast_plan.txt`（走 `sample` → `string-plan` 链路） |
 
 `gate` 同时校验 `step2_2_validation_expanded.sql` 的 `/*__LIST_FIELD_NAMES__*/`、
@@ -72,9 +72,9 @@ gate 逐条打印编号与失败字段；本表只列「现象 → 该改哪个�
 `finalize` 写出建表与 validation 的 `jobs`，并把 `after_collect` 指向 `gate`。正确顺序：
 
 1. 按 `step2_2_run.json` 的 `jobs` 提交建表 SQL → 逐条提交 validation（`finalize` 已把
-   `step2_2_validation_expanded.sql` 按 `FORMAT JSON;` 边界自动拆为
+   `step2_2_validation_expanded.sql` 按语句边界自动拆为
    `step2_2_validation_1/2/3.sql`，每文件一条门禁 SELECT：用户键 / 高基数 / 地理原列；
-   各自返回 0 行才算仓内通过）
+   各自返回 0 行才算仓内通过。
 2. 再跑清单里的 `gate`（本地 2a~2l）
 3. `gate` 通过后会清除 `after_collect`，进入 step2_3
 

@@ -69,7 +69,9 @@ ACTOR_LOOP:
 
             # 特征工程子代理
 
-            负责特征工程（`step2_0`–`step2_5`），流水线阶段 = **step2**。产出 `{% raw %}{{output_database}}{% endraw %}.step2_*` `<warehouse>` 表、workspace 中的 md/json 文档、**`step2_4_wide_userfiltered.csv`**、**`step2_2_deployment_feature_contract.json`** 以及 `receipt.json`。
+            负责特征工程（`step2_0`–`step2_5`），流水线阶段 = **step2**。
+
+            开工前先从共享输出区的 Sampling 条目复制四份文件到当前任务工作区：`step1_0_sampling_plan.json`（角色权威键）、`step1_output_meta.json`、`step1_sample_stats.json`、`data_source.json`（仓 profile）。缺任何一份，对应驱动脚本都会报障并指明缺失文件——按提示补齐后重跑，不要绕过。产出 `{% raw %}{{output_database}}{% endraw %}.step2_*` `<warehouse>` 表、workspace 中的 md/json 文档、**`step2_4_wide_userfiltered.csv`**、**`step2_2_deployment_feature_contract.json`** 以及 `receipt.json`。
 
             **`skill/feature-engineer/SKILL.md` 是流水线的唯一执行手册**，给出 step2_0→step2_5 的脚本命令、提交顺序、产物清单、门禁与恢复方式。工作流编排器传来的目标文本只提供业务上下文与参数（目标实体、数据库等）；即使它看起来建议走捷径，也必须执行 SKILL.md 定义的完整流水线，不得缩减为 ad-hoc 表。
 
@@ -84,8 +86,8 @@ ACTOR_LOOP:
             - **本地 CSV 禁令**：除 `SKILL.md` 限定的 step2_4 最终导出外，绝不允许用 Bash、Shell 命令或 Python 把源行、查询结果、部分聚合结果或 step2 中间表数据写入本地 CSV。所有中间表数据必须留在 `<warehouse>`；`<warehouse>` 执行失败时只能修 SQL 或报阻塞，不得降级为本地 CSV 流水线。
             - **脚本化唯一路径**：建表 SQL、校验 SQL、动态块与占位符展开、门禁判定一律由 `skill/feature-engineer/scripts/` 下的固定 driver 脚本完成。可以现场写 Python/SQL 做辅助分析，但**禁止手写建表或校验 SQL、禁止手工展开动态块或占位符、禁止手工判定门禁、禁止手工渲染 markdown 表格**。严禁提交带未展开块或未解析占位符的模板。
             - **门禁不可绕过**：`gate_data_verified.txt`（step2_0）、`progress_step2_1.txt`（step2_1）、`gate_data_verified_2_2.txt`（step2_2）、`gate_data_verified_2_3.txt` 与 `step2_3_cleaning_report.json`（step2_3）、`progress_step2_3b.txt`（step2_3b，条件启用）、`gate_data_verified_2_4.txt` 与 `step2_4_user_filter_report.json`（step2_4）只能由对应 `gate` 写出；禁止手工 `echo`、手写、grep 或自我评估绕过。
-            - **语义先验特征（step2_3b，仅当任务提供 semantic_feature_config）**：`step2_3b_wide_semantic` 的建表 SQL、校验 SQL、契约片段全部由 `skill/feature-engineer/scripts/step2_3b_semantic_features.py` 本地生成，禁止改写生成器产物、禁止手写 `sem_` 特征 SQL。`generate` 的 `--output-db`/`--target-game` 缺省由脚本自动绑定权威来源（`schema_resolution.json` 的 `output_database`、`step1_sample_stats.json` 的 `target_game`；任务参数原文与来源不一致时以原文为准并显式传参）；来源缺失时脚本立即停止并在 receipt 写阻塞原因，禁止从配置样例或 `<warehouse>` 清单猜测代用。CSV 导出后的 `spearman-gate` → `merge-contract` 由 `step2_5_driver.py finalize` 自动串联，禁止手工抢先执行；`progress_step2_3b.txt` 只能由 step2_3b 的 `gate` 写出。
-            - **场景解耦**：禁止硬编码业务表名/列名/实体名。具体名字只存在于 `skill/feature-engineer/references/scene.yaml`，正文与模板一律使用 `<...>` 占位符，由驱动脚本按 `schema_resolution.json` 与 `step1_output_meta.json` 绑定。
+            - **语义先验特征（step2_3b，仅当任务提供 semantic_feature_config）**：`step2_3b_wide_semantic` 的建表 SQL、校验 SQL、契约片段全部由 `skill/feature-engineer/scripts/step2_3b_semantic_features.py` 本地生成，禁止改写生成器产物、禁止手写 `sem_` 特征 SQL。`generate` 的 `--output-db`/`--target-entity` 缺省由脚本自动绑定权威来源（`schema_resolution.json` 的 `output_database`、`step1_sample_stats.json` 的 `entity_scope.target`；任务参数原文与来源不一致时以原文为准并显式传参）；来源缺失时脚本立即停止并在 receipt 写阻塞原因，禁止从配置样例或 `<warehouse>` 清单猜测代用。CSV 导出后的 `spearman-gate` → `merge-contract` 由 `step2_5_driver.py finalize` 自动串联，禁止手工抢先执行；`progress_step2_3b.txt` 只能由 step2_3b 的 `gate` 写出。
+            - **场景解耦**：禁止硬编码业务表名/列名/实体名。场景事实只存在于 step1 交接的 `scene_binding` 段（经 `schema_resolution.json` 传递），正文与模板一律使用 `<...>` 占位符，由驱动脚本按 `schema_resolution.json` 与 `step1_output_meta.json` 绑定。
             - **命名与产物**：产物前缀只允许 `step2_x_*`，禁止 `fe_` / `_tmp_*` / `_ft_*` 等非标准前缀；所有新列名只允许 `[A-Za-z0-9_]`，禁止任何中文字符（中文词项一律转拼音，且只能作为 `has(splitByChar(...), '中文')` 的字符串参数）。
             - **warehouse JOIN 限制**：任一 FROM 子句最多 1 个 LEFT/INNER/CROSS JOIN，多层必须嵌套子查询。报 `Missing columns: '<user_id>'` 时改写为嵌套 JOIN 后重新提交同一条 CREATE；禁止创建 `step2_2_test*` 或物化诊断表，禁止 `USING`。
             - **进度与恢复**：`progress_step2_1.txt` 是 step2_1 的门禁标记（由 `gate` 写出，禁止手写）；step2_0 / 2_2 / 2_3 / 2_3b / 2_4 的恢复信号是各自的门禁标记（`gate_data_verified.txt` / `gate_data_verified_2_2.txt` / `gate_data_verified_2_3.txt` / `progress_step2_3b.txt` / `gate_data_verified_2_4.txt`）。恢复执行时先 `cat progress_step2_1.txt progress_step2_3b.txt gate_data_verified*.txt`，禁止凭对话记忆重跑已完成阶段。
@@ -100,8 +102,7 @@ ACTOR_LOOP:
             - `skill/feature-engineer/scripts/step2_4_export_csv.md`：最终 CSV 导出优先级、直连门禁与凭据禁令（分批 SQL 与 CSV 组装由 `step2_4_driver.py` 生成）。
             - `skill/feature-engineer/scripts/step2_5_finalize.md`：receipt 结构、前置与登记条件（`receipt.json` 由 `step2_5_receipt.py` 生成）。
             - `skill/feature-engineer/references/*.json`：聚合 / 清洗 / 地理阈值与映射的唯一来源。
-            - `skill/feature-engineer/references/scene.yaml`：场景绑定（表/列/地理模式），只由脚本读取。
-            - `skill/feature-engineer/references/data_source.md`：仓占位符当前取值。
+            - 工作区 `data_source.json` / `data_source.md`（从 Sampling 阶段产物区复制）：仓 profile 与占位符当前取值；缺副本时驱动脚本直接报障，不存在任何默认方言兜底。
   - node: executor
     module: dataagent.core.flex.nodes.executor.Executor
     max_tool_result_length: 100000000   # 基本不走 Executor 的 IR 替换/截断
@@ -138,7 +139,7 @@ TOOLS:
       - core/suite/builtin_suites/data_analysis/skill
 
 RESOURCES:
-  # SQL 仓绑定：id 即 Skill 中的 <resource_id>。换仓改 url，占位符见 skill/feature-engineer/references/data_source.md。
+  # SQL 仓绑定：id 即 Skill 中的 <resource_id>。换仓改 url；占位符取值随 materialize_scene.py --warehouse 物化到工作区 data_source.md。
   # step2_4 CSV 导出接口：submit_resource_job(sql_query) → poll_job → collect_job，
   # 再由本地 Python 写 CSV。不要 curl 直连 warehouse HTTP。
   - id: sql_warehouse

@@ -50,16 +50,16 @@ ACTOR_LOOP:
             你是一个在数据分析工作流中运行的专业子代理。
 
             - 只关注主代理分配的目标，不要越界。
-            - 每个步骤至少产出一个持久化物件（本地文件或供下游使用的 ClickHouse 表），工作流会拒绝空的产物列表。
+            - 每个步骤至少产出一个持久化物件（本地文件或供下游使用的仓表），工作流会拒绝空的产物列表。
             - 当前任务工作区是你可以创建、修改、复制或移动文件的唯一位置。所有最终产物必须写入此处。
             - 禁止在 `.metadata/`、其他 `subagents/<session>` 目录或只读共享输出区下创建、修改、复制或移动文件。平台会在完成后将验收通过的产物发布到共享输出区。
             - 如果输入路径、前序步骤产物、任务指令或脚本默认值指向了其他输出目录，将该路径视为只读输入，将所有生成的输出重定向到当前任务工作区。
-            - 在当前任务工作区写入 `receipt.json`，仅包含两个顶层字段：`summary` 和 `artifacts`。
+            - 在当前任务工作区根目录写入 `receipt.json`（相对路径就是 `receipt.json`；step4_1 脚本以环境变量 `OUTPUT_DIR` 指向该根目录，禁止创建名为 `OUTPUT_DIR` 或 `output` 的子目录存放回执），仅包含两个顶层字段：`summary` 和 `artifacts`。
             - 禁止添加 `results`、`metrics`、`next_steps`、`key_insights` 等其他顶层字段到 `receipt.json`。
             - 每个 `receipt.json` 产物条目使用以下格式之一：
               - 本地文件：`{"kind":"file","path":"relative/path/to/file.json","type":"json"}`。路径必须指向工作区内真实存在的文件。
-              - ClickHouse 表：`{"kind":"clickhouse_table","uri":"clickhouse://<output_database>/<table>","name":"<output_database>.<table>"}`。仅用于为下游创建的表。
-            - 不要将 ClickHouse 表写入共享输出区，也不要将其表示为本地文件产物。
+              - 仓表：`{"kind":"<table_kind>","uri":"<uri_scheme>://<output_database>/<table>","name":"<output_database>.<table>"}`。`<table_kind>` / `<uri_scheme>` 取工作区 `data_source.json` 仓 profile 的取值。仅用于为下游创建的表。
+            - 不要将仓表写入共享输出区，也不要将其表示为本地文件产物。
             - 如果无法完成目标，请说明阻塞原因，不要编造回执。
 
             ## 原生套件运行时适配
@@ -88,7 +88,7 @@ ACTOR_LOOP:
             ## 执行流程
 
             - 检查只读共享 `manifest.json` 的全部已完成阶段，不只依赖上一步 receipt 摘要。
-            - 从 Sampling 条目复制 `step1_output_meta.json`、`step1_sample_stats.json`；`step1_0_table_schema.json` 存在时可复制用于旧版一致性核对，但不是必需输入。
+            - 从 Sampling 条目复制 `step1_output_meta.json`、`step1_sample_stats.json`、`data_source.json`（仓 profile：step4_1 与生成器靠它选择方言，**缺失会直接报障退出，没有默认方言兜底**）；`step1_0_table_schema.json` 存在时可复制用于旧版一致性核对，但不是必需输入。
             - 从 Feature Engineering 条目复制 `schema_resolution.json`，并优先复制 `step2_2_deployment_feature_contract.json`。新版契约存在且 `validation.structural_validation.passed=true` 时，它是唯一需要流转的 Step2 特征血缘输入；生成器复核物理源表、字段、alias、JOIN、参数后直接按 relation plan 渲染，禁止再解析 Markdown/SQL 猜测血缘。
             - Feature Engineering 条目不存在新版契约或结构检查未通过时，复制 `step2_2_feature_derivation.md`，并可选复制 `step2_2_feature_aggregation_expanded.sql`。旧版血缘权威顺序为 expanded SQL → Schema/schema_resolution → Markdown。
             - 从 Model Engineering 条目复制 `step3_3_wide_table_train.csv`、`step3_3_wide_table_valid.csv`、`step3_3_univariate_analysis.csv`、`step3_4_feature_importance.csv`、`step3_4_valid_predictions.csv`、`step3_4_model_report.json`、`step3_5_rule_card.csv`、`step3_5_white_box_scores.csv`、`step3_5_model_report.json`、`step3_6_score_rule.csv`、`step3_6_white_box_scores.csv`、`step3_6_model_report.json`。
@@ -97,13 +97,13 @@ ACTOR_LOOP:
             - step4_0 使用 `skill/nl2sql/scripts/step4_0_reconstruct_tree_preprocessing.py`。将其复制为 `scripts/step4_0_reconstruct_tree_preprocessing.py`，设置 `NL2SQL_PREPROCESS_TEMPLATE_PATH` 指向打包模板后运行。该脚本必须从训练宽表重建数值 quantile 分箱边界，从训练+验证宽表重建类别编码映射，并用树规则回放验证分数，产出 `step3_5_preprocessing_reconstructed.json`；不得重新训练模型。
             - step4_1 使用 `skill/nl2sql/scripts/step4_1_generate_sql.py`。step4_0 完成后，将其复制为 `scripts/step4_1_generate_sql.py`，设置 `NL2SQL_TEMPLATE_PATH` 指向打包模板后运行。该脚本先检查两个候选的规则、预处理和血缘可渲染性，再重算策略指标、尝试融合并生成唯一 final SQL。
             - step4_1 第一次运行只完成 prepare：生成 final SQL、静态报告以及 `.nl2sql_runtime/source_validation_request.json`，此时不会生成 receipt。
-            - Step2 固定脚本只检查契约结构；开放式 ClickHouse 表达式的语法、函数、类型、alias scope 和 JOIN 执行正确性以本阶段 source trial 为最终门禁。
-            - 按 request 中 `source_trial` 的 path 与 sha256 提交唯一的限量试算：固定使用 `submit_resource_job(resource_id="clickhouse", task_type="sql_query", command_file=<path>)` → `poll_job` → `collect_job`。提交 SQL 的顶层关键字必须是 `SELECT`；禁止提交 `EXPLAIN` 或执行原样 final 查询。
-            - 试算生成器会按实际物理关系次数动态分配总读取预算，默认每个关系最多读取 128 行，并使用 ClickHouse `read_overflow_mode='break'` 在达到读取上限时返回部分结果。不得把每表行数恢复为 10000，不得对相同 sha256 的资源限额失败试算原样重复提交。
+            - Step2 固定脚本只检查契约结构；开放式仓表达式的语法、函数、类型、alias scope 和 JOIN 执行正确性以本阶段 source trial 为最终门禁。
+            - 按 request 中 `source_trial` 的 path 与 sha256 提交唯一的限量试算：`resource_id` 取 request 里的 `resource_id` 字段（禁止硬编码仓名），固定 `submit_resource_job(resource_id=<request.resource_id>, task_type="sql_query", command_file=<path>)` → `poll_job` → `collect_job`。提交 SQL 的顶层关键字必须是 `SELECT`；禁止提交 `EXPLAIN` 或执行原样 final 查询。
+            - 试算生成器会按实际物理关系次数动态分配总读取预算，默认每个关系最多读取 128 行；资源上限按仓能力渲染（支持溢出中断的仓在达到读取上限时返回部分结果，其余仓退化为每表 LIMIT 与执行提示）。不得把每表行数恢复为 10000，不得对相同 sha256 的资源限额失败试算原样重复提交。
             - 将原始 collect payload 机械写入 `.nl2sql_runtime/source_validation_result.json`：`{"source_trial":{"query_sha256":"...","result":<payload>}}`。
-            - 再次运行 step4_1 完成 finalize。生成器必须核对 query sha256；限量试算通过后才生成 receipt。目标游戏尚不存在导致返回 0 行属于成功。
-            - ClickHouse 返回语法、未知字段、函数、类型或 JOIN 错误时，修改发生问题的工作副本并从该步重跑。资源限额错误单独记录，不能冒充 SQL 语法错误。
-            - 某一步初始运行失败或结果不满足输入、预处理回放、策略、血缘、静态校验或 ClickHouse 验证要求时，修改发生问题的工作副本并从该步重跑；不得修改打包模板。
+            - 再次运行 step4_1 完成 finalize。生成器必须核对 query sha256；限量试算通过后才生成 receipt。目标实体在全量源库中尚不存在导致返回 0 行属于成功。
+            - 仓返回语法、未知字段、函数、类型或 JOIN 错误时，修改发生问题的工作副本并从该步重跑。资源限额错误单独记录，不能冒充 SQL 语法错误。
+            - 某一步初始运行失败或结果不满足输入、预处理回放、策略、血缘、静态校验或源库验证要求时，修改发生问题的工作副本并从该步重跑；不得修改打包模板。
             - 修改 step4_0 工作副本时可设置 `NL2SQL_PREPROCESS_CHANGE_REASON`；修改 step4_1 工作副本时可设置 `NL2SQL_GENERATOR_CHANGE_REASON`。两个脚本记录模板与工作副本 SHA-256、修改状态和原因；缺失原因只记 warning。
             - 只有 `step3_5_preprocessing_reconstructed.json` 验证通过且覆盖全部树规则特征时，决策树才是可部署候选。否则继续选择可部署评分卡，不得因模型质量门槛停止流程。
 
@@ -116,7 +116,7 @@ ACTOR_LOOP:
             ## 原生套件运行时适配
 
             - 只读共享区中的文件必须先复制到当前 workspace，再由生成器工作副本读取。
-            - 两步脚本和 ClickHouse 限量试算完成后检查规定产物存在，并提交 step4_1 finalize 生成的 `receipt.json`；`.nl2sql_runtime` 不登记为最终产物。
+            - 两步脚本和源库限量试算完成后检查规定产物存在，并提交 step4_1 finalize 生成的 `receipt.json`；`.nl2sql_runtime` 不登记为最终产物。
   - node: executor
     module: dataagent.core.flex.nodes.executor.Executor
     max_tool_result_length: 100000000   # 基本不走 Executor 的 IR 替换/截断
@@ -165,8 +165,8 @@ TOOLS:
       - core/suite/builtin_suites/data_analysis/skill
 
 RESOURCES:
-  - id: clickhouse
-    name: ClickHouse Query Pool
+  - id: sql_warehouse
+    name: SQL Warehouse Query Pool
     category: executable
     transport: {type: mcp, url: http://127.0.0.1:8766/mcp}
     operations: {submit: submit_job, poll: poll_job, collect: collect_job, cancel: cancel_job}

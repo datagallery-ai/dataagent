@@ -5,13 +5,20 @@
 -- <catalog_columns> 由 step2_4_driver.py prepare 绑定，禁止手工替换。
 
 SELECT
-    (SELECT count()
+    (SELECT /*__COUNT_ALL__*/
      FROM <catalog_columns>
-     WHERE database = '{{output_database}}'
-       AND table = 'step2_4_wide_userfiltered') AS actual_cols,
-    (SELECT count()
+     WHERE <catalog_db_expr> = '{{output_database}}'
+       AND <catalog_table_expr> = 'step2_4_wide_userfiltered') AS actual_cols,
+    (SELECT /*__COUNT_ALL__*/
      FROM <catalog_columns>
-     WHERE database = '{{output_database}}'
-       AND table = '{{input_table}}') AS expected_cols,
-    actual_cols = expected_cols AS column_reconciled
+     WHERE <catalog_db_expr> = '{{output_database}}'
+       AND <catalog_table_expr> = '{{input_table}}') AS expected_cols,
+    (SELECT /*__COUNT_ALL__*/
+     FROM <catalog_columns>
+     WHERE <catalog_db_expr> = '{{output_database}}'
+       AND <catalog_table_expr> = 'step2_4_wide_userfiltered')
+        = (SELECT /*__COUNT_ALL__*/
+           FROM <catalog_columns>
+           WHERE <catalog_db_expr> = '{{output_database}}'
+             AND <catalog_table_expr> = '{{input_table}}') AS column_reconciled
 FORMAT JSON;

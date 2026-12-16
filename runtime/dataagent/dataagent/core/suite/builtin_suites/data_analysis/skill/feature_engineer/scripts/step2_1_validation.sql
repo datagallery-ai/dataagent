@@ -5,21 +5,16 @@
 -- <catalog_columns> 由 step2_1_driver.py 展开时按工作区 data_source.json 自动绑定为当前仓列元数据表。
 
 SELECT
-    count() AS n_rows,
-    uniqExact(<user_id>) AS n_user_id,
-    count() = uniqExact(<user_id>) AS user_key_unique,
-    (SELECT count() FROM {{output_database}}.<user_table>) AS expected_rows,
-    count() = (SELECT count() FROM {{output_database}}.<user_table>) AS row_count_unchanged,
-    length(/*__EXPECTED_COLUMNS_LITERAL__*/) AS expected_column_count,
-    (SELECT count()
+    /*__COUNT_ALL__*/ AS n_rows,
+    /*__UNIQ_USER__*/ AS n_user_id,
+    /*__USER_KEY_UNIQUE__*/ AS user_key_unique,
+    (SELECT /*__COUNT_ALL__*/ FROM {{output_database}}.<user_table>) AS expected_rows,
+    /*__ROW_COUNT_UNCHANGED__*/ AS row_count_unchanged,
+    /*__EXPECTED_COLUMN_COUNT__*/ AS expected_column_count,
+    (SELECT /*__COUNT_ALL__*/
        FROM <catalog_columns>
-      WHERE database = '{{output_database}}'
-        AND table = 'step2_1_wide_joined') AS actual_column_count,
-    arraySort(
-        (SELECT groupUniqArray(name)
-           FROM <catalog_columns>
-          WHERE database = '{{output_database}}'
-            AND table = 'step2_1_wide_joined')
-    ) = arraySort(/*__EXPECTED_COLUMNS_LITERAL__*/) AS column_reconciliation_ok
+      WHERE <catalog_db_expr> = '{{output_database}}'
+        AND <catalog_table_expr> = 'step2_1_wide_joined') AS actual_column_count,
+    /*__COLUMN_RECON__*/ AS column_reconciliation_ok
 FROM {{output_database}}.step2_1_wide_joined
 FORMAT JSON;

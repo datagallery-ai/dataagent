@@ -7,8 +7,9 @@ hand-transcribed the validation rows into ``step2_4_user_filter_report.json``. T
 removes both:
 
   * ``prepare`` -- bind the two validation templates + the user-cleaning CREATE from
-    ``schema_resolution.json`` and ``references/data_source.json``, write
-    ``step2_4_run.json`` naming the three jobs in submit order.
+    ``schema_resolution.json`` and the workspace ``data_source.json`` (the profile
+    materialized by sampling; missing copies fail loudly, there is no fallback),
+    write ``step2_4_run.json`` naming the three jobs in submit order.
   * ``gate``    -- read the two collect payloads, decide every gate rule, and write
     ``step2_4_user_filter_report.json`` plus ``gate_data_verified_2_4.txt``. The report is
     a script artifact, never a hand-copied table.
@@ -33,10 +34,25 @@ from pathlib import Path
 from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
+SUITE_ROOT = SCRIPTS_DIR.parents[2]
+if str(SUITE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SUITE_ROOT))
+
+import sql_dialect  # noqa: E402
+
+_PROFILE: sql_dialect.WarehouseProfile | None = None
+
+
+def current_profile() -> sql_dialect.WarehouseProfile:
+    global _PROFILE
+    if _PROFILE is None:
+        _PROFILE = sql_dialect.profile_from_data_source(load_data_source(Path(".")))
+    return _PROFILE
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from step2_driver_common import (  # noqa: E402
+    split_materialize_statements,
     bind_placeholders,
     check_collect,
     load_data_source,
@@ -59,6 +75,7 @@ COLUMNS_TEMPLATE = SCRIPTS_DIR / "step2_4_columns_validation.sql"
 COUNT_TEMPLATE = SCRIPTS_DIR / "step2_4_count.sql"
 
 CLEANING_SQL = "step2_4_user_cleaning_expanded.sql"
+CLEANING_DROP_SQL = "step2_4_user_cleaning_drop.sql"
 STATS_SQL = "step2_4_stats_validation_expanded.sql"
 COLUMNS_SQL = "step2_4_columns_validation_expanded.sql"
 COUNT_SQL = "step2_4_count_expanded.sql"
@@ -89,7 +106,10 @@ BATCH_SQL = (
 )
 
 # Role columns the templates reference. Every one of them comes from the step2_0 skeleton.
-REQUIRED_ROLES = ("user_id", "label", "age", "gender")
+# user_id/label are mandatory; the profile-filter roles only filter when the scene data
+# actually has the columns (a dataset without them must still pass through step2_4).
+REQUIRED_ROLES = ("user_id", "label")
+PROFILE_FILTER_ROLES = ("age", "gender")
 
 _ANGLE_RE = re.compile(r"<([A-Za-z_][A-Za-z0-9_]*)>")
 _BRACE_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
@@ -128,6 +148,32 @@ def _bind(
     if not str(replacements.get("output_database") or "").strip():
         raise SystemExit("schema_resolution.output_database 为空，无法填充 {{output_database}}")
 
+    # 方言块先于角色占位符替换：块值里保留的 {{output_database}} / <user_id> 会随后被下面的角色替换循环绑定。
+    profile = current_profile()
+    count_all = profile.count_all()
+    user_id = str(replacements.get("user_id") or "").strip()
+    label = str(replacements.get("label") or "").strip()
+    uniq_user = profile.count_distinct(user_id) if user_id else "<user_id>"
+    string_label = profile.string_cast(label) if label else "<label>"
+    dialect_blocks = {
+        "/*__COUNT_ALL__*/": count_all,
+        "/*__UNIQ_USER__*/": uniq_user,
+        "/*__USER_KEY_UNIQUE__*/": f"{count_all} = {uniq_user}",
+        "/*__LABEL_MISSING_COUNT__*/": profile.count_if(
+            f"{label} IS NULL OR {string_label} = ''"
+        ),
+        "/*__LABEL_INVALID_COUNT__*/": profile.count_if(f"{string_label} NOT IN ('0', '1')"),
+        "/*__N_POS__*/": profile.count_if(f"{string_label} = '1'"),
+        "/*__N_NEG__*/": profile.count_if(f"{string_label} = '0'"),
+        "/*__MATERIALIZE_HEAD__*/": profile.materialize_head_text(
+            "{{output_database}}.step2_4_wide_userfiltered",
+            order_by=("<user_id>",),
+            settings=("allow_nullable_key = 1",),
+        ),
+    }
+    for marker, value in dialect_blocks.items():
+        text = text.replace(marker, value)
+
     lines: list[str] = []
     for line in text.splitlines():
         if line.lstrip().startswith("--"):
@@ -143,13 +189,18 @@ def _bind(
 
 def _write(path: Path, sql: str, label: str) -> None:
     _assert_expanded(path, sql)
-    path.write_text(_non_comment_text(sql).rstrip() + "\n", encoding="utf-8")
+    path.write_text(
+        sql_dialect.normalize_collect_format(
+            _non_comment_text(sql).rstrip() + "\n", current_profile()
+        ),
+        encoding="utf-8",
+    )
     print(f"已写出 {path}")
     leftovers = unbound_placeholders(sql)
     if leftovers:
         print(
-            f"警告：{label} 仍有未绑定占位符 {leftovers}；工作区缺 data_source.json，"
-            "已回退套件 references/data_source.json。",
+            f"警告：{label} 仍有未绑定占位符 {leftovers}；工作区 data_source.json 的 "
+            "catalog 映射不完整（重新物化或从 Sampling 产物区复制完整副本）。",
             file=sys.stderr,
         )
 
@@ -169,11 +220,31 @@ def _role_columns(schema: dict[str, Any]) -> dict[str, str]:
             missing.append(role)
     if missing:
         raise SystemExit(
-            "schema_resolution.json 缺少角色列 "
+            "schema_resolution.json 缺少必需角色列 "
             + ", ".join(missing)
             + "；step2_4 无法确定过滤列与门禁列。请回到 step2_0 补全后重跑 prepare。"
         )
+    for role in PROFILE_FILTER_ROLES:
+        value = str(schema.get(role) or "").strip()
+        if value:
+            roles[role] = value
     return roles
+
+
+def _profile_filter_clause(roles: dict[str, str]) -> str:
+    """Render the WHERE body for the profile-filter roles present in the schema.
+
+    Every present role contributes ``IS NOT NULL`` + non-empty-string checks; scenes
+    whose user table has none of these columns produce an empty clause (no filtering).
+    """
+    conditions: list[str] = []
+    for role in PROFILE_FILTER_ROLES:
+        column = roles.get(role)
+        if not column:
+            continue
+        conditions.append(f"<{role}> IS NOT NULL")
+        conditions.append(f"toString(<{role}>) != ''")
+    return "\n  AND ".join(conditions)
 
 
 def _resolve_input_table(out_dir: Path, override: str | None = None) -> str:
@@ -200,16 +271,33 @@ def _prepare(args: argparse.Namespace) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     schema = _read_json(args.schema)
-    _role_columns(schema)
+    roles = _role_columns(schema)
     data_source = load_data_source(out_dir)
     input_table = _resolve_input_table(out_dir, args.input_table)
+    filter_body = _profile_filter_clause(roles)
     extra = {"input_table": input_table}
+    if filter_body:
+        extra["user_filter_clause"] = f"WHERE {filter_body}"
+    else:
+        extra["user_filter_clause"] = ""
 
-    _write(
-        out_dir / CLEANING_SQL,
-        _bind(CLEANING_TEMPLATE.read_text(encoding="utf-8"), schema, data_source, extra),
-        CLEANING_SQL,
+    cleaning_bound = _bind(
+        CLEANING_TEMPLATE.read_text(encoding="utf-8"), schema, data_source, extra
     )
+    cleaning_jobs: list[dict] = []
+    if current_profile().capabilities.create_or_replace:
+        _write(out_dir / CLEANING_SQL, cleaning_bound, CLEANING_SQL)
+        cleaning_jobs = [
+            {"name": "step2_4_wide_userfiltered", "command_file": CLEANING_SQL, "collect_as": None},
+        ]
+    else:
+        drop_sql, create_sql = split_materialize_statements(_non_comment_text(cleaning_bound))
+        _write(out_dir / CLEANING_DROP_SQL, drop_sql, CLEANING_DROP_SQL)
+        _write(out_dir / CLEANING_SQL, create_sql, CLEANING_SQL)
+        cleaning_jobs = [
+            {"name": "step2_4_wide_userfiltered_drop", "command_file": CLEANING_DROP_SQL, "collect_as": None},
+            {"name": "step2_4_wide_userfiltered", "command_file": CLEANING_SQL, "collect_as": None},
+        ]
     _write(out_dir / STATS_SQL, _bind(STATS_TEMPLATE.read_text(encoding="utf-8"), schema, data_source, extra), STATS_SQL)
     _write(
         out_dir / COLUMNS_SQL,
@@ -224,7 +312,7 @@ def _prepare(args: argparse.Namespace) -> None:
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "input_table": input_table,
         "jobs": [
-            {"name": "step2_4_wide_userfiltered", "command_file": CLEANING_SQL, "collect_as": None},
+            *cleaning_jobs,
             {"name": "step2_4_stats_validation", "command_file": STATS_SQL, "collect_as": RAW_STATS},
             {"name": "step2_4_columns_validation", "command_file": COLUMNS_SQL, "collect_as": RAW_COLUMNS},
             {"name": "step2_4_count", "command_file": COUNT_SQL, "collect_as": RAW_COUNT},

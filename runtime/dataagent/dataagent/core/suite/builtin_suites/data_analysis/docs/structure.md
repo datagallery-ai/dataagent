@@ -13,6 +13,6 @@
 - `config/scenes/<scene_name>.yaml` binds one scene. The filename stem is the
   semantic scene name. Each file holds entities, aliases, ratios, label
   families, and negative populations.
-- `config/data_source.md` defines warehouse placeholders and current bindings.
+- `sql_dialect.py` registers warehouse dialect profiles (capabilities, catalog mappings, SQL renderers). `materialize_scene.py --warehouse <dialect>` renders `data_source.json` / `data_source.md` into the workspace from the chosen profile.
 - `skill/user_sampling/scripts/` contains six logical-SQL step guides and the
   warehouse-neutral schema builder.

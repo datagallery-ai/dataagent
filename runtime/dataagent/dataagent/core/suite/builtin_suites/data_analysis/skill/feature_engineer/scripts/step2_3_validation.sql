@@ -5,34 +5,34 @@
 -- <catalog_columns> 由 step2_3_driver.py 展开时按工作区 data_source.json 自动绑定为当前仓列元数据表。
 
 SELECT
-    count() AS n_rows,
-    uniqExact(<user_id>) AS n_user_id,
-    count() = uniqExact(<user_id>) AS user_key_unique,
+    /*__COUNT_ALL__*/ AS n_rows,
+    /*__UNIQ_USER__*/ AS n_user_id,
+    /*__USER_KEY_UNIQUE__*/ AS user_key_unique,
     -- 清洗决策必须覆盖聚合宽表的每一列
-    (SELECT count() FROM {{output_database}}.step2_3_cleaning_report) AS profiled_columns,
-    (SELECT count()
+    (SELECT /*__COUNT_ALL__*/ FROM {{output_database}}.step2_3_cleaning_report) AS profiled_columns,
+    (SELECT /*__COUNT_ALL__*/
        FROM <catalog_columns>
-      WHERE database = '{{output_database}}'
-        AND table = 'step2_2_wide_aggregated') AS expected_columns,
-    (SELECT count() FROM {{output_database}}.step2_3_cleaning_report)
-        = (SELECT count()
+      WHERE <catalog_db_expr> = '{{output_database}}'
+        AND <catalog_table_expr> = 'step2_2_wide_aggregated') AS expected_columns,
+    (SELECT /*__COUNT_ALL__*/ FROM {{output_database}}.step2_3_cleaning_report)
+        = (SELECT /*__COUNT_ALL__*/
              FROM <catalog_columns>
-            WHERE database = '{{output_database}}'
-              AND table = 'step2_2_wide_aggregated') AS column_coverage_ok,
-    (SELECT count()
+            WHERE <catalog_db_expr> = '{{output_database}}'
+              AND <catalog_table_expr> = 'step2_2_wide_aggregated') AS column_coverage_ok,
+    (SELECT /*__COUNT_ALL__*/
        FROM <catalog_columns>
-      WHERE database = '{{output_database}}'
-        AND table = 'step2_3_wide_cleaned'
-        AND name IN /*__EXCEPT_COLUMNS_LITERAL__*/) AS surviving_except_columns,
-    (SELECT count()
+      WHERE <catalog_db_expr> = '{{output_database}}'
+        AND <catalog_table_expr> = 'step2_3_wide_cleaned'
+        AND <catalog_name_expr> IN /*__EXCEPT_COLUMNS_LITERAL__*/) AS surviving_except_columns,
+    (SELECT /*__COUNT_ALL__*/
        FROM <catalog_columns>
-      WHERE database = '{{output_database}}'
-        AND table = 'step2_3_wide_cleaned'
-        AND name IN (SELECT feature
+      WHERE <catalog_db_expr> = '{{output_database}}'
+        AND <catalog_table_expr> = 'step2_3_wide_cleaned'
+        AND <catalog_name_expr> IN (SELECT feature
                        FROM {{output_database}}.step2_3_cleaning_report
                       WHERE recommendation = 'DROP')) AS surviving_drop_features,
     -- 保护列不得被清洗掉
-    (SELECT count()
+    (SELECT /*__COUNT_ALL__*/
        FROM {{output_database}}.step2_3_cleaning_report
       WHERE recommendation = 'DROP'
         AND feature IN (/*__PROTECTED_COLUMNS__*/)) AS dropped_protected_columns
