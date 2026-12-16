@@ -42,7 +42,7 @@ def prepare_recall(request, *, params):
         + context_text
         + "\n</semantic_retrieve_context>\n"
         + "以上候选表已由前置 Hook 按原始用户问题召回并缓存。"
-        + "按需补充 schema、UDF、Join 证据；证据不足可用不同业务词补充检索。用户已拒绝的数据源不得再次提案。"
+        + "直接使用以上清单，不要翻页扫描 metadata/retrieve_*.json。按需补充 schema、UDF、Join 证据；只查清单或任务、用户明确给出的完整表名，禁止修改后缀试探。单表失败继续，逐表查完相关候选，最后统一汇报。用户已拒绝的数据源不得再次提案。"
         + "\n"
         + result.get("caliber_note", "")
         + ("\n用户拒绝口径：" + str(rejected.get("feedback")) if rejected else "")
