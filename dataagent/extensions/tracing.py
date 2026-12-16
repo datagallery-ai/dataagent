@@ -21,7 +21,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter
 from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 
 from dataagent.diagnostics.logging import register_log_secrets
-from dataagent.diagnostics.render import is_secret_name, log_event, safe_error
+from dataagent.diagnostics.render import is_secret_name, log_event, redact_log_text, safe_error
 from dataagent.extensions.trace_exporter import LocalFileExporter, RedactingSpanExporter
 
 logger = logging.getLogger(__name__)
@@ -69,6 +69,86 @@ def _build_otlp_exporter(endpoint: str, headers: dict[str, str] | None = None) -
     return OTLPSpanExporter(endpoint=endpoint, headers=headers)
 
 
+def _message_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("text"):
+                parts.append(str(item["text"]))
+            else:
+                parts.append(str(item))
+        return "\n".join(parts)
+    return "" if content is None else str(content)
+
+
+def _redacted_hook_result_preview(text: str, secrets: tuple[str, ...], *, limit: int = 4000) -> str:
+    """Redact the full hook result, then truncate the preview copy."""
+    redacted = redact_log_text(text, secrets)
+    if len(redacted) <= limit:
+        return redacted
+    return redacted[:limit] + "...(truncated)"
+
+
+def record_hook_short_circuit(
+    *,
+    name: str,
+    entrypoint: str,
+    matcher: str,
+    tool_call: dict,
+    message,
+) -> None:
+    """Record one confirmed before_tool short-circuit on the current hook span.
+
+    Tracing being disabled or a write failure leaves the hook's return value unchanged.
+    """
+    try:
+        from langsmith.run_helpers import get_current_run_tree
+
+        run = get_current_run_tree()
+        if run is None or not str(getattr(run, "name", "") or "").startswith(name):
+            return
+        client = getattr(run, "ls_client", None)
+        preview_fn = getattr(client, "result_preview", None)
+        text = _message_text(getattr(message, "content", ""))
+        preview = (
+            preview_fn(text) if preview_fn is not None else _redacted_hook_result_preview(text, ())
+        )
+        status = str(getattr(message, "status", "") or "").strip().lower() or "ok"
+        run.add_metadata(
+            {
+                "dataagent.hook.event": "before_tool",
+                "dataagent.hook.name": name,
+                "dataagent.hook.entrypoint": entrypoint,
+                "dataagent.hook.matcher": matcher,
+                "dataagent.hook.tool_call_id": str((tool_call or {}).get("id") or ""),
+                "dataagent.hook.tool_name": str((tool_call or {}).get("name") or ""),
+                "dataagent.hook.short_circuited": True,
+                "dataagent.hook.status": status,
+                "dataagent.hook.result_preview": preview,
+            }
+        )
+    except Exception:
+        return
+
+
+def record_subagent_error(error: str) -> None:
+    """Record one task error on the active span. Callers keep their own reply payload."""
+    if not error:
+        return
+    try:
+        from langsmith.run_helpers import get_current_run_tree
+
+        run = get_current_run_tree()
+        if run is not None:
+            run.add_metadata({"dataagent.subagent.error": str(error)})
+    except Exception:
+        return
+
+
 def _is_agent_run(name, extra, agent_names) -> bool:
     """Recognize declared entries and native Agent roots, not their internal nodes."""
     metadata = (extra or {}).get("metadata") or {}
@@ -76,8 +156,9 @@ def _is_agent_run(name, extra, agent_names) -> bool:
 
 
 class _LocalOTELClient(Client):
-    def __init__(self, *args, agent_names=(), **kwargs):
+    def __init__(self, *args, agent_names=(), result_preview=None, **kwargs):
         self.agent_names = agent_names
+        self.result_preview = result_preview
         super().__init__(*args, **kwargs)
 
     def create_run(self, *args, **kwargs):
@@ -96,7 +177,7 @@ class _LocalOTELClient(Client):
         # Keep native run identities: SDK-generated OTel IDs are not RunTree IDs.
         extra = dict(kwargs.get("extra") or {})
         extra["metadata"] = {
-            **extra.get("metadata", {}),
+            **(extra.get("metadata") or {}),
             "dataagent_trace_id": str(kwargs["trace_id"]),
             "dataagent_run_id": str(run_id),
             "dataagent_parent_run_id": str(kwargs.get("parent_run_id") or ""),
@@ -167,6 +248,7 @@ class LocalLangChainTracer(LangChainTracer):
                     self.otlp_exporter = None
             kwargs["client"] = _LocalOTELClient(
                 agent_names=agent_names,
+                result_preview=lambda text: _redacted_hook_result_preview(text, secrets),
                 api_url="http://localhost",
                 tracing_mode="otel",
                 otel_tracer_provider=self.provider,
@@ -252,7 +334,28 @@ class LocalLangChainTracer(LangChainTracer):
                     safe_error(error, self.secrets)["message"],
                 )
 
+    def _move_workflow_error_to_public_subagent(self, run: RunTree) -> None:
+        """Move a workflow error summary onto this tracer's still-running public parent."""
+        name = str(run.name or "")
+        suffix = ".workflow"
+        if not name.endswith(suffix) or run.parent_run_id is None:
+            return
+        metadata = (run.extra or {}).get("metadata")
+        if not isinstance(metadata, dict):
+            return
+        error = metadata.get("dataagent.subagent.error")
+        if not error:
+            return
+        parent = self.run_map.get(str(run.parent_run_id))
+        if parent is None or str(parent.name or "") != name[: -len(suffix)]:
+            return
+        parent.add_metadata({"dataagent.subagent.error": str(error)})
+        if (parent.extra or {}).get("metadata") is metadata:
+            parent.extra["metadata"] = dict(metadata)
+        metadata.pop("dataagent.subagent.error", None)
+
     def _update_run_single(self, run: RunTree) -> None:
+        self._move_workflow_error_to_public_subagent(run)
         super()._update_run_single(run)
         if run.parent_run_id is not None:
             return

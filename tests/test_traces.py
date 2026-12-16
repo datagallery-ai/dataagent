@@ -1003,3 +1003,82 @@ def test_otlp_live_export_redacts_configured_secrets(tmp_path, monkeypatch):
         assert "[REDACTED]" in local_text
     finally:
         shutdown()
+
+
+async def test_hook_result_preview_redacts_secret_that_crosses_truncation(tmp_path, monkeypatch):
+    """A secret split by the preview limit must not leave its prefix in either export."""
+    import time
+
+    from langchain_core.messages import ToolMessage
+    from langchain_core.tools import tool
+
+    from dataagent.config.declarations import HookSpec
+    from dataagent.core.graph import create_deep_agent
+    from dataagent.extensions.hooks import compile_hook
+    from dataagent.extensions.tracing import _redacted_hook_result_preview
+
+    limit = _redacted_hook_result_preview.__kwdefaults__["limit"]
+    marker = "CROSSCUT-SECRET-MARKER-0123456789"
+    leaked_prefix = marker[:12]
+    content = ("x" * (limit - len(leaked_prefix))) + marker + "-tail"
+    assert content[:limit].endswith(leaked_prefix)
+    assert marker not in content[:limit]
+
+    @tool
+    def echo(value: str) -> str:
+        """Echo the input value."""
+        return value
+
+    def short_circuit(request, *, params):
+        return ToolMessage(
+            content=content,
+            tool_call_id=request.tool_call["id"],
+            name=request.tool_call["name"],
+            status="error",
+        )
+
+    hook = compile_hook(
+        HookSpec(
+            event="before_tool", entrypoint="hooks/metadata.py:prepare_recall", matcher="echo"
+        ),
+        short_circuit,
+        name="ConfiguredHook__agent__before_tool__11",
+    )
+    endpoint, received, shutdown = _otlp_capture_server()
+    monkeypatch.setenv("DATAAGENT_OTLP_TRACES_ENDPOINT", endpoint)
+    try:
+        tracer = LocalLangChainTracer(tmp_path, secrets=(marker,))
+        graph = create_deep_agent(
+            model=ScriptedModel(
+                responses=[call("echo", {"value": "hi"}), AIMessage(content="done")]
+            ),
+            tools=[echo],
+            middleware=[hook],
+        )
+        result = await graph.ainvoke(
+            {"messages": [("user", "echo hi")]}, config={"callbacks": [tracer]}
+        )
+        delivered = [
+            message.content
+            for message in result["messages"]
+            if isinstance(message, ToolMessage) and message.content == content
+        ]
+        assert delivered == [content]
+
+        deadline = time.time() + 5
+        while not received and time.time() < deadline:
+            time.sleep(0.05)
+        assert received, "expected at least one OTLP POST"
+        remote = b"".join(body for _, body, _ in received)
+        local_text = "".join(path.read_text(encoding="utf-8") for path in tmp_path.glob("*.json"))
+        for exported, fragment in (
+            (local_text, leaked_prefix),
+            (local_text, marker),
+            (remote.decode("utf-8", "replace"), leaked_prefix),
+            (remote.decode("utf-8", "replace"), marker),
+        ):
+            assert fragment not in exported
+        assert "[REDACTED]" in local_text
+        assert b"[REDACTED]" in remote
+    finally:
+        shutdown()

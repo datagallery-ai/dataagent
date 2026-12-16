@@ -44,6 +44,7 @@ __all__ = [
     "load_mcp_tools",
     "prepare_runtime",
     "recall_database",
+    "record_subagent_error",
     "safe_error",
     "read_yaml",
 ]
@@ -73,6 +74,7 @@ _LAZY = {
     "collect_model_stream": ("dataagent.model_stream", "collect_model_stream"),
     "load_mcp_tools": ("dataagent.extensions.mcp", "load_mcp_tools"),
     "recall_database": ("dataagent.db_explore", "recall_database"),
+    "record_subagent_error": ("dataagent.extensions.tracing", "record_subagent_error"),
 }
 
 

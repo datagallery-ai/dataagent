@@ -32,7 +32,7 @@ EXTENSION_DEPENDENCIES = {
     "loading": set(),
     "skills": {"loading"},
     "tools": {"loading"},
-    "hooks": {"loading"},
+    "hooks": {"loading", "tracing"},
     "hitl": {"loading", "hitl_answers"},
     "hitl_answers": set(),
     "run_hooks": {"hooks"},
@@ -374,6 +374,7 @@ def test_public_sdk_exports_only_the_high_level_path():
         "load_mcp_tools",
         "prepare_runtime",
         "recall_database",
+        "record_subagent_error",
         "safe_error",
         "read_yaml",
     }

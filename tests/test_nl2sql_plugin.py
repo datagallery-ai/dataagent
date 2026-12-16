@@ -351,10 +351,16 @@ async def test_result_files_can_be_disabled(tmp_path):
 
 
 async def test_failed_execution_writes_no_result_file(tmp_path):
+    from dataagent.extensions.tracing import LocalLangChainTracer
+
     outputs = tmp_path / "outputs"
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    tracer = LocalLangChainTracer(directory=traces)
     payload, _ = await _run_task(
         tmp_path,
         outputs_dir=outputs,
+        callbacks=[tracer],
         plugin_responses=[
             AIMessage(content="```sql\nSELECT missing_column FROM employees\n```"),
             AIMessage(content='```json\n[{"id": 0, "score": 1, "issues": []}]\n```'),
@@ -366,6 +372,7 @@ async def test_failed_execution_writes_no_result_file(tmp_path):
     assert payload["error"]
     assert "result_file" not in payload
     assert not (outputs / "nl2sql").exists()
+    _assert_task_error_span(traces, payload["error"])
 
 
 async def test_factory_error_preserves_the_structured_task_reply(tmp_path):
@@ -384,14 +391,23 @@ async def test_factory_error_preserves_the_structured_task_reply(tmp_path):
 
 
 async def test_model_call_budget_surfaces_as_error_reply(tmp_path):
+    from dataagent.extensions.tracing import LocalLangChainTracer
+
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    tracer = LocalLangChainTracer(directory=traces)
     payload, plugin_model = await _run_task(
-        tmp_path, params={"model_call_budget": 1}, plugin_responses=_PLUGIN_RESPONSES[:1]
+        tmp_path,
+        params={"model_call_budget": 1},
+        plugin_responses=_PLUGIN_RESPONSES[:1],
+        callbacks=[tracer],
     )
 
     # the generator consumed the only budgeted call; the validator's call is refused
     assert payload["error"]
     assert payload["source"] == "llm"
     assert len(plugin_model.requests) == 1
+    _assert_task_error_span(traces, payload["error"])
 
 
 async def test_task_builds_schema_from_host_semantic_client(tmp_path):
@@ -828,7 +844,13 @@ async def test_mcp_errors_reach_the_correct_layer(tmp_path, mcp_backend, stage):
 
 
 async def _run_task(
-    tmp_path, *, params=None, plugin_responses=None, semantic_client=None, outputs_dir=None
+    tmp_path,
+    *,
+    params=None,
+    plugin_responses=None,
+    semantic_client=None,
+    outputs_dir=None,
+    callbacks=None,
 ):
     """Run one delegated task through the full pipeline; return (reply payload, plugin model)."""
     db_path, schema_path = _sqlite_fixture(tmp_path)
@@ -847,7 +869,10 @@ async def _run_task(
         semantic_client=semantic_client,
         outputs_dir=outputs_dir,
     )
-    result = await graph.ainvoke({"messages": [HumanMessage(content="每个部门的员工人数")]})
+    config = {"callbacks": callbacks} if callbacks else None
+    result = await graph.ainvoke(
+        {"messages": [HumanMessage(content="每个部门的员工人数")]}, config=config
+    )
 
     reply = next(message for message in result["messages"] if isinstance(message, ToolMessage))
     payload = json.loads(reply.content)
@@ -1414,3 +1439,91 @@ async def test_generator_does_not_retry_transport_errors(monkeypatch):
             {"question": "q", "schema": "", "evidence": ""},
         )
     assert collect.await_count == 1
+
+
+def _assert_task_error_span(directory: Path, error: str | None) -> None:
+    """The public ``nl2sql`` span carries one error summary; success and ``task`` do not."""
+    recorded: list[tuple[str, str]] = []
+    for path in directory.glob("*.json"):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for resource in data.get("resourceSpans", []):
+            for scope in resource.get("scopeSpans", []):
+                for span in scope.get("spans", []):
+                    name = span.get("name") or ""
+                    attrs = {item["key"]: item["value"] for item in span.get("attributes", [])}
+                    text = attrs.get("langsmith.metadata.dataagent.subagent.error", {}).get(
+                        "stringValue"
+                    )
+                    if text:
+                        recorded.append((name, text))
+    if not error:
+        assert recorded == []
+        return
+    assert recorded == [("nl2sql", error)]
+
+
+@pytest.mark.parametrize("collector_first", [False, True])
+@pytest.mark.parametrize("loop_detection", [False, True])
+@pytest.mark.parametrize("scenario", ["missing_column", "budget", "success"])
+async def test_public_nl2sql_span_records_task_errors(
+    tmp_path, collector_first, loop_detection, scenario
+):
+    """Another callback's run copy must not capture the public subagent error."""
+    from langchain_core.tracers.run_collector import RunCollectorCallbackHandler
+
+    from dataagent.extensions.tracing import LocalLangChainTracer
+
+    db_path, schema_path = _sqlite_fixture(tmp_path)
+    params = _plugin_params(db_path, schema_path)
+    params["validator"] = {"db_explain": False}
+    task_call = call("task", {"subagent_type": "nl2sql", "description": "每个部门的员工人数"})
+    if scenario == "missing_column":
+        responses = [
+            task_call,
+            AIMessage(content="```sql\nSELECT missing_column FROM employees\n```"),
+            AIMessage(content='```json\n[{"id": 0, "score": 1, "issues": []}]\n```'),
+            AIMessage(content='```json\n[{"score": 1, "issues": []}]\n```'),
+            AIMessage(content="done"),
+        ]
+    elif scenario == "budget":
+        params["model_call_budget"] = 1
+        responses = [task_call, _PLUGIN_RESPONSES[0], AIMessage(content="done")]
+    else:
+        responses = [task_call, *_PLUGIN_RESPONSES, AIMessage(content="done")]
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        json.dumps(
+            {
+                "models": {
+                    "primary": {
+                        "name": "test-model",
+                        "base_url": "https://example.invalid/v1",
+                        "api_key": "test-secret",
+                    }
+                },
+                "dataagent": {"loop_detection": {"enabled": loop_detection}},
+                "plugins": {"enabled": ["nl2sql"], "config": {"nl2sql": params}},
+            }
+        )
+    )
+    runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=config))
+    async with create_agent(runtime, model=ScriptedModel(responses=responses)) as agent:
+        configured = list(agent.graph.config.get("callbacks") or [])
+        tracer = next(item for item in configured if isinstance(item, LocalLangChainTracer))
+        others = [item for item in configured if item is not tracer]
+        collector = RunCollectorCallbackHandler()
+        ordered = [collector, tracer, *others] if collector_first else [tracer, collector, *others]
+        agent.graph.config["callbacks"] = ordered
+        result = await agent.ainvoke({"messages": [HumanMessage(content="每个部门的员工人数")]})
+    reply = next(message for message in result["messages"] if isinstance(message, ToolMessage))
+    payload = json.loads(reply.content)
+    if scenario == "success":
+        assert payload["error"] is None
+        assert payload["sql"]
+    elif scenario == "budget":
+        assert payload["error"]
+        assert payload["source"] == "llm"
+    else:
+        assert payload["error"]
+        assert "source" not in payload
+    _assert_task_error_span(runtime.paths.for_session("sdk").traces, payload.get("error") or None)
