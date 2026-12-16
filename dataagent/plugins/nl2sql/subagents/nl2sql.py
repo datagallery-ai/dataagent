@@ -228,13 +228,23 @@ def _task_payload(
     return payload
 
 
+def _reply(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the parent-facing JSON message for either a finished task or a caught failure."""
+    error = payload.get("error")
+    if error:
+        from dataagent import record_subagent_error
+
+        record_subagent_error(str(error))
+    return {"messages": [AIMessage(content=json.dumps(payload, ensure_ascii=False, default=str))]}
+
+
 def _error_reply(exc: Exception) -> dict[str, Any]:
     """Report a failed task as a JSON AIMessage instead of raising past the parent."""
     if isinstance(exc, DataAgentError):
         payload = {"error": exc.fact, "source": exc.source, "component": exc.component}
     else:
         payload = {"error": f"nl2sql task failed: {exc}"}
-    return {"messages": [AIMessage(content=json.dumps(payload, ensure_ascii=False))]}
+    return _reply(payload)
 
 
 def _run_config(config: RunnableConfig | None) -> dict[str, Any]:
@@ -356,11 +366,7 @@ def build_subagent(params: dict[str, Any], services) -> dict[str, Any]:
             for hook in reversed(hooks):
                 if hook.event == "after_run":
                     payload = await hook.ainvoke(payload)
-            return {
-                "messages": [
-                    AIMessage(content=json.dumps(payload, ensure_ascii=False, default=str))
-                ]
-            }
+            return _reply(payload)
         except Exception as exc:
             return _error_reply(exc)
         finally:

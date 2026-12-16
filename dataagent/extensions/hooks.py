@@ -70,49 +70,73 @@ def _state_result(result):
     return result
 
 
-def _tool_result(result, request, event):
-    if result is None:
-        return None
-    expected_id = request.tool_call.get("id")
-    if event == "before_tool" and isinstance(result, ToolCallRequest):
-        if result.tool_call.get("id") != expected_id:
-            raise ValueError("Tool Hook must preserve tool_call_id")
-        return result
-    if event in {"before_tool", "after_tool"}:
-        if isinstance(result, ToolMessage):
-            messages = [result]
-        elif isinstance(result, Command) and isinstance(result.update, dict):
-            messages = result.update.get("messages", [])
-        else:
-            messages = []
-        if any(
-            isinstance(message, ToolMessage) and message.tool_call_id == expected_id
-            for message in messages
-        ):
-            return result
-    if inspect.iscoroutine(result):
-        result.close()
-    raise TypeError(
-        "Tool Hook must return None, a ToolCallRequest before execution, or a "
-        "ToolMessage/Command with the matching tool_call_id (before execution short-circuits)"
-    )
-
-
 class _ToolHookAdapter(AgentMiddleware):
     """Expose before/after tool convenience points through the native tool wrapper."""
 
-    def __init__(self, event: str, handler: Callable, params: dict, name: str, matcher: str | None):
-        self.event, self.handler, self.params, self._name, self.matcher = (
+    def __init__(
+        self,
+        event: str,
+        handler: Callable,
+        params: dict,
+        name: str,
+        matcher: str | None,
+        entrypoint: str | None = None,
+    ):
+        self.event, self.handler, self.params, self._name, self.matcher, self.entrypoint = (
             event,
             handler,
             params,
             name,
             matcher,
+            entrypoint,
         )
 
     @property
     def name(self):
         return self._name
+
+    def _tool_result(self, result, request):
+        """Validate a tool Hook result and record a confirmed before_tool short-circuit."""
+        if result is None:
+            return None
+        expected_id = request.tool_call.get("id")
+        if self.event == "before_tool" and isinstance(result, ToolCallRequest):
+            if result.tool_call.get("id") != expected_id:
+                raise ValueError("Tool Hook must preserve tool_call_id")
+            return result
+        if self.event in {"before_tool", "after_tool"}:
+            if isinstance(result, ToolMessage):
+                messages = [result]
+            elif isinstance(result, Command) and isinstance(result.update, dict):
+                messages = result.update.get("messages", [])
+            else:
+                messages = []
+            matched = next(
+                (
+                    message
+                    for message in messages
+                    if isinstance(message, ToolMessage) and message.tool_call_id == expected_id
+                ),
+                None,
+            )
+            if matched is not None:
+                if self.event == "before_tool":
+                    from dataagent.extensions.tracing import record_hook_short_circuit
+
+                    record_hook_short_circuit(
+                        name=self._name,
+                        entrypoint=self.entrypoint or "",
+                        matcher=self.matcher or "",
+                        tool_call=request.tool_call,
+                        message=matched,
+                    )
+                return result
+        if inspect.iscoroutine(result):
+            result.close()
+        raise TypeError(
+            "Tool Hook must return None, a ToolCallRequest before execution, or a "
+            "ToolMessage/Command with the matching tool_call_id (before execution short-circuits)"
+        )
 
     def wrap_tool_call(self, request, handler):
         """Apply a synchronous Hook while retaining native request/result semantics."""
@@ -121,16 +145,18 @@ class _ToolHookAdapter(AgentMiddleware):
         if inspect.iscoroutinefunction(self.handler):
             raise TypeError("Async Hook requires ainvoke/astream, not a synchronous invocation")
         if self.event == "before_tool":
-            updated = _tool_result(
-                self.handler(request, params=deepcopy(self.params)), request, self.event
+            updated = self._tool_result(
+                self.handler(request, params=deepcopy(self.params)),
+                request,
             )
             if isinstance(updated, (ToolMessage, Command)):
                 return updated
             request = request if updated is None else updated
         result = handler(request)
         if self.event == "after_tool":
-            updated = _tool_result(
-                self.handler(request, result, params=deepcopy(self.params)), request, self.event
+            updated = self._tool_result(
+                self.handler(request, result, params=deepcopy(self.params)),
+                request,
             )
             result = result if updated is None else updated
         return result
@@ -146,7 +172,7 @@ class _ToolHookAdapter(AgentMiddleware):
                 result = await self.handler(*args, params=params)
             else:
                 result = await asyncio.to_thread(self.handler, *args, params=params)
-            return _tool_result(result, request, self.event)
+            return self._tool_result(result, request)
 
         if self.event == "before_tool":
             updated = await call(request)
@@ -165,7 +191,14 @@ def compile_hook(spec: HookSpec, handler: Callable, *, name: str) -> AgentMiddle
     _validate_handler(spec.event, handler)
     params = deepcopy(spec.params)
     if spec.event in {"before_tool", "after_tool"}:
-        return _ToolHookAdapter(spec.event, handler, params, name, spec.matcher)
+        return _ToolHookAdapter(
+            spec.event,
+            handler,
+            params,
+            name,
+            spec.matcher,
+            entrypoint=spec.entrypoint,
+        )
 
     if inspect.iscoroutinefunction(handler):
 

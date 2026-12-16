@@ -541,3 +541,211 @@ def test_native_assembly_preserves_compiled_hook_identity_order_and_independent_
     again = build_native_middleware(Limits(), root=root, compiled_hooks=compiled_hooks)
     assert all(again[index] is not native_middleware[index] for index in (*range(offset), -1))
     assert len(compiled_hooks) == 2  # Assembly does not append policies into the caller's list.
+
+
+@pytest.mark.asyncio
+async def test_before_tool_short_circuit_exports_hook_metadata_in_otlp(tmp_path):
+    """Short-circuited before_tool hooks preserve scalar metadata in OTLP spans."""
+    import json
+
+    from dataagent.extensions.tracing import LocalLangChainTracer
+
+    @tool
+    def echo(value: str) -> str:
+        """Echo the input value."""
+        return value
+
+    def short_circuit(request, *, params):
+        return ToolMessage(
+            content="Metadata preloading failed (HTTPStatusError)",
+            tool_call_id=request.tool_call["id"],
+            name=request.tool_call["name"],
+            status="error",
+        )
+
+    spec = HookSpec(
+        event="before_tool",
+        entrypoint="hooks/metadata.py:prepare_recall",
+        matcher="echo",
+    )
+    hook = compile_hook(spec, short_circuit, name="ConfiguredHook__agent__before_tool__11")
+    tracer = LocalLangChainTracer(directory=tmp_path)
+    graph = create_deep_agent(
+        model=ScriptedModel(responses=[call("echo", {"value": "hi"}), AIMessage(content="done")]),
+        tools=[echo],
+        middleware=[hook],
+    )
+    await graph.ainvoke({"messages": [("user", "echo hi")]}, config={"callbacks": [tracer]})
+
+    trace_files = list(tmp_path.glob("*.json"))
+    assert trace_files
+    spans = [
+        sp
+        for path in trace_files
+        for rs in json.loads(path.read_text()).get("resourceSpans", [])
+        for ss in rs.get("scopeSpans", [])
+        for sp in ss.get("spans", [])
+    ]
+    hook_spans = [
+        sp
+        for sp in spans
+        if sp.get("name", "").startswith("ConfiguredHook__agent__before_tool__11")
+    ]
+    assert hook_spans
+    attrs = {a["key"]: a["value"] for a in hook_spans[0].get("attributes", [])}
+    assert attrs["langsmith.metadata.dataagent.hook.event"] == {"stringValue": "before_tool"}
+    assert attrs["langsmith.metadata.dataagent.hook.entrypoint"] == {
+        "stringValue": "hooks/metadata.py:prepare_recall"
+    }
+    assert attrs["langsmith.metadata.dataagent.hook.tool_call_id"]["stringValue"]
+    assert attrs["langsmith.metadata.dataagent.hook.tool_name"] == {"stringValue": "echo"}
+    assert attrs["langsmith.metadata.dataagent.hook.short_circuited"] == {"boolValue": True}
+    assert attrs["langsmith.metadata.dataagent.hook.status"] == {"stringValue": "error"}
+    assert (
+        "Metadata preloading failed"
+        in attrs["langsmith.metadata.dataagent.hook.result_preview"]["stringValue"]
+    )
+
+
+@pytest.mark.parametrize("async_hook", [False, True])
+@pytest.mark.parametrize("result_type", ["message", "command"])
+async def test_short_circuit_metadata_is_not_inherited_by_later_hooks(
+    tmp_path, async_hook, result_type
+):
+    """Only the hook that short-circuits records its entrypoint and tool_call_id."""
+    import json
+
+    from dataagent.extensions.tracing import LocalLangChainTracer
+
+    @tool
+    def echo(value: str) -> str:
+        """Echo the input value."""
+        return value
+
+    def allow(request, *, params):
+        return None
+
+    def skip(request, *, params):
+        raise AssertionError("unmatched hook must not run")
+
+    def stop(request, *, params):
+        message = ToolMessage(
+            content="stopped by C",
+            tool_call_id=request.tool_call["id"],
+            name=request.tool_call["name"],
+            status="error",
+        )
+        if result_type == "command":
+            return Command(update={"messages": [message]})
+        return message
+
+    async def async_allow(request, *, params):
+        return allow(request, params=params)
+
+    async def async_skip(request, *, params):
+        return skip(request, params=params)
+
+    async def async_stop(request, *, params):
+        return stop(request, params=params)
+
+    hooks = [
+        compile_hook(
+            HookSpec(event="before_tool", entrypoint="hooks/a.py:allow", matcher="echo"),
+            async_allow if async_hook else allow,
+            name="ConfiguredHook__agent__before_tool__0",
+        ),
+        compile_hook(
+            HookSpec(event="before_tool", entrypoint="hooks/b.py:skip", matcher="other"),
+            async_skip if async_hook else skip,
+            name="ConfiguredHook__agent__before_tool__1",
+        ),
+        compile_hook(
+            HookSpec(event="before_tool", entrypoint="hooks/c.py:stop", matcher="echo"),
+            async_stop if async_hook else stop,
+            name="ConfiguredHook__agent__before_tool__2",
+        ),
+    ]
+    tracer = LocalLangChainTracer(directory=tmp_path)
+    graph = create_deep_agent(
+        model=ScriptedModel(responses=[call("echo", {"value": "hi"}), AIMessage(content="done")]),
+        tools=[echo],
+        middleware=hooks,
+    )
+    payload = {"messages": [("user", "echo hi")]}
+    config = {"callbacks": [tracer]}
+    if async_hook:
+        await graph.ainvoke(payload, config=config)
+    else:
+        graph.invoke(payload, config=config)
+
+    spans = [
+        span
+        for path in tmp_path.glob("*.json")
+        for resource in json.loads(path.read_text()).get("resourceSpans", [])
+        for scope in resource.get("scopeSpans", [])
+        for span in scope.get("spans", [])
+    ]
+
+    def attrs_for(name):
+        matched = [span for span in spans if str(span.get("name", "")).startswith(name)]
+        assert matched, name
+        return {item["key"]: item["value"] for item in matched[0].get("attributes", [])}
+
+    for name in (
+        "ConfiguredHook__agent__before_tool__0",
+        "ConfiguredHook__agent__before_tool__1",
+    ):
+        attrs = attrs_for(name)
+        assert "langsmith.metadata.dataagent.hook.entrypoint" not in attrs
+        assert "langsmith.metadata.dataagent.hook.short_circuited" not in attrs
+        assert "langsmith.metadata.dataagent.hook.tool_call_id" not in attrs
+    stopped = attrs_for("ConfiguredHook__agent__before_tool__2")
+    assert stopped["langsmith.metadata.dataagent.hook.entrypoint"] == {
+        "stringValue": "hooks/c.py:stop"
+    }
+    assert stopped["langsmith.metadata.dataagent.hook.short_circuited"] == {"boolValue": True}
+    assert stopped["langsmith.metadata.dataagent.hook.tool_call_id"]["stringValue"]
+    assert (
+        "stopped by C" in stopped["langsmith.metadata.dataagent.hook.result_preview"]["stringValue"]
+    )
+
+
+async def test_state_hook_does_not_stamp_nested_traceable(tmp_path):
+    """A traceable call inside a state hook must not inherit the hook entrypoint."""
+    import json
+
+    from langsmith import traceable
+
+    from dataagent.extensions.tracing import LocalLangChainTracer
+
+    @traceable(name="nested_lookup")
+    def nested_lookup():
+        return "ok"
+
+    def handler(state, runtime, *, params):
+        assert nested_lookup() == "ok"
+        return None
+
+    hook = compile_hook(
+        HookSpec(event="before_model", entrypoint="hooks/ir.py:prepare_context"),
+        handler,
+        name="ConfiguredHook__agent__before_model__0",
+    )
+    tracer = LocalLangChainTracer(directory=tmp_path)
+    graph = create_deep_agent(
+        model=ScriptedModel(responses=[AIMessage(content="done")]),
+        middleware=[hook],
+    )
+    await graph.ainvoke({"messages": [("user", "hi")]}, config={"callbacks": [tracer]})
+
+    spans = [
+        span
+        for path in tmp_path.glob("*.json")
+        for resource in json.loads(path.read_text()).get("resourceSpans", [])
+        for scope in resource.get("scopeSpans", [])
+        for span in scope.get("spans", [])
+    ]
+    nested = [span for span in spans if span.get("name") == "nested_lookup"]
+    assert nested
+    attrs = {item["key"]: item["value"] for item in nested[0].get("attributes", [])}
+    assert "langsmith.metadata.dataagent.hook.entrypoint" not in attrs
