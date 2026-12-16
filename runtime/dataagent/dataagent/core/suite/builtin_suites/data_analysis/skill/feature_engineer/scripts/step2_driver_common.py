@@ -26,22 +26,27 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-# Workspace-relative first (step1_0 may copy it there), then the packaged skill
-# copy under ``references/``. That copy is the same file and keeps step2 runnable
-# when the upstream sampling stage does not materialize a workspace copy.
-_PACKAGED_DATA_SOURCE = (
-    Path(__file__).resolve().parent.parent / "references" / "data_source.json"
-)
+# The workspace ``data_source.json`` (materialized by step1_0's
+# ``materialize_scene.py --warehouse <方言>``) is the ONLY profile source. There is
+# deliberately no packaged ClickHouse fallback: a missing copy must fail loudly here,
+# never silently render the wrong dialect against a non-ClickHouse warehouse.
 _DATA_SOURCE_CANDIDATES = (
     Path("data_source.json"),
-    _PACKAGED_DATA_SOURCE,
 )
 
 _PLACEHOLDER_RE = re.compile(r"<([A-Za-z_][A-Za-z0-9_]*)>")
 
 # Only these warehouse placeholders are bound at drive time. Everything else
 # ({{output_database}}, <user_id>, ...) is bound by the individual expander.
-_BINDABLE = ("catalog_columns", "catalog_tables")
+_BINDABLE = (
+    "catalog_columns",
+    "catalog_tables",
+    "catalog_db_expr",
+    "catalog_table_expr",
+    "catalog_name_expr",
+    "catalog_type_expr",
+    "catalog_position_expr",
+)
 
 
 def find_data_source(start: Path | None = None) -> Path | None:
@@ -55,15 +60,27 @@ def find_data_source(start: Path | None = None) -> Path | None:
 
 
 def load_data_source(start: Path | None = None) -> dict[str, Any]:
-    """Load ``data_source.json``; return ``{}`` when it is not materialized yet."""
+    """Load the workspace ``data_source.json``; fail loudly when it is missing.
+
+    No silent dialect fallback exists (a wrong dialect only fails later, at the
+    warehouse, after wasting a full run): a missing or unreadable file stops the
+    driver with the copy instruction instead.
+    """
     path = find_data_source(start)
     if path is None:
-        return {}
+        raise SystemExit(
+            "工作区缺 data_source.json（仓 profile，含 dialect 与 catalog 映射）。"
+            "先从 Sampling 阶段产物区把 data_source.json 复制到当前工作区再运行；"
+            "无法复制时重跑 materialize_scene.py --warehouse <任务仓方言>。"
+            "禁止在缺 profile 的情况下按任何默认方言生成 SQL。"
+        )
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return value if isinstance(value, dict) else {}
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"data_source.json 无法解析（{path}）：{exc}") from exc
+    if not isinstance(value, dict):
+        raise SystemExit(f"{path} 必须包含一个 JSON 对象")
+    return value
 
 
 def bind_placeholders(sql_text: str, data_source: dict[str, Any]) -> str:
@@ -95,6 +112,23 @@ def unbound_placeholders(sql_text: str) -> list[str]:
             if match.group(1) in _BINDABLE and match.group(1) not in found:
                 found.append(match.group(1))
     return found
+
+
+def split_materialize_statements(sql: str) -> tuple[str, str]:
+    """Split a DROP+CREATE materialization into (drop, create) command texts.
+
+    The expanders join ``create_head`` prefixes with ``;\n``; the body never contains
+    a statement separator, so the first ``;\n`` is the boundary.
+    """
+    marker = ";\n"
+    index = sql.find(marker)
+    if index < 0:
+        raise SystemExit("物化 SQL 应含 DROP 与 CREATE 两条语句，但找不到语句分隔符")
+    drop = sql[: index + 1].strip() + "\n"
+    create = sql[index + 2 :].strip() + "\n"
+    if not drop.lstrip().upper().startswith("DROP TABLE"):
+        raise SystemExit(f"物化 SQL 第一条语句不是 DROP TABLE：{drop[:80]!r}")
+    return drop, create
 
 
 def write_manifest(path: Path, payload: dict[str, Any]) -> None:

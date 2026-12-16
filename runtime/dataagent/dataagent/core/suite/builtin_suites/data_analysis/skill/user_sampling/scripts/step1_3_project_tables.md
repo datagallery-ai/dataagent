@@ -18,18 +18,23 @@ JOIN {{output_database}}.step1_temp_sampled_users AS s
 WHERE <valid_user>
 ```
 
-`prelabeled` 沿用源表自己的标签列，筛选值使用 plan 的 `label_values`：
+`prelabeled` 用源表标签列的原始取值筛行，但交付表中的标签列统一归一化为 0/1，列名为 `label`（与 `step1_temp_sampled_users` 的口径一致，下游各阶段只认 0/1）：
 
 ```sql
 <LOGICAL_MATERIALIZE target="{{output_database}}.<table>">
 <LOGICAL_DEDUPLICATE keys="src.<user_key>" order_by="<源表的稳定排序>">
-SELECT src.*
+SELECT src.*,
+  CASE WHEN src.<label_column> IN (<label_values.positive 各取值>) THEN 1
+       WHEN src.<label_column> IN (<label_values.negative 各取值>) THEN 0
+  END AS label
 FROM {{source_database}}.<table> AS src
 JOIN {{output_database}}.step1_temp_sampled_users AS s
   ON src.<user_key> = s.user_key
 WHERE <valid_user>
   AND src.<label_column> IN (<label_values.negative>, <label_values.positive>)
 ```
+
+取值是否加引号按该列在 schema 里的 `valueType` 判断。源标签列名恰为 `label` 时，用显式列清单（除 `label` 外的全部源列 + 归一化列）替换 `src.*`，避免同名列重复；列名不同时原标签列随 `src.*` 保留，归一化 `label` 列追加在最后。源标签取值本身已是 0/1 时，归一化结果与其一致。
 
 ## user_keyed
 

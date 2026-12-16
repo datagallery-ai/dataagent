@@ -6,7 +6,7 @@
 
 统计投影类型为 `user_table` 的那张交付表：总行数、去重用户数、正样本人数、负样本人数，以及正样本人数除以负样本人数。
 
-`regular` 的标签列是投影时追加的 `label`，正值是 1，负值是 0。`prelabeled` 的标签列和正负值用 plan 的 `keys.label_column`、`label_values`。
+`regular` 的标签列是投影时追加的 `label`，正值是 1，负值是 0。`prelabeled` 的交付表同样带归一化后的 `label` 列（0/1，见 step1_3），统计也按 0/1 计数。
 
 ## 2. 交付表张数
 
@@ -15,6 +15,23 @@
 ## 3. 每张交付表的行数
 
 对 `projections[]` 里每张表统计行数，记入 `projection_tables`。`user_table` 额外写 `has_label: true`。
+
+`projection_tables` 必须是数组（禁止写成以表名为键的对象），每个元素：
+
+```json
+{
+  "table": "<表名>",
+  "type": "<projection 类型：user_table / user_keyed / entity_keyed>",
+  "user_key": "<该表的键列（user_table / user_keyed 必填）>",
+  "rows": "<行数>",
+  "has_label": true
+}
+```
+
+`type` 与 `user_key` 从 step1_3 的投影记录原样抄入；下游 step2_0 骨架生成器按
+`table` / `type` / `user_key` 三个键解析。抄入前对照 `step1_0_table_schema.json`
+核对每张 `user_keyed` 表的键列真实存在：键列不在该表列清单时，先回 step1_0 修正
+plan 的 projections 再继续（下游 step2_0_1 会做同样的硬校验并拒绝生成画像 SQL）。
 
 ## 4. 测试集和重叠人数
 
@@ -54,6 +71,16 @@ JOIN {{output_database}}.step1_test_users AS test
 }
 ```
 
-统计文件还包含 `scene_id`、`run_id`、`source_database`、`output_database`、`entity_scope.target`、`T0`、时间窗、`sample_size`、`actual_sample_size`、`mode`、配置与实际正负比、`label_stats`、`table_count_check` 和 `projection_tables`。`entity_scope.target` 和 `mode` 从 plan 原样抄入，`mode` 是 `regular` 或 `prelabeled`。
+统计文件还包含 `scene_id`、`run_id`、`source_database`、`output_database`、`entity_scope.target`、`T0`、时间窗、`sample_size`、`actual_sample_size`、`mode`、配置与实际正负比、`label_stats`、`table_count_check`、`projection_tables` 和 `scene_binding`。`entity_scope.target` 和 `mode` 从 plan 原样抄入，`mode` 是 `regular` 或 `prelabeled`。
+
+`scene_binding` 从工作区 `scene.yaml` 与 plan 抄入，供下游特征工程使用，缺一项省一项；但 `geo_columns` 必须整块照抄 `scene.yaml` 的同一对象，含 `exclude_patterns` 和 `output_suffix` 在内的全部子键，不得拆散或省略（下游用它区分原始城市列和哈希列，漏子键会把派生列误判成城市列）：
+
+| 字段 | 来源 |
+|---|---|
+| `entity_key` | plan 的 `keys.entity_key_default`（实体键列名） |
+| `entity_dim` | plan 的 `sampling_sources.entity_dim`（实体维表） |
+| `label_column_aliases` | `scene.yaml` 的 `sampling.prelabeled.label_column_aliases` |
+| `list_delimiters` | `scene.yaml` 的 `list_delimiters` |
+| `geo_columns` | `scene.yaml` 的 `geo_columns` |
 
 写好后读取 `scripts/step1_5_finalize.md`。

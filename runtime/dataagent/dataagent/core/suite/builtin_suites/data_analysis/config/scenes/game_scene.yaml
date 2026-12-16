@@ -1,5 +1,7 @@
-# 文件名（不含扩展名）即 semantic_download 的 scene_name。scene_id 只写入采样 plan。
+# 文件名（不含扩展名）默认即 semantic_download 的 scene_name；semantic_scene 显式声明时以它为准。
+# scene_id 只写入采样 plan。
 scene_id: game_user_targeting
+semantic_scene: game_scene
 match_terms: [游戏, game, 下载, 安装]
 
 entity:
@@ -8,6 +10,16 @@ entity:
     - game_info
     - game_feedback
     - game_brand
+    - game_act_info
+    - game_asset
+    - game_coupon_info
+    - game_culture
+    - game_growth
+    - game_hardware
+    - game_play
+    - game_prize_info
+    - game_pro_sale
+    - game_social
   key_table: game_info
   key_column: game_id
 

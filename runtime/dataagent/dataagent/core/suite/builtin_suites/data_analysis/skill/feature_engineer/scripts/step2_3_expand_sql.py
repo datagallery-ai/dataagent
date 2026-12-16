@@ -25,24 +25,49 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
+SUITE_ROOT = SCRIPTS_DIR.parents[2]
+if str(SUITE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SUITE_ROOT))
+
+import sql_dialect  # noqa: E402
+from step2_driver_common import load_data_source as _load_data_source  # noqa: E402
+
+_PROFILE: sql_dialect.WarehouseProfile | None = None
+
+
+def current_profile() -> sql_dialect.WarehouseProfile:
+    global _PROFILE
+    if _PROFILE is None:
+        _PROFILE = sql_dialect.profile_from_data_source(_load_data_source(Path(".")))
+    return _PROFILE
 TEMPLATE_REPORT = SCRIPTS_DIR / "step2_3_cleaning_report.sql"
 TEMPLATE_CLEANING = SCRIPTS_DIR / "step2_3_feature_cleaning.sql"
 TEMPLATE_VALIDATION = SCRIPTS_DIR / "step2_3_validation.sql"
 POLICY_JSON = SCRIPTS_DIR.parent / "references" / "cleaning_policy.json"
 
 PROFILE_BLOCK = "/*__WIDE_COLUMN_PROFILE_SELECTS__*/"
+REPORT_HEAD_BLOCK = "/*__MATERIALIZE_HEAD__*/"
 EXCEPT_BLOCK = "/*__CLEANING_EXCEPT_CLAUSE__*/"
 # Inlined EXCEPT-column literal; resolved against the warehouse's column catalog at
 # submit time (see step2_3_validation.sql), never used as a SQL block of its own.
 EXCEPT_LITERAL_BLOCK = "/*__EXCEPT_COLUMNS_LITERAL__*/"
 
-# Placeholders intentionally left for submit-time binding (per references/data_source.md), not
-# expand-time: the warehouse's column-catalog table name.
-DEFERRED_PLACEHOLDERS = {"catalog_columns", "catalog_tables"}
+# Placeholders intentionally left for submit-time binding (per the workspace
+# data_source.md), not expand-time: the warehouse's column-catalog table name.
+DEFERRED_PLACEHOLDERS = {
+    "catalog_columns",
+    "catalog_tables",
+    "catalog_db_expr",
+    "catalog_table_expr",
+    "catalog_name_expr",
+    "catalog_type_expr",
+    "catalog_position_expr",
+}
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _ANGLE_RE = re.compile(r"<([A-Za-z_][A-Za-z0-9_]*)>")
@@ -222,6 +247,17 @@ def _replace_outside_comments(template: str, replacements: dict[str, str]) -> st
     return "\n".join(lines)
 
 
+def _in_literal(values: list[str]) -> str:
+    """Dialect-aware ``IN`` literal: ClickHouse array vs parenthesized list."""
+    if current_profile().capabilities.except_select:
+        return _sql_string_array(values)
+    escaped = ", ".join(
+        "'" + str(v).replace("\\", "\\\\").replace("'", "''") + "'"
+        for v in values
+    )
+    return f"({escaped})"
+
+
 def _sql_string_array(values: list[str]) -> str:
     """Render a ClickHouse array-of-strings literal for inlining a name list."""
     items = ", ".join("'" + str(value).replace("\\", "\\\\").replace("'", "''") + "'" for value in values)
@@ -271,10 +307,11 @@ def _profile_select(wide_table: str, column: dict[str, str]) -> str:
         "SELECT\n"
         f"    {_quote(name)} AS column_name,\n"
         f"    {_quote(column['type'])} AS data_type,\n"
-        f"    round((count() - count({name})) * 100.0 / count(), 4) AS null_rate,\n"
-        f"    uniqExact({name}) AS n_unique,\n"
-        "    arrayStringConcat(arraySlice(arrayDistinct(groupArray(toString("
-        f"{name}))), 1, 5), ',') AS sample_values\n"
+        f"    round(({current_profile().count_all()} - count({name}))"
+        f" * 100.0 / {current_profile().count_all()}, 4) AS null_rate,\n"
+        f"    {current_profile().count_distinct(name)} AS n_unique,\n"
+        f"    {current_profile().sample_distinct_values(name, from_table=wide_table)}"
+        " AS sample_values\n"
         f"FROM {wide_table}"
     )
 
@@ -311,6 +348,18 @@ def _report_batch_sql(
             ".step2_3_cleaning_report\n",
             f".{table_name}\n",
         )
+    if REPORT_HEAD_BLOCK not in _non_comment_text(report_sql):
+        raise SystemExit(f"报告模板缺 {REPORT_HEAD_BLOCK} 方言块，无法注入 DDL 头")
+    head_text = current_profile().materialize_head_text(
+        f"{output_database}.{table_name}",
+        order_by=("feature",),
+    )
+    report_sql = "\n".join(
+        line.replace(REPORT_HEAD_BLOCK, head_text)
+        if not line.lstrip().startswith("--")
+        else line
+        for line in report_sql.splitlines()
+    )
     report_sql = report_sql.replace(PROFILE_BLOCK, selections)
     report_sql = report_sql.replace("/*__PROTECTED_COLUMNS__*/", protected_literal)
     report_sql = report_sql.replace(
@@ -329,13 +378,11 @@ def _combine_report_sql(output_database: str, batch_tables: list[str]) -> str:
     unions = "\nUNION ALL\n".join(
         f"SELECT * FROM {output_database}.{table}" for table in batch_tables
     )
-    return (
-        f"CREATE OR REPLACE TABLE {output_database}.step2_3_cleaning_report\n"
-        "ENGINE = MergeTree\n"
-        "ORDER BY feature\n"
-        "AS\n"
-        f"{unions};\n"
+    heads = current_profile().create_head(
+        f"{output_database}.step2_3_cleaning_report", order_by=("feature",)
     )
+    body = heads[:-1] + [f"{heads[-1]}\nAS\n{unions};\n"]
+    return ";\n".join(body) if len(body) > 1 else body[0]
 
 
 def build_report_batches(
@@ -353,8 +400,18 @@ def build_report_batches(
         raise SystemExit("step2_2_wide_aggregated 列清单为空，无法展开清洗画像")
 
     policy = _load_policy()
-    output_database = str(schema.get("output_database") or "{{output_database}}").strip()
-    protected = [str(schema.get(role) or f"<{role}>").strip() for role in policy["protected_role_keys"]]
+    output_database = str(schema.get("output_database") or "").strip()
+    if not output_database:
+        raise SystemExit("schema_resolution.output_database 为空，无法展开清洗画像 SQL")
+    # Only roles resolved to a real column are protected; missing roles (e.g. a scene
+    # without age/gender) are dropped instead of rendering a bogus "<role>" literal.
+    protected = [
+        str(schema.get(role) or "").strip()
+        for role in policy["protected_role_keys"]
+    ]
+    protected = [name for name in protected if name]
+    if not protected:
+        raise SystemExit("清洗策略 protected_role_keys 中没有任何列在 schema 里可解析")
     protected_literal = ", ".join(_quote(name) for name in protected)
     wide_table = f"{output_database}.step2_2_wide_aggregated"
     max_bytes = int(policy["report_sql_max_bytes"] or 0)
@@ -403,8 +460,18 @@ def expand(
         raise SystemExit("step2_2_wide_aggregated 列清单为空，无法展开清洗画像")
 
     policy = _load_policy()
-    output_database = str(schema.get("output_database") or "{{output_database}}").strip()
-    protected = [str(schema.get(role) or f"<{role}>").strip() for role in policy["protected_role_keys"]]
+    output_database = str(schema.get("output_database") or "").strip()
+    if not output_database:
+        raise SystemExit("schema_resolution.output_database 为空，无法展开清洗画像 SQL")
+    # Only roles resolved to a real column are protected; missing roles (e.g. a scene
+    # without age/gender) are dropped instead of rendering a bogus "<role>" literal.
+    protected = [
+        str(schema.get(role) or "").strip()
+        for role in policy["protected_role_keys"]
+    ]
+    protected = [name for name in protected if name]
+    if not protected:
+        raise SystemExit("清洗策略 protected_role_keys 中没有任何列在 schema 里可解析")
     protected_literal = ", ".join(_quote(name) for name in protected)
     wide_table = f"{output_database}.step2_2_wide_aggregated"
 
@@ -427,24 +494,56 @@ def expand(
     orphans = [feature for feature in drop if feature not in wide_set]
     except_columns = [column["name"] for column in wide_columns if column["name"] in drop_map]
 
-    clause = (
-        ""
-        if not except_columns
-        else "EXCEPT (" + ", ".join(_except_ident(name) for name in except_columns) + ")"
-    )
+    profile = current_profile()
+    if profile.capabilities.except_select:
+        clause = (
+            ""
+            if not except_columns
+            else "EXCEPT (" + ", ".join(_except_ident(name) for name in except_columns) + ")"
+        )
+        projection = f"* {clause}".rstrip()
+    else:
+        # 无 EXCEPT 能力的仓：显式列清单（宽表全部列减去 DROP 列）。
+        dropped = set(except_columns)
+        projection = ", ".join(
+            profile.quote_ident(str(column["name"]))
+            for column in wide_columns
+            if str(column["name"]) not in dropped
+        )
     role_map = {"output_database": output_database}
     role_map.update({role: name for role, name in zip(policy["protected_role_keys"], protected)})
+    user_id = str(role_map.get("user_id") or "").strip()
+    if not user_id:
+        raise SystemExit("清洗计划缺少 user_id 保护角色，无法渲染验证门禁")
+    # 方言块先注入、角色占位符替换随后：head 块值里的 {{output_database}} / <user_id> 由 role_map 替换循环绑定。
+    cleaning_sql = TEMPLATE_CLEANING.read_text(encoding="utf-8")
+    cleaning_sql = cleaning_sql.replace("/*__CLEANING_PROJECTION__*/", projection)
+    cleaning_sql = cleaning_sql.replace(
+        "/*__MATERIALIZE_HEAD__*/",
+        profile.materialize_head_text(
+            "{{output_database}}.step2_3_wide_cleaned",
+            order_by=("<user_id>",),
+            settings=("allow_nullable_key = 1",),
+        ),
+    )
     cleaning_sql = _replace_outside_comments(
-        TEMPLATE_CLEANING.read_text(encoding="utf-8"),
+        cleaning_sql,
         role_map,
     )
-    cleaning_sql = cleaning_sql.replace(EXCEPT_BLOCK, clause)
 
+    catalog = profile.catalog
+    count_all = profile.count_all()
+    uniq_user = profile.count_distinct(user_id)
     validation_sql = _replace_outside_comments(
         TEMPLATE_VALIDATION.read_text(encoding="utf-8"),
         role_map,
     )
-    validation_sql = validation_sql.replace(EXCEPT_LITERAL_BLOCK, _sql_string_array(except_columns))
+    validation_sql = validation_sql.replace("/*__COUNT_ALL__*/", count_all)
+    validation_sql = validation_sql.replace("/*__UNIQ_USER__*/", uniq_user)
+    validation_sql = validation_sql.replace(
+        "/*__USER_KEY_UNIQUE__*/", f"{count_all} = {uniq_user}"
+    )
+    validation_sql = validation_sql.replace(EXCEPT_LITERAL_BLOCK, _in_literal(except_columns))
     validation_sql = validation_sql.replace("/*__PROTECTED_COLUMNS__*/", protected_literal)
 
     plan = {
@@ -472,6 +571,18 @@ def _assert_expanded(path: Path, text: str) -> None:
     angle = _ANGLE_RE.search(active)
     if angle and angle.group(1) not in DEFERRED_PLACEHOLDERS:
         raise SystemExit(f"{path} 仍含未替换占位符 {angle.group(0)}")
+
+
+def _write_expanded(path: Path, text: str) -> None:
+    """Assert + write, normalizing the ``FORMAT JSON`` tail to the current warehouse."""
+    _assert_expanded(path, text)
+    path.write_text(
+        sql_dialect.normalize_collect_format(
+            _non_comment_text(text).rstrip() + "\n", current_profile()
+        ),
+        encoding="utf-8",
+    )
+    print(f"已写出 {path}")
 
 
 def main() -> None:
@@ -510,23 +621,17 @@ def main() -> None:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     out_report = args.out_dir / "step2_3_cleaning_report_expanded.sql"
-    _assert_expanded(out_report, report_sql)
-    out_report.write_text(_non_comment_text(report_sql).rstrip() + "\n", encoding="utf-8")
-    print(f"已写出 {out_report}")
+    _write_expanded(out_report, report_sql)
 
     if plan is None:
         print("第一遍（未提供 --raw-report）：只产出画像 SQL，提交建 step2_3_cleaning_report 后带 --raw-report 重跑。")
         return
 
     out_cleaning = args.out_dir / "step2_3_feature_cleaning_expanded.sql"
-    _assert_expanded(out_cleaning, cleaning_sql)
-    out_cleaning.write_text(_non_comment_text(cleaning_sql).rstrip() + "\n", encoding="utf-8")
-    print(f"已写出 {out_cleaning}")
+    _write_expanded(out_cleaning, cleaning_sql)
 
     out_validation = args.out_dir / "step2_3_validation_expanded.sql"
-    _assert_expanded(out_validation, validation_sql)
-    out_validation.write_text(_non_comment_text(validation_sql).rstrip() + "\n", encoding="utf-8")
-    print(f"已写出 {out_validation}")
+    _write_expanded(out_validation, validation_sql)
 
     out_plan = args.out_dir / "step2_3_cleaning_plan.json"
     out_plan.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

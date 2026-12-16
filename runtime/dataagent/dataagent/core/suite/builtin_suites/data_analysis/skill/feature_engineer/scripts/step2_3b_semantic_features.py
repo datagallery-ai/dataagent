@@ -41,6 +41,22 @@ from pathlib import Path
 from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
+SUITE_ROOT = SCRIPTS_DIR.parents[2]
+if str(SUITE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SUITE_ROOT))
+
+import sql_dialect  # noqa: E402
+
+_PROFILE: sql_dialect.WarehouseProfile | None = None
+
+
+def current_profile() -> sql_dialect.WarehouseProfile:
+    global _PROFILE
+    if _PROFILE is None:
+        _PROFILE = sql_dialect.profile_from_data_source(
+            load_data_source(Path("."))
+        )
+    return _PROFILE
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -524,9 +540,9 @@ def parse_config(
     errors: list[str] = []
     enabled = _enabled_set(config)
 
-    profile = config.get("target_game_profile") or {}
+    profile = config.get("entity_profile") or {}
     if not isinstance(profile, dict):
-        raise ConfigError("target_game_profile 必须是对象")
+        raise ConfigError("entity_profile 必须是对象")
     vocab = config.get("vocabularies") or {}
     if not isinstance(vocab, dict):
         raise ConfigError("vocabularies 必须是对象")
@@ -619,35 +635,36 @@ class _Substituter:
     def __init__(
         self,
         source_db: str,
-        target_game: str,
+        target_entity: str,
         profile: dict[str, Any],
         vocab: dict[str, Any],
-        keep_target_game: bool,
+        keep_target_entity: bool,
     ) -> None:
         self.source_db = source_db
-        self.target_game = target_game
+        self.target_entity = target_entity
         self.profile = profile
         self.vocab = vocab
-        self.keep_target_game = keep_target_game
+        self.keep_target_entity = keep_target_entity
 
     def __call__(self, text: str) -> str:
         def param_repl(match: re.Match[str]) -> str:
             key = match.group(1)
             if key == "source_db":
                 return self.source_db
-            if key == "target_game":
-                if self.keep_target_game:
+            if key == "target_entity":
+                # keep 模式（契约片段）保留配置原文的占位符，交给 NL2SQL 替换。
+                if self.keep_target_entity:
                     return match.group(0)
-                return _sql_literal(self.target_game)
+                return _sql_literal(self.target_entity)
             raise ConfigError(
-                f"未知占位符 {match.group(0)}（只允许 source_db/target_game/profile.X/vocab.X）"
+                f"未知占位符 {match.group(0)}（只允许 source_db/target_entity/profile.X/vocab.X）"
             )
 
         def profile_repl(match: re.Match[str]) -> str:
             key = match.group(1)
             if key not in self.profile:
-                raise ConfigError(f"target_game_profile 缺少键 {key}（该特征已启用，必须补全）")
-            return _sql_literal(_scalar(self.profile[key], f"target_game_profile.{key}"))
+                raise ConfigError(f"entity_profile 缺少键 {key}（该特征已启用，必须补全）")
+            return _sql_literal(_scalar(self.profile[key], f"entity_profile.{key}"))
 
         def vocab_repl(match: re.Match[str]) -> str:
             key = match.group(1)
@@ -701,11 +718,10 @@ def _render_create_sql(
         f"-- 装配形态：嵌套 1-JOIN-per-layer（每层恰好 1 个 LEFT JOIN，规避仓多 JOIN bug）；启用特征 {feature_count} 个。",
         "-- 本文件为生成器产物，禁止手工改写；发现问题请修正配置或参数后重新运行生成器。",
         "",
-        f"CREATE OR REPLACE TABLE {output_db}.{SEMANTIC_TABLE}",
-        "ENGINE = MergeTree",
-        f"ORDER BY {user_id}",
-        "SETTINGS allow_nullable_key = 1",
-        "AS",
+        current_profile().materialize_head_text(
+            f"{output_db}.{SEMANTIC_TABLE}", order_by=(user_id,),
+            settings=("allow_nullable_key = 1",),
+        ),
         "SELECT *",
         "FROM (",
     ]
@@ -753,28 +769,48 @@ def _render_validation_sql(
     user_id: str,
     data_source: dict[str, Any],
 ) -> str:
+    profile = current_profile()
+    catalog = profile.catalog
     count = len(feature_names)
     names_sql = ", ".join(_sql_literal(name) for name in feature_names)
+    count_all = profile.count_all()
+    uniq_user = profile.count_distinct(user_id)
+    base_rows_sql = f"(SELECT {count_all} FROM {output_db}.{INPUT_TABLE})"
+    base_cols_sql = (
+        f"(SELECT {count_all} FROM <catalog_columns>\n"
+        f"     WHERE {catalog.database_column} = {_sql_literal(output_db)} "
+        f"AND {catalog.column_table_column} = '{INPUT_TABLE}')"
+    )
+    actual_cols_sql = (
+        f"(SELECT {count_all} FROM <catalog_columns>\n"
+        f"     WHERE {catalog.database_column} = {_sql_literal(output_db)} "
+        f"AND {catalog.column_table_column} = '{SEMANTIC_TABLE}')"
+    )
+    sem_cols_sql = (
+        f"(SELECT {count_all} FROM <catalog_columns>\n"
+        f"     WHERE {catalog.database_column} = {_sql_literal(output_db)} "
+        f"AND {catalog.column_table_column} = '{SEMANTIC_TABLE}'\n"
+        f"       AND {catalog.column_name_column} IN ({names_sql}))"
+    )
+    tail = profile.collect_output_tail()
+    tail_line = f"{tail};" if tail else ";"
     text = f"""-- step2_3b: 语义宽表校验（单条 SELECT，全部布尔列须为 1）
 -- 本文件由 step2_3b_semantic_features.py 生成；禁止手工改写，发现问题请修正配置后重新运行生成器。
 -- <catalog_columns> 由生成器按 data_source.json 绑定，禁止手工替换。
 
 SELECT
-    count() AS n_rows,
-    uniqExact({user_id}) AS n_users,
-    (SELECT count() FROM {output_db}.{INPUT_TABLE}) AS base_rows,
-    (SELECT count() FROM <catalog_columns>
-     WHERE database = {_sql_literal(output_db)} AND table = '{INPUT_TABLE}') AS base_cols,
-    (SELECT count() FROM <catalog_columns>
-     WHERE database = {_sql_literal(output_db)} AND table = '{SEMANTIC_TABLE}') AS actual_cols,
-    (SELECT count() FROM <catalog_columns>
-     WHERE database = {_sql_literal(output_db)} AND table = '{SEMANTIC_TABLE}'
-       AND name IN ({names_sql})) AS sem_cols,
-    count() = base_rows AS row_count_preserved,
-    count() = uniqExact({user_id}) AS user_key_unique,
-    actual_cols = base_cols + {count} AS column_count_ok,
-    sem_cols = {count} AS sem_columns_present
-FORMAT JSON;
+    {count_all} AS n_rows,
+    {uniq_user} AS n_users,
+    {base_rows_sql} AS base_rows,
+    {base_cols_sql} AS base_cols,
+    {actual_cols_sql} AS actual_cols,
+    {sem_cols_sql} AS sem_cols,
+    {count_all} = {base_rows_sql} AS row_count_preserved,
+    {count_all} = {uniq_user} AS user_key_unique,
+    {actual_cols_sql} = {base_cols_sql} + {count} AS column_count_ok,
+    {sem_cols_sql} = {count} AS sem_columns_present
+FROM {output_db}.{SEMANTIC_TABLE}
+{tail_line}
 """
     return bind_placeholders(text, data_source)
 
@@ -839,7 +875,7 @@ def _render_semantic_md(
         "# step2_3b 语义先验特征（生成器产出，禁止手工改写）",
         "",
         f"- 配置：`{header['config_path']}`（sha256 `{header['config_sha256']}`）",
-        f"- 目标游戏（任务参数原文）：{header['target_game']}",
+        f"- 目标实体（任务参数原文）：{header['target_entity']}",
         f"- 源库 / 输出库：{header['source_database']} / {header['output_database']}",
         f"- 输入 → 输出：`{INPUT_TABLE}` → `{SEMANTIC_TABLE}`（用户键 `{header['user_id']}`）",
         f"- 启用特征 {feature_count} 个，禁用 {len(disabled)} 个；Spearman 入选门槛 `{threshold}`",
@@ -902,6 +938,25 @@ def _resolve_user_id(args: argparse.Namespace, out_dir: Path, meta_user_id_colum
     )
 
 
+def _resolve_entity_target(paths: list[Path]) -> str:
+    """First non-empty ``entity_scope.target`` across the given JSON files."""
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        scope = payload.get("entity_scope")
+        if isinstance(scope, dict):
+            value = str(scope.get("target") or "").strip()
+            if value:
+                return value
+    return ""
+
+
 def _resolve_json_field(paths: list[Path], key: str) -> str:
     """First non-empty string ``key`` across the given JSON files (missing files ignored)."""
     for path in paths:
@@ -931,23 +986,23 @@ def _generate_or_check(args: argparse.Namespace, *, write: bool) -> int:
 
     # 参数缺省时自动绑定权威来源（调用方不再需要考证/转述，少一层出错面）：
     # --output-db → schema_resolution.json 的 output_database（与整条 FE 流水线同源）；
-    # --target-game → step1_sample_stats.json 的 target_game（采样阶段记录的任务参数，
-    # 与 NL2SQL 渲染同源）。显式传参仍然优先：任务参数原文与上述来源不一致时，以
-    # 原文为准、由调用方显式传参覆盖。
+    # --target-entity → step1_sample_stats.json 的 entity_scope.target（采样阶段记录的任务
+    # 参数，与 NL2SQL 渲染同源）。显式传参仍然
+    # 优先：任务参数原文与上述来源不一致时，以原文为准、由调用方显式传参覆盖。
     output_db = str(args.output_db or "").strip() or _resolve_json_field(
         [out_dir / SCHEMA, args.meta.parent / SAMPLE_STATS], "output_database"
     )
-    target_game = str(args.target_game or "").strip() or _resolve_json_field(
-        [out_dir / SAMPLE_STATS, args.meta.parent / SAMPLE_STATS], "target_game"
-    )
+    target_entity = str(getattr(args, "target_entity", None) or "").strip()
+    if not target_entity:
+        target_entity = _resolve_entity_target([out_dir / SAMPLE_STATS, args.meta.parent / SAMPLE_STATS])
     if write and not output_db:
         raise SystemExit(
             "缺少 output_database：--output-db 未提供，schema_resolution.json 与 step1_sample_stats.json "
             "也无 output_database；请回查任务参数原文后显式传 --output-db，禁止从配置样例或仓清单猜测"
         )
-    if write and not target_game:
+    if write and not target_entity:
         raise SystemExit(
-            "缺少 target_game：--target-game 未提供，step1_sample_stats.json 也无 target_game；"
+            "缺少 target_entity：--target-entity 未提供，step1_sample_stats.json 也无 entity_scope.target；"
             "任务上下文缺失时停止并写阻塞原因，禁止从配置样例注释/描述或残留文件猜测"
         )
 
@@ -959,8 +1014,8 @@ def _generate_or_check(args: argparse.Namespace, *, write: bool) -> int:
         )
     if not output_db:
         output_db = "<output_database>"
-    if not target_game:
-        target_game = "<target_game>"
+    if not target_entity:
+        target_entity = "<target_entity>"
 
     user_id = _resolve_user_id(args, out_dir, meta_user_id_columns)
     if not IDENTIFIER_RE.fullmatch(user_id):
@@ -971,13 +1026,14 @@ def _generate_or_check(args: argparse.Namespace, *, write: bool) -> int:
 
     try:
         blocks, disabled, threshold = parse_config(config, meta_tables)
+        profile = config.get("entity_profile") or {}
         substitute_create = _Substituter(
-            source_db, target_game, config.get("target_game_profile") or {},
-            config.get("vocabularies") or {}, keep_target_game=False,
+            source_db, target_entity, profile,
+            config.get("vocabularies") or {}, keep_target_entity=False,
         )
         substitute_keep = _Substituter(
-            source_db, target_game, config.get("target_game_profile") or {},
-            config.get("vocabularies") or {}, keep_target_game=True,
+            source_db, target_entity, profile,
+            config.get("vocabularies") or {}, keep_target_entity=True,
         )
         # Ref cross-checks run on the substituted text — the exact text the
         # deployment-contract validator will later see.
@@ -988,7 +1044,7 @@ def _generate_or_check(args: argparse.Namespace, *, write: bool) -> int:
         header = {
             "config_path": str(config_path),
             "config_sha256": _sha256_text(config_path.read_text(encoding="utf-8-sig")),
-            "target_game": target_game,
+            "target_entity": target_entity,
             "source_database": source_db,
             "output_database": output_db,
             "user_id": user_id,
@@ -1002,7 +1058,7 @@ def _generate_or_check(args: argparse.Namespace, *, write: bool) -> int:
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "config_path": str(config_path),
             "config_sha256": header["config_sha256"],
-            "target_game_param": "{{target_game}}",
+            "target_entity_param": "{{target_entity}}",
             "feature_count": len(feature_names),
         }
         fragment = _render_fragment(blocks, substitute_keep, context)
@@ -1029,7 +1085,7 @@ def _generate_or_check(args: argparse.Namespace, *, write: bool) -> int:
         "config": {"path": str(config_path), "sha256": header["config_sha256"]},
         "source_database": source_db,
         "output_database": output_db,
-        "target_game": target_game,
+        "target_entity": target_entity,
         "user_id": user_id,
         "input_table": INPUT_TABLE,
         "output_table": SEMANTIC_TABLE,
@@ -1053,6 +1109,7 @@ def _generate_or_check(args: argparse.Namespace, *, write: bool) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     # 剥掉 -- 注释行再写盘（与 step2_1/2_2/2_3 expanded SQL 同一约定）：
     # MCP 只接受 CREATE/SELECT 开头的语句，注释头会让整个文件被拒。
+    # validation 的 FORMAT JSON 尾巴已由生成器按当前仓渲染。
     _atomic_write_text(out_dir / SEMANTIC_SQL, _non_comment_text(create_sql).rstrip() + "\n")
     _atomic_write_text(out_dir / VALIDATION_SQL, _non_comment_text(validation_sql).rstrip() + "\n")
     _atomic_write_json(out_dir / FRAGMENT_JSON, fragment)
@@ -1062,8 +1119,8 @@ def _generate_or_check(args: argparse.Namespace, *, write: bool) -> int:
     leftovers = unbound_placeholders(validation_sql)
     if leftovers:
         print(
-            f"警告：{VALIDATION_SQL} 仍有未绑定占位符 {leftovers}；工作区缺 data_source.json，"
-            "已回退套件 references/data_source.json。",
+            f"警告：{VALIDATION_SQL} 仍有未绑定占位符 {leftovers}；工作区 data_source.json 的 "
+            "catalog 映射不完整（重新物化或从 Sampling 产物区复制完整副本）。",
             file=sys.stderr,
         )
 
@@ -1505,7 +1562,7 @@ def _merge_contract(args: argparse.Namespace) -> int:
         "generator": "step2_3b_semantic_features.py",
         "feature_count": len(fragment_features),
         "relation_plan_count": len(fragment_plans),
-        "runtime_parameter": "{{target_game}}",
+        "runtime_parameter": "{{target_entity}}",
     }
     _atomic_write_json(contract_path, contract)
     print(f"已合并 {len(fragment_features)} 个语义特征（{len(fragment_plans)} 个 relation_plan）进 {contract_path}")
@@ -1549,8 +1606,8 @@ def main() -> None:
         help="default: schema_resolution.json output_database (explicit flag wins, e.g. verbatim task parameter)",
     )
     generate.add_argument(
-        "--target-game", type=str, default=None,
-        help="default: step1_sample_stats.json target_game (explicit flag wins, e.g. verbatim task parameter)",
+        "--target-entity", type=str, default=None,
+        help="default: step1_sample_stats.json entity_scope.target (explicit flag wins, e.g. verbatim task parameter)",
     )
     generate.add_argument("--user-id", type=str, default=None, help="wide-table user key (default: schema_resolution.user_id)")
     generate.add_argument("--out-dir", type=Path, default=Path("."))
@@ -1560,7 +1617,7 @@ def main() -> None:
     check.add_argument("--config", type=Path, required=True)
     check.add_argument("--meta", type=Path, default=Path("step1_output_meta.json"))
     check.add_argument("--output-db", type=str, default=None)
-    check.add_argument("--target-game", type=str, default=None)
+    check.add_argument("--target-entity", type=str, default=None)
     check.add_argument("--user-id", type=str, default=None)
     check.add_argument("--out-dir", type=Path, default=Path("."))
     check.set_defaults(func=lambda args: _generate_or_check(args, write=False))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -29,16 +30,22 @@ def _load_module():
 
 def test_materialize_copies_named_scene(tmp_path: Path) -> None:
     mod = _load_module()
-    scene_dest, data_dest = mod.materialize("game_scene", tmp_path)
+    scene_dest, md_dest, json_dest = mod.materialize("game_scene", tmp_path, "clickhouse")
     text = scene_dest.read_text(encoding="utf-8")
     assert "scene_id: game_user_targeting" in text
+    assert "semantic_scene: game_scene" in text
     assert "match_terms:" in text
-    assert "sql_warehouse" in data_dest.read_text(encoding="utf-8")
+    md_text = md_dest.read_text(encoding="utf-8")
+    assert "sql_warehouse" in md_text
+    payload = json.loads(json_dest.read_text(encoding="utf-8"))
+    assert payload["dialect"] == "clickhouse"
+    assert payload["resource_id"] == "sql_warehouse"
+    assert payload["catalog_columns"] == "system.columns"
 
 
 def test_materialize_rejects_unknown_or_unsafe_name(tmp_path: Path) -> None:
     mod = _load_module()
     with pytest.raises(FileNotFoundError):
-        mod.materialize("missing_scene", tmp_path)
+        mod.materialize("missing_scene", tmp_path, "clickhouse")
     with pytest.raises(ValueError):
-        mod.materialize("../scene", tmp_path)
+        mod.materialize("../scene", tmp_path, "clickhouse")

@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-SCENE_YAML = SCRIPTS_DIR.parent / "references" / "scene.yaml"
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -27,16 +26,6 @@ def _read_json(path: Path) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise SystemExit(f"{path} 必须包含一个 JSON 对象")
     return value
-
-
-def _scene_config() -> dict[str, Any]:
-    try:
-        import yaml  # type: ignore
-
-        raw = yaml.safe_load(SCENE_YAML.read_text(encoding="utf-8")) or {}
-        return raw if isinstance(raw, dict) else {}
-    except Exception:
-        return {}
 
 
 def _table_profile_map(dump: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -75,10 +64,11 @@ def complete_schema(schema: dict[str, Any], dump: dict[str, Any]) -> dict[str, A
         }
     schema["key_validation"] = key_validation
 
-    # Infer a single entity key column when the scene names one.
+    # Infer a single entity key column from the step1 scene binding. Scenes without
+    # an entity dimension legitimately leave it unset.
     if not schema.get("entity_key"):
-        scene = _scene_config()
-        key_column = str(((scene.get("entity") or {}).get("key_column")) or "").strip()
+        binding = schema.get("scene_binding") if isinstance(schema.get("scene_binding"), dict) else {}
+        key_column = str(binding.get("entity_key") or "").strip()
         if key_column:
             schema["entity_key"] = key_column
 

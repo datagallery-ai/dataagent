@@ -77,9 +77,20 @@ def _prepare(args: argparse.Namespace) -> None:
     out_dir: Path = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    plan_arg = ["--plan", str(args.plan)] if args.plan else []
+    if not plan_arg:
+        raise SystemExit(
+            "prepare 需要 --plan step1_0_sampling_plan.json（user_id / user_table / "
+            "user_key 的权威来源）。先从 Sampling 阶段产物区复制到当前工作区。"
+        )
     _run(
         "step2_0_0_generate_schema.py",
-        ["--meta", str(args.meta), "--stats", str(args.stats), "--schema", str(args.schema)],
+        [
+            "--meta", str(args.meta),
+            "--stats", str(args.stats),
+            "--schema", str(args.schema),
+            *plan_arg,
+        ],
     )
     _run(
         "step2_0_1_purge_ghost.py",
@@ -227,6 +238,12 @@ def main() -> None:
     prepare = sub.add_parser("prepare", help="build skeleton + generate describe SQL")
     prepare.add_argument("--meta", type=Path, required=True)
     prepare.add_argument("--stats", type=Path, required=True)
+    prepare.add_argument(
+        "--plan",
+        type=Path,
+        required=True,
+        help="path to step1_0_sampling_plan.json（user_id / user_table / user_key 权威来源）",
+    )
     prepare.add_argument("--schema", type=Path, default=Path(SCHEMA))
     prepare.add_argument("--out-dir", type=Path, default=Path("."))
     prepare.set_defaults(func=_prepare)

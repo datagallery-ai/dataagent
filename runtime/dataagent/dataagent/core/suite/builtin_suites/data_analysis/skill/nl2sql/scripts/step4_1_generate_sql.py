@@ -9,7 +9,7 @@ The final audience query is never executed without bounds:
   contract. Historical runs fall back to Markdown/SQL lineage normalization.
 * The emitted SQL targets the full ``source_database``.
 * A separately rendered source-limited SELECT is executed for runtime validation.
-* The unrestricted final SQL is never submitted to ClickHouse.
+* The unrestricted final SQL is never submitted to the warehouse.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import json
 import math
 import os
 import re
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,31 @@ import numpy as np
 import pandas as pd
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", ".")).resolve()
+SUITE_ROOT = Path(__file__).resolve().parents[3]
+if str(SUITE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SUITE_ROOT))
+
+import sql_dialect  # noqa: E402
+
+_PROFILE: sql_dialect.WarehouseProfile | None = None
+
+
+def current_profile() -> sql_dialect.WarehouseProfile:
+    global _PROFILE
+    if _PROFILE is None:
+        # 工作区 data_source.json 是唯一 profile 来源（由 Sampling 阶段复制过来）。
+        # 不做任何默认方言兜底：缺文件直接报障，而不是拿错的方言渲染 SQL。
+        source = Path("data_source.json")
+        if not source.is_file():
+            raise SystemExit(
+                "工作区缺 data_source.json（仓 profile，含 dialect 与 catalog 映射）。"
+                "先从 Sampling 阶段产物区复制到当前工作区再运行。"
+                "禁止在缺 profile 的情况下按任何默认方言生成 SQL。"
+            )
+        _PROFILE = sql_dialect.profile_from_data_source(
+            json.loads(source.read_text(encoding="utf-8-sig"))
+        )
+    return _PROFILE
 OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", DATA_DIR / "output")).resolve()
 SQL_DIR = Path(os.environ.get("SQL_DIR", OUTPUT_DIR / "sql")).resolve()
 
@@ -90,15 +116,15 @@ FORBIDDEN_SQL_PATTERNS = (
 class RuntimeContract:
     source_database: str
     sampling_database: str
-    target_game: str
+    target_entity: str
     user_table: str
     user_id: str
     table_columns: dict[str, dict[str, str]]
     table_types: dict[str, str]
     validated_keys: dict[str, list[str]]
     user_id_aliases: tuple[str, ...]
-    game_dimension_tables: set[str]
-    game_keys: dict[str, str]
+    entity_dim_tables: set[str]
+    entity_keys: dict[str, str]
     one_to_one_tables: set[str]
 
 
@@ -336,7 +362,7 @@ def _classification_tables(classification: Any, *keys: str) -> set[str]:
     return result
 
 
-def _hint_game_key_candidates(output_meta: dict[str, Any]) -> dict[str, list[str]]:
+def _hint_entity_key_candidates(output_meta: dict[str, Any]) -> dict[str, list[str]]:
     candidates: dict[str, list[str]] = {}
     hints = output_meta.get("join_hints", [])
     if not isinstance(hints, list):
@@ -389,6 +415,16 @@ def _schema_role_value(schema_resolution: dict[str, Any], *names: str) -> str:
     return ""
 
 
+def _resolve_target_entity(sample_stats: dict[str, Any]) -> str:
+    """Resolve the entity target from the step1 sampling stats."""
+    scope = sample_stats.get("entity_scope")
+    if isinstance(scope, dict):
+        value = str(scope.get("target") or "").strip()
+        if value:
+            return value
+    return ""
+
+
 def load_runtime_contract() -> RuntimeContract:
     """Load databases, user keys, and table roles from step1 plus schema_resolution."""
     output_meta = _read_json("step1_output_meta.json")
@@ -412,7 +448,7 @@ def load_runtime_contract() -> RuntimeContract:
     sampling_database = str(sample_stats.get("output_database") or "").strip()
     if not sampling_database:
         raise SystemExit("step1_sample_stats.json must provide output_database")
-    target_game = str(sample_stats.get("target_game") or "").strip()
+    target_entity = _resolve_target_entity(sample_stats)
     user_table = _schema_role_value(schema_resolution, "<user_table>", "user_table")
     user_id = _schema_role_value(schema_resolution, "<user_id>", "user_id")
     if not user_table or not user_id:
@@ -456,15 +492,21 @@ def load_runtime_contract() -> RuntimeContract:
     )
 
     table_types: dict[str, str] = {}
-    projections = sample_stats.get("projection_tables", [])
+    projections = sample_stats.get("projection_tables")
+    projection_items: list[dict[str, Any]] = []
     if isinstance(projections, list):
-        for projection in projections:
-            if not isinstance(projection, dict):
-                continue
-            table = str(projection.get("table") or "").strip()
-            table_type = str(projection.get("type") or "").strip()
-            if table and table_type:
-                table_types[table] = table_type
+        projection_items = [item for item in projections if isinstance(item, dict)]
+    elif isinstance(projections, dict):
+        for name, info in projections.items():
+            item: dict[str, Any] = {"table": str(name)}
+            if isinstance(info, dict):
+                item.update(info)
+            projection_items.append(item)
+    for projection in projection_items:
+        table = str(projection.get("table") or "").strip()
+        table_type = str(projection.get("type") or "").strip()
+        if table and table_type:
+            table_types[table] = table_type
 
     classification = schema_resolution.get("table_classification", {})
     one_to_one: set[str] = {user_table}
@@ -476,49 +518,52 @@ def load_runtime_contract() -> RuntimeContract:
             "one_to_one",
         )
     )
-    game_dimension_tables = {
-        table for table, table_type in table_types.items() if table_type == "game_keyed"
+    # 实体维表：entity_keyed 投影类型（step1 采样交接的实体中立分类）。
+    entity_dim_tables = {
+        table
+        for table, table_type in table_types.items()
+        if table_type == "entity_keyed"
     }
-    game_dimension_tables.update(
+    entity_dim_tables.update(
         _classification_tables(
             classification,
-            "game_dimension",
-            "game_dimension_tables",
-            "game_dimensions",
+            "entity_dim",
+            "entity_dimension",
+            "entity_dimensions",
         )
     )
 
-    role_game_key = _schema_role_value(schema_resolution, "<game_id>", "game_id")
-    hint_candidates = _hint_game_key_candidates(output_meta)
-    game_keys: dict[str, str] = {}
-    for table in sorted(game_dimension_tables):
+    role_entity_key = _schema_role_value(schema_resolution, "<entity_key>", "entity_key")
+    hint_candidates = _hint_entity_key_candidates(output_meta)
+    entity_keys: dict[str, str] = {}
+    for table in sorted(entity_dim_tables):
         columns = table_columns.get(table, {})
         mapping = key_mapping.get(table, {}) if isinstance(key_mapping, dict) else {}
         candidates: list[str] = []
         if isinstance(mapping, dict):
-            for key in ("game_key", "game_id", "game_name"):
+            for key in ("entity_key",):
                 value = mapping.get(key)
                 if value:
                     candidates.append(str(value))
-        if role_game_key:
-            candidates.append(role_game_key)
+        if role_entity_key:
+            candidates.append(role_entity_key)
         candidates.extend(hint_candidates.get(table, []))
         resolved = next((candidate for candidate in candidates if candidate in columns), None)
         if resolved:
-            game_keys[table] = resolved
+            entity_keys[table] = resolved
 
     return RuntimeContract(
         source_database=source_database,
         sampling_database=sampling_database,
-        target_game=target_game,
+        target_entity=target_entity,
         user_table=user_table,
         user_id=user_id,
         table_columns=table_columns,
         table_types=table_types,
         validated_keys=validated_keys,
         user_id_aliases=tuple(dict.fromkeys([user_id, *user_id_aliases])),
-        game_dimension_tables=game_dimension_tables,
-        game_keys=game_keys,
+        entity_dim_tables=entity_dim_tables,
+        entity_keys=entity_keys,
         one_to_one_tables=one_to_one,
     )
 
@@ -576,37 +621,14 @@ def _sql_source_columns(
 
 
 def _infer_source_feature(feature: str, method: str, table_columns: set[str]) -> str | None:
+    """Legacy-markdown lineage helper: guess the physical column behind a feature name.
+
+    Only structural heuristics (exact name, prefix/suffix stripping, underscore
+    pieces) are used. Scenario-specific feature→column maps are intentionally
+    absent: real lineage comes from the step2 deployment contract.
+    """
     if feature in table_columns:
         return feature
-    explicit = {
-        "max_device_price": "device_price",
-        "max_first_time_duration": "first_time_duration",
-        "any_version": "version",
-        "total_pay_amount": "pay_amount",
-        "avg_pay_amount": "pay_amount",
-        "total_push_clicks": "click_cnt",
-        "total_push_exposures": "exposure_cnt",
-        "avg_push_ctr": "ctr",
-        "push_total_clicks": "click_cnt",
-        "push_total_exposure": "exposure_cnt",
-        "push_avg_ctr": "ctr",
-        "n_booked_games": "game_name",
-        "booking_game_count": "game_name",
-        "n_channels": "channel",
-        "booking_channel_count": "channel",
-        "n_detail_games": "game_name",
-        "detail_game_count": "game_name",
-        "n_action_types": "action_type",
-        "detail_action_type_count": "action_type",
-        "n_install_sources": "install_source",
-        "detail_install_source_count": "install_source",
-        "booking_entity_flag_count": "entity_flag",
-        "booking_status_count": "status",
-        "push_app_cn_count": "app_cn_name",
-    }
-    candidate = explicit.get(feature)
-    if candidate in table_columns:
-        return candidate
 
     if "count" in method.lower() and "distinct" not in method.lower():
         return None
@@ -624,7 +646,7 @@ def _infer_source_feature(feature: str, method: str, table_columns: set[str]) ->
             guess = feature[len(suffix[0]) :]
         else:
             continue
-        guesses = [guess, guess.rstrip("s"), guess.replace("games", "game_name")]
+        guesses = [guess, guess.rstrip("s")]
         for item in guesses:
             if item in table_columns:
                 return item
@@ -639,9 +661,13 @@ def _aggregation_expression(method: str, source_feature: str | None) -> str | No
     if "countif" in lowered:
         return None
     if "countdistinct" in lowered or "uniqexact" in lowered:
-        return f"uniqExact({_quote_identifier(source_feature)})" if source_feature else None
+        return (
+            current_profile().count_distinct(_quote_identifier(source_feature))
+            if source_feature
+            else None
+        )
     if lowered == "count" or "count" in lowered:
-        return "count()"
+        return current_profile().count_all()
     for function in ("sum", "avg", "max", "min", "any"):
         if function in lowered:
             return f"{function}({_quote_identifier(source_feature)})" if source_feature else None
@@ -784,7 +810,11 @@ def _high_cardinality_lineage(
             continue
         source_table, source_feature = resolved
         quoted = _quote_identifier(source_feature)
-        grouped_value = quoted if source_table == contract.user_table else f"any({quoted})"
+        grouped_value = (
+            quoted
+            if source_table == contract.user_table
+            else current_profile().any_value(quoted)
+        )
 
         thresholds = finding.get("quantile_thresholds")
         expression: str | None = None
@@ -795,22 +825,27 @@ def _high_cardinality_lineage(
                 if key in thresholds
             ]
             if ordered:
-                numeric = f"toFloat64OrNull({grouped_value})"
-                conditions = [f"{numeric} IS NULL, 0"]
-                conditions.extend(
-                    f"{numeric} <= {_sql_literal(str(value))}, {index}"
+                profile = current_profile()
+                numeric = profile.try_numeric(str(grouped_value))
+                pairs = [(f"{numeric} IS NULL", "0")]
+                pairs.extend(
+                    (
+                        f"{numeric} <= {_sql_literal(str(value))}",
+                        str(index),
+                    )
                     for index, value in enumerate(ordered, start=1)
                 )
-                expression = "multiIf(" + ", ".join([*conditions, str(len(ordered) + 1)]) + ")"
+                expression = profile.multi_if(pairs, str(len(ordered) + 1))
         if expression is None:
             formula = str(finding.get("binning_formula") or "")
             delimiter_match = re.search(r"splitByChar\(\s*'([^']+)'", formula, flags=re.I)
             if delimiter_match:
+                profile = current_profile()
                 delimiter = delimiter_match.group(1).replace("'", "''")
-                text_value = f"ifNull({grouped_value}, '')"
-                expression = (
-                    f"multiIf({text_value} = '', 0, "
-                    f"length(splitByChar('{delimiter}', {text_value})))"
+                text_value = profile.string_cast_default(str(grouped_value))
+                expression = profile.multi_if(
+                    [(f"{text_value} = ''", "0")],
+                    profile.list_length(text_value, delimiter),
                 )
         if expression is None:
             continue
@@ -919,9 +954,9 @@ def normalize_feature_derivation(
                         source_columns.append(source_feature)
                     feature_kind = "direct"
                     if source_tables and all(
-                        table in contract.game_dimension_tables for table in source_tables
+                        table in contract.entity_dim_tables for table in source_tables
                     ):
-                        feature_kind = "game_dimension"
+                        feature_kind = "entity_dimension"
                     elif source_tables != [contract.user_table]:
                         feature_kind = "user_aggregation"
                     elif expression:
@@ -977,8 +1012,8 @@ def normalize_feature_derivation(
                     "section": current_heading,
                     "description": description,
                     "feature_kind": (
-                        "game_dimension"
-                        if source_table in contract.game_dimension_tables
+                        "entity_dimension"
+                        if source_table in contract.entity_dim_tables
                         else "user_aggregation"
                     ),
                     "renderable": True,
@@ -1011,8 +1046,8 @@ def normalize_feature_derivation(
                     "null_strategy": None,
                     "section": "physical_schema_fallback",
                     "feature_kind": (
-                        "game_dimension"
-                        if table in contract.game_dimension_tables
+                        "entity_dimension"
+                        if table in contract.entity_dim_tables
                         else "direct"
                     ),
                     "renderable": True,
@@ -1061,7 +1096,7 @@ def _contract_expression_errors(
     if ";" in value or "--" in value or "/*" in value or "*/" in value:
         errors.append(f"{location}: SQL comments and statement delimiters are forbidden")
     parameters = set(_CONTRACT_PARAMETER_PATTERN.findall(value))
-    unsupported = sorted(parameters - {"target_game"})
+    unsupported = sorted(parameters - {"target_entity"})
     if unsupported:
         errors.append(
             f"{location}: unsupported parameters " + ", ".join(unsupported)
@@ -1418,7 +1453,11 @@ def parse_tree_atom(
     value = _strip_markup(raw_value)
     if value.strip("'\"") in {"__MISSING__", ""}:
         return feature, f"{reference} IS NULL"
-    comparable = f"toFloat64OrZero(toString({reference}))" if _is_numeric_literal(value) else reference
+    comparable = (
+        current_profile().try_numeric_or_zero(str(reference))
+        if _is_numeric_literal(value)
+        else reference
+    )
     return feature, f"{comparable} {operator} {_sql_literal(value)}"
 
 
@@ -1457,16 +1496,14 @@ def build_tree_candidate(path: Path) -> CandidateSQL:
         features.update(used)
         branches.append((sql_condition, score))
     coverage = len(branches) / len(frame) if len(frame) else 0.0
+    profile = current_profile()
     if not branches:
-        expression = "CAST(0 AS Float64)"
+        expression = f"CAST(0 AS {profile.float_type_name()})"
     else:
-        pieces: list[str] = ["multiIf("]
-        for index, (condition, score) in enumerate(branches):
-            comma = "," if index < len(branches) - 1 else ","
-            pieces.append(f"      {condition}, toFloat64({score}){comma}")
-        pieces.append("      toFloat64(0)")
-        pieces.append("    )")
-        expression = "\n".join(pieces)
+        expression = profile.multi_if(
+            [(condition, profile.to_float(str(score))) for condition, score in branches],
+            profile.to_float("0"),
+        )
     return CandidateSQL(
         name="decision_tree",
         expression=expression,
@@ -1479,19 +1516,19 @@ def build_tree_candidate(path: Path) -> CandidateSQL:
 
 
 def _scorecard_score_expression(branches: list[str]) -> str:
-    """Combine per-rule ``if(...)`` branches into one ClickHouse score expression.
+    """Combine per-rule ``if(...)`` branches into one score expression.
 
-    Joining branches with left-associative ``+`` makes ClickHouse nest binary
-    ``Plus`` nodes to depth ``len(branches) - 1``. That exceeds the default
-    AST depth limit of 1000 once a scorecard has more than about 1000 rules.
-    ``arraySum`` keeps depth constant regardless of rule count.
+    The join form is the warehouse's call: ClickHouse nests binary ``+`` to AST
+    depth ``len(branches) - 1`` (default limit 1000), so it keeps ``arraySum``;
+    warehouses without ``arraySum`` get the parenthesized ``+`` chain (see
+    ``sql_dialect.WarehouseProfile.sum_of_branches``).
     """
     if not branches:
-        return "CAST(0 AS Float64)"
+        profile = current_profile()
+        return f"CAST(0 AS {profile.float_type_name()})"
     if len(branches) == 1:
         return branches[0]
-    inner = ",\n      ".join(branches)
-    return f"arraySum([\n      {inner}\n    ])"
+    return current_profile().sum_of_branches(branches)
 
 
 def parse_scorecard_condition(feature: str, condition: str, alias: str = "features") -> str:
@@ -1502,7 +1539,7 @@ def parse_scorecard_condition(feature: str, condition: str, alias: str = "featur
 
     interval = re.fullmatch(r">\s*(.*?)\s+AND\s+<=\s*(.*?)", text, flags=re.I)
     if interval:
-        comparable = f"toFloat64OrZero(toString({reference}))"
+        comparable = current_profile().try_numeric_or_zero(reference)
         return f"{comparable} > {_sql_literal(interval.group(1))} AND {comparable} <= {_sql_literal(interval.group(2))}"
 
     for operator in ("<=", ">=", "!=", ">", "<", "="):
@@ -1510,13 +1547,17 @@ def parse_scorecard_condition(feature: str, condition: str, alias: str = "featur
             value = text[len(operator) :].strip()
             if value.strip("'\"") in {"__MISSING__", ""}:
                 return f"{reference} IS NULL"
-            comparable = f"toFloat64OrZero(toString({reference}))" if _is_numeric_literal(value) else reference
+            comparable = (
+                current_profile().try_numeric_or_zero(reference)
+                if _is_numeric_literal(value)
+                else reference
+            )
             return f"{comparable} {operator} {_sql_literal(value)}"
     raise ValueError(f"Unsupported scorecard condition: {condition}")
 
 
 def build_scorecard_candidate(path: Path) -> CandidateSQL:
-    """Parse a scorecard rule CSV into a deployable ClickHouse score expression."""
+    """Parse a scorecard rule CSV into a deployable score expression."""
     frame = pd.read_csv(path, encoding="utf-8-sig")
     required = {"feature", "condition", "weighted_score"}
     if not required.issubset(frame.columns):
@@ -1533,7 +1574,9 @@ def build_scorecard_candidate(path: Path) -> CandidateSQL:
             failures.append(f"row {row_number + 2}: {exc}")
             continue
         features.add(feature)
-        branches.append(f"if({condition}, toFloat64({score}), toFloat64(0))")
+        branches.append(
+            f"if({condition}, {current_profile().to_float(score)}, {current_profile().to_float('0')})"
+        )
     coverage = len(branches) / len(frame) if len(frame) else 0.0
     expression = _scorecard_score_expression(branches)
     return CandidateSQL(
@@ -1590,15 +1633,16 @@ def apply_deployment_contract(
 
 
 def _find_join_key(table: str, contract: RuntimeContract) -> str | None:
+    """Find the user join key for a table from validated keys and user-id aliases only.
+
+    Scenario-specific column names must not be guessed here: binding a wrong same-name
+    column silently corrupts the JOIN, so an unresolved key is reported as an error.
+    """
     columns = contract.table_columns.get(table, {})
-    candidates = contract.validated_keys.get(table, [])
     for candidate in (
-        *candidates,
+        *contract.validated_keys.get(table, []),
         *contract.user_id_aliases,
         contract.user_id,
-        "usid",
-        "rank_flg",
-        "dsid",
     ):
         if candidate in columns:
             return candidate
@@ -1617,15 +1661,15 @@ def _validate_lineage_entry(feature: str, entry: dict[str, Any], contract: Runti
     for column in source_columns:
         if not any(column in contract.table_columns.get(table, {}) for table in source_tables):
             errors.append(f"{feature}: unknown source column {column}")
-    game_dimension = bool(source_tables) and all(
-        table in contract.game_dimension_tables for table in source_tables
+    entity_dimension = bool(source_tables) and all(
+        table in contract.entity_dim_tables for table in source_tables
     )
-    if game_dimension:
-        if not contract.target_game:
-            errors.append(f"{feature}: target_game is absent for game dimension feature")
+    if entity_dimension:
+        if not contract.target_entity:
+            errors.append(f"{feature}: target_entity is absent for entity dimension feature")
         for table in source_tables:
-            if table not in contract.game_keys:
-                errors.append(f"{feature}: no validated game key for {table}")
+            if table not in contract.entity_keys:
+                errors.append(f"{feature}: no validated entity key for {table}")
     elif source_tables != [contract.user_table]:
         for table in source_tables:
             if _find_join_key(table, contract) is None:
@@ -1648,9 +1692,9 @@ def _aggregate_expression_for_entry(entry: dict[str, Any]) -> str | None:
             inferred = _aggregation_expression(method, source_feature)
             if inferred:
                 return inferred
-        return f"any({_quote_identifier(source_feature)})"
+        return current_profile().any_value(_quote_identifier(source_feature))
     if "count" in method:
-        return "count()"
+        return current_profile().count_all()
     return None
 
 
@@ -1707,9 +1751,17 @@ def _source_relation(
 
 def _render_deployment_expression(value: Any, contract: RuntimeContract) -> str:
     expression = str(value or "").strip()
+    if not contract.target_entity and re.search(
+        r"\{\{\s*target_entity\s*\}\}", expression
+    ):
+        # 显式报错而不是把参数渲染成 ''：静默空值会产出语义错误的 SQL。
+        raise ValueError(
+            "target_entity is absent; the deployment-contract parameter cannot be rendered "
+            "(check entity_scope.target in step1_sample_stats.json)"
+        )
     expression = re.sub(
-        r"\{\{\s*target_game\s*\}\}",
-        lambda _match: _sql_string_literal(contract.target_game),
+        r"\{\{\s*target_entity\s*\}\}",
+        lambda _match: _sql_string_literal(contract.target_entity),
         expression,
     )
     if "{{" in expression or "}}" in expression:
@@ -1856,14 +1908,14 @@ def render_feature_subquery_from_deployment_contract(
             block.append(f"      GROUP BY {key_expression}")
         block.append("    ) AS " + plan_alias)
         if kind == "user_aggregation":
+            _key_profile = current_profile()
             block.append(
-                "      ON toString("
-                + base_key
-                + ") = toString("
-                + plan_alias
-                + "."
-                + _quote_identifier("__join_key")
-                + ")"
+                "      ON "
+                + _key_profile.string_cast(base_key)
+                + " = "
+                + _key_profile.string_cast(
+                    plan_alias + "." + _quote_identifier("__join_key")
+                )
             )
         join_blocks.append("\n".join(block))
 
@@ -1951,7 +2003,7 @@ def _dimension_expression_for_entry(
         flags=re.I,
     ):
         return qualified
-    return f"any({qualified})"
+    return current_profile().any_value(qualified)
 
 
 _TREE_CUT_ATOM = re.compile(
@@ -2052,8 +2104,8 @@ def _labels_follow_index_order(ordered: list[tuple[int, str]]) -> bool:
 def _sql_encoded_number(value: float) -> str:
     """Format one encoded bucket value the same way as an integer class id."""
     if value.is_integer():
-        return f"toFloat64({int(value)})"
-    return f"toFloat64({value:.17g})"
+        return current_profile().to_float(str(int(value)))
+    return current_profile().to_float(f"{value:.17g}")
 
 
 def _threshold_bucket_plan(
@@ -2138,28 +2190,22 @@ def _threshold_bucket_expression(
             "kept one equality per class"
         )
         return None
-    branches: list[str] = []
+    profile = current_profile()
+    branches: list[tuple[str, str]] = []
     known_labels = {label for _index, label in ordered}
     if missing_string not in known_labels:
-        branches.extend(
-            [
-                f"{categorical} = {_sql_string_literal(missing_string)}",
-                f"toFloat64({unknown:.17g})",
-            ]
+        branches.append(
+            (f"{categorical} = {_sql_string_literal(missing_string)}", profile.to_float(f"{unknown:.17g}"))
         )
     else_value = plan[-1][1]
     for boundary, representative in plan:
         if boundary is None:
             else_value = representative
             continue
-        branches.extend(
-            [
-                f"{categorical} <= {_sql_string_literal(boundary)}",
-                _sql_encoded_number(representative),
-            ]
+        branches.append(
+            (f"{categorical} <= {_sql_string_literal(boundary)}", _sql_encoded_number(representative))
         )
-    branches.append(_sql_encoded_number(else_value))
-    return "multiIf(" + ", ".join(branches) + ")"
+    return profile.multi_if(branches, _sql_encoded_number(float(else_value)))
 
 
 def _tree_preprocessing_expression(
@@ -2178,37 +2224,30 @@ def _tree_preprocessing_expression(
     kind = metadata.get("kind")
     if kind == "numeric_identity":
         missing_value = float(metadata.get("missing_encoded_value", -1.0))
+        profile = current_profile()
         return (
-            f"coalesce(toFloat64OrNull(toString({reference})), "
-            f"toFloat64({missing_value:.17g}))"
+            f"coalesce({profile.try_numeric(str(reference))}, "
+            f"{profile.to_float(f'{missing_value:.17g}')})"
         )
     if kind == "numeric_quantile_ordinal":
         edges = metadata.get("bin_edges")
         if not isinstance(edges, list) or len(edges) < 2:
             raise ValueError(f"{feature}: invalid reconstructed numeric bin edges")
-        numeric = f"toFloat64OrNull(toString({reference}))"
+        profile = current_profile()
+        numeric = profile.try_numeric(str(reference))
         missing_value = float(metadata.get("missing_encoded_value", -1.0))
-        branches = [
-            f"{numeric} IS NULL",
-            f"toFloat64({missing_value:.17g})",
-        ]
+        branches = [(f"{numeric} IS NULL", profile.to_float(f"{missing_value:.17g}"))]
         for index, edge in enumerate(edges[1:-1]):
-            branches.extend(
-                [
-                    f"{numeric} < {float(edge):.17g}",
-                    f"toFloat64({index})",
-                ]
-            )
-        branches.append(f"toFloat64({len(edges) - 2})")
-        return "multiIf(" + ", ".join(branches) + ")"
+            branches.append((f"{numeric} < {float(edge):.17g}", profile.to_float(str(index))))
+        return profile.multi_if(branches, profile.to_float(str(len(edges) - 2)))
     if kind == "categorical_label_encoder":
         classes = metadata.get("classes")
         mapping = metadata.get("mapping")
         if not isinstance(classes, list) or not isinstance(mapping, dict):
             raise ValueError(f"{feature}: invalid reconstructed category mapping")
-        categorical = (
-            f"ifNull(toString({reference}), "
-            f"{_sql_string_literal(str(metadata.get('missing_string_value', 'nan')))})"
+        categorical = current_profile().string_coalesce(
+            str(reference),
+            _sql_string_literal(str(metadata.get("missing_string_value", "nan"))),
         )
         ordered = _class_labels_in_index_order(feature, classes, mapping)
         unknown = float(metadata.get("unknown_encoded_value", -1.0))
@@ -2223,16 +2262,12 @@ def _tree_preprocessing_expression(
         )
         if bucket_sql is not None:
             return bucket_sql
-        branches: list[str] = []
-        for _index, label in ordered:
-            branches.extend(
-                [
-                    f"{categorical} = {_sql_string_literal(label)}",
-                    f"toFloat64({_index})",
-                ]
-            )
-        branches.append(f"toFloat64({unknown:.17g})")
-        return "multiIf(" + ", ".join(branches) + ")"
+        profile = current_profile()
+        branches = [
+            (f"{categorical} = {_sql_string_literal(label)}", profile.to_float(str(_index)))
+            for _index, label in ordered
+        ]
+        return profile.multi_if(branches, profile.to_float(f"{unknown:.17g}"))
     raise ValueError(f"{feature}: unsupported preprocessing kind {kind!r}")
 
 
@@ -2340,11 +2375,11 @@ def render_feature_subquery(
             continue
 
         if source_tables and all(
-            table in contract.game_dimension_tables for table in source_tables
+            table in contract.entity_dim_tables for table in source_tables
         ):
             if len(source_tables) != 1:
                 errors.append(
-                    f"{feature}: game dimension feature must resolve to exactly one table"
+                    f"{feature}: entity dimension feature must resolve to exactly one table"
                 )
                 continue
             dimension_grouped.setdefault(source_tables[0], []).append((feature, entry))
@@ -2429,9 +2464,14 @@ def render_feature_subquery(
                     f"      FROM {source_sql} AS source_rows",
                     f"      GROUP BY source_rows.{_quote_identifier(join_key)}",
                     f"    ) AS {alias}",
-                    "      ON toString(u."
-                    + _quote_identifier(contract.user_id)
-                    + f") = toString({alias}.{_quote_identifier('__join_key')})",
+                    "      ON "
+                    + current_profile().string_cast(
+                        f"u.{_quote_identifier(contract.user_id)}"
+                    )
+                    + " = "
+                    + current_profile().string_cast(
+                        f"{alias}.{_quote_identifier('__join_key')}"
+                    ),
                 ]
             )
         )
@@ -2442,25 +2482,25 @@ def render_feature_subquery(
         sorted(dimension_grouped.items()),
         start=1,
     ):
-        game_key = contract.game_keys.get(table)
-        if not game_key:
+        entity_key = contract.entity_keys.get(table)
+        if not entity_key:
             errors.extend(
-                f"{feature}: no validated game key for {table}"
+                f"{feature}: no validated entity key for {table}"
                 for feature, _entry in entries
             )
             continue
-        if not contract.target_game:
+        if not contract.target_entity:
             errors.extend(
-                f"{feature}: target_game is absent"
+                f"{feature}: target_entity is absent"
                 for feature, _entry in entries
             )
             continue
-        alias = f"game_dim_{group_number}"
+        alias = f"entity_dim_{group_number}"
         projections: list[str] = []
         for feature, entry in entries:
             expression = _dimension_expression_for_entry(entry, table)
             if not expression:
-                errors.append(f"{feature}: cannot derive game dimension SQL expression")
+                errors.append(f"{feature}: cannot derive entity dimension SQL expression")
                 continue
             projections.append(f"        {expression} AS {_quote_identifier(feature)}")
             dimension_selects.append(
@@ -2470,11 +2510,11 @@ def render_feature_subquery(
             lineage_rows.append(
                 {
                     "feature": feature,
-                    "feature_kind": "game_dimension",
+                    "feature_kind": "entity_dimension",
                     "source_tables": [table],
                     "source_columns": entry.get("source_columns", []),
-                    "game_key": game_key,
-                    "target_game": contract.target_game,
+                    "entity_key": entity_key,
+                    "target_entity": contract.target_entity,
                     "sql_expression": expression,
                     "null_strategy": entry.get("null_strategy"),
                 }
@@ -2489,10 +2529,12 @@ def render_feature_subquery(
                     "      SELECT",
                     ",\n".join(projections),
                     f"      FROM {source_sql} AS dimension_rows",
-                    "      WHERE toString(dimension_rows."
-                    + _quote_identifier(game_key)
-                    + ") = "
-                    + _sql_string_literal(contract.target_game),
+                    "      WHERE "
+                    + current_profile().string_cast(
+                        f"dimension_rows.{_quote_identifier(entity_key)}"
+                    )
+                    + " = "
+                    + _sql_string_literal(contract.target_entity),
                     f"    ) AS {alias}",
                 ]
             )
@@ -3109,7 +3151,7 @@ def _apply_trial_source_row_budget(trial_scoring_sql: str) -> tuple[str, dict[st
     safe_total_rows = max(1, TRIAL_MAX_ROWS_TO_READ // TRIAL_READ_SAFETY_FACTOR)
     if source_relation_count > safe_total_rows:
         raise ValueError(
-            "Source-trial relation count exceeds the safe ClickHouse row budget: "
+            "Source-trial relation count exceeds the safe warehouse row budget: "
             f"relations={source_relation_count}, budget={safe_total_rows}"
         )
     rows_per_relation = min(
@@ -3129,41 +3171,47 @@ def _apply_trial_source_row_budget(trial_scoring_sql: str) -> tuple[str, dict[st
 
 
 def render_source_trial_sql(trial_scoring_sql: str) -> str:
-    """Wrap the scoring SQL into a resource-bounded ClickHouse trial query.
+    """Wrap the scoring SQL into a resource-bounded warehouse trial query.
 
     Allocates a safe total row budget across every physical source relation,
-    wraps the scoring SQL as ``__nl2sql_trial``, and applies ClickHouse limits.
+    wraps the scoring SQL as ``__nl2sql_trial``, and applies warehouse limits.
     Reaching the read cap returns a partial smoke-test result instead of failing.
     """
     bounded_scoring_sql, budget = _apply_trial_source_row_budget(trial_scoring_sql)
     max_block_size = max(1, budget["rows_per_relation"])
-    settings = (
-        f"max_execution_time = {TRIAL_MAX_EXECUTION_TIME}, "
-        f"max_threads = 2, "
-        f"max_block_size = {max_block_size}, "
-        f"max_rows_to_read = {TRIAL_MAX_ROWS_TO_READ}, "
-        "read_overflow_mode = 'break', "
-        f"max_bytes_to_read = {TRIAL_MAX_BYTES_TO_READ}, "
-        f"max_memory_usage = {TRIAL_MAX_MEMORY_USAGE}"
+    profile = current_profile()
+    budget_comment = (
+        "/* bounded source trial: "
+        f"relations={budget['source_relation_count']}, "
+        f"rows_per_relation={budget['rows_per_relation']}, "
+        f"nominal_rows={budget['nominal_source_rows']}, "
+        f"safe_budget={budget['safe_total_rows']} */"
     )
-    return "\n".join(
-        [
-            "SELECT *",
-            (
-                "/* bounded source trial: "
-                f"relations={budget['source_relation_count']}, "
-                f"rows_per_relation={budget['rows_per_relation']}, "
-                f"nominal_rows={budget['nominal_source_rows']}, "
-                f"safe_budget={budget['safe_total_rows']} */"
-            ),
-            "FROM (",
-            bounded_scoring_sql.strip().rstrip(";"),
-            ") AS __nl2sql_trial",
-            f"LIMIT {TRIAL_OUTPUT_ROWS}",
-            f"SETTINGS {settings}",
-            "",
-        ]
-    )
+    lines = [
+        "SELECT *",
+        budget_comment,
+        "FROM (",
+        bounded_scoring_sql.strip().rstrip(";"),
+        ") AS __nl2sql_trial",
+        f"LIMIT {TRIAL_OUTPUT_ROWS}",
+    ]
+    if profile.capabilities.settings_clause:
+        settings = (
+            f"max_execution_time = {TRIAL_MAX_EXECUTION_TIME}, "
+            f"max_threads = 2, "
+            f"max_block_size = {max_block_size}, "
+            f"max_rows_to_read = {TRIAL_MAX_ROWS_TO_READ}, "
+            "read_overflow_mode = 'break', "
+            f"max_bytes_to_read = {TRIAL_MAX_BYTES_TO_READ}, "
+            f"max_memory_usage = {TRIAL_MAX_MEMORY_USAGE}"
+        )
+        lines.append(f"SETTINGS {settings}")
+    else:
+        # 无 SETTINGS 的仓：行预算靠每关系 LIMIT，时间预算靠执行提示（无则无时间上限）。
+        hint = profile.capabilities.execution_time_hint
+        if hint:
+            lines[0] = f"SELECT /*+ {hint.format(ms=TRIAL_MAX_EXECUTION_TIME * 1000)} */ *"
+    return "\n".join([*lines, ""])
 
 
 def _strip_sql_comments_and_literals(sql: str) -> str:
@@ -3265,7 +3313,7 @@ def _sha256_text(value: str) -> str:
 def _write_source_validation_request(trial_sql: str) -> dict[str, Any]:
     if not re.match(r"^\s*SELECT\b", trial_sql, flags=re.IGNORECASE):
         raise SystemExit(
-            "source_trial SQL must start with SELECT to satisfy the ClickHouse MCP whitelist"
+            "source_trial SQL must start with SELECT to satisfy the warehouse MCP whitelist"
         )
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     trial_path = RUNTIME_DIR / "source_trial.sql"
@@ -3275,7 +3323,7 @@ def _write_source_validation_request(trial_sql: str) -> dict[str, Any]:
     trial_path.write_text(trial_sql, encoding="utf-8")
     request = {
         "version": 2,
-        "resource_id": "clickhouse",
+        "resource_id": current_profile().resource_id,
         "task_type": "sql_query",
         "queries": {
             "source_trial": {
@@ -3351,7 +3399,7 @@ def _source_validation_item(
         "resource_limit_reached": any(
             pattern in lowered_error for pattern in _RESOURCE_LIMIT_PATTERNS
         ),
-        "error": None if passed else error_text or "ClickHouse validation did not complete",
+        "error": None if passed else error_text or "warehouse validation did not complete",
     }
 
 
@@ -3394,6 +3442,11 @@ def evaluate_source_validation(
 def main() -> None:
     if not 0 < PRIMARY_K <= 1:
         raise SystemExit("NL2SQL_PRIMARY_K must be in (0, 1]")
+    if not os.environ.get("OUTPUT_DIR", "").strip():
+        raise SystemExit(
+            "OUTPUT_DIR 未设置：先 export OUTPUT_DIR=<当前任务工作区根目录> 再运行本脚本；"
+            "缺省时 receipt.json 会写进 output/ 子目录，工作流验收将找不到回执"
+        )
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     SQL_DIR.mkdir(parents=True, exist_ok=True)
     receipt_path = OUTPUT_DIR / "receipt.json"

@@ -9,10 +9,7 @@
 -- null_rate 为百分比数值（0-100，如 0.69 表示 0.69%）。DROP 阈值与保护列由
 -- step2_3_expand_sql.py 从 references/cleaning_policy.json 注入，禁止在本文件写死数值。
 
-CREATE OR REPLACE TABLE {{output_database}}.step2_3_cleaning_report
-ENGINE = MergeTree
-ORDER BY feature
-AS
+/*__MATERIALIZE_HEAD__*/
 WITH profile AS (
 /*__WIDE_COLUMN_PROFILE_SELECTS__*/
 )

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -47,19 +48,33 @@ def _load_step4_1():
 
 @pytest.fixture
 def step4_1():
-    """Provide a freshly imported step4_1 module with a clean warning list."""
+    """Provide a freshly imported step4_1 module with a clean warning list.
+
+    The warehouse profile is pinned to ClickHouse directly: the generator resolves it
+    from the workspace ``data_source.json`` only (no packaged fallback exists anymore),
+    and unit tests do not run inside a materialized workspace.
+    """
     module = _load_step4_1()
+    module._PROFILE = module.sql_dialect.get_profile("clickhouse")
     module.INPUT_NORMALIZATION_WARNINGS.clear()
     yield module
     module.INPUT_NORMALIZATION_WARNINGS.clear()
 
 
+def test_current_profile_fails_loudly_without_workspace_data_source(tmp_path: Path, monkeypatch) -> None:
+    """缺工作区 data_source.json 时必须报障退出，而不是回退任何默认方言。"""
+    module = _load_step4_1()
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit, match="data_source.json"):
+        module.current_profile()
+
+
 def test_schema_role_value_reads_feature_engineering_top_level_keys(step4_1) -> None:
     """FE schema_resolution puts user_table/user_id at the top level, without roles."""
-    schema = {"user_table": "user_info", "user_id": "usid", "game_id": "game_name"}
+    schema = {"user_table": "user_info", "user_id": "usid", "entity_key": "car_id"}
     assert step4_1._schema_role_value(schema, "<user_table>", "user_table") == "user_info"
     assert step4_1._schema_role_value(schema, "<user_id>", "user_id") == "usid"
-    assert step4_1._schema_role_value(schema, "<game_id>", "game_id") == "game_name"
+    assert step4_1._schema_role_value(schema, "<entity_key>", "entity_key") == "car_id"
 
 
 def test_schema_role_value_prefers_roles_over_top_level(step4_1) -> None:

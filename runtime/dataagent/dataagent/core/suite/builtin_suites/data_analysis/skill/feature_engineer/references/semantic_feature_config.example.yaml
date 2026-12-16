@@ -1,7 +1,7 @@
 # 语义特征配置（feature_blocks 配置驱动，可选）
 # =============================================================================
 # 用法：
-#   1. 复制本文件到任意路径，按本次运行的目标改 target_game_profile 与词表值；
+#   1. 复制本文件到任意路径，按本次运行的目标改 entity_profile 与词表值；
 #      场景（游戏/音乐…）的表结构、特征 SQL 全部在下方 feature_blocks——换场景
 #      时新写一份 feature_blocks，生成器代码零改动。
 #   2. 启动 data_analysis 工作流时，在任务指令的运行参数里带上：
@@ -12,7 +12,7 @@
 #   4. 配置体检（不写产物，秒级定位错误块/特征）：
 #        python skill/feature-engineer/scripts/step2_3b_semantic_features.py check \
 #          --config <本文件> --meta step1_output_meta.json \
-#          --output-db <output_database> --target-game <目标>
+#          --output-db <output_database> --target-entity <目标>
 #
 # 生效范围（仅 feature_engineering 阶段）：
 #   - composite_features   特征启停（只是开关集合，顺序不影响产物；特征顺序由
@@ -33,8 +33,8 @@
 #   - 同源特征放同一块共用一次扫描/JOIN；一个块可产出 1..N 个特征
 # 占位符（引擎替换）：
 #   {{source_db}}  源库标识符（step1 meta 解析）
-#   {{target_game}} 目标实体名——建表 SQL 填真实值；部署契约保留占位符给 NL2SQL
-#   {{profile.X}}  target_game_profile.X → 引号字符串
+#   {{target_entity}} 目标实体名——建表 SQL 填真实值；部署契约保留占位符给 NL2SQL
+#   {{profile.X}}  entity_profile.X → 引号字符串
 #   {{vocab.X}}    vocabularies.X → 标量渲染引号字符串；列表渲染引号逗号列表
 #   未启用特征的 SELECT 行不渲染，其引用的 profile/vocab 键也不校验（仅启用才校验）。
 #
@@ -43,9 +43,9 @@
 #   source_columns（`别名.列名` 显式声明，部署契约血缘；不解析 SQL 推导）/
 #   description（进生成的特征文档）。
 #
-# 泛化机制：字典匹配类特征全部按 target_game_profile 参数化——换目标游戏时对每张
+# 泛化机制：字典匹配类特征全部按 entity_profile 参数化——换目标游戏时对每张
 # 字典表执行一次 SELECT * FROM <source_database>.<表名> WHERE game_name='<目标游戏>';
-# 把各轴取值填进下方 target_game_profile（特征名/SQL/代码都不变）。
+# 把各轴取值填进下方 entity_profile（特征名/SQL/代码都不变）。
 # 本目标上表现平平的特征由 Spearman 门槛（spearman_gate）与 step3_2 IV 筛查自动剔除；
 # 同一特征在另一次目标游戏的圈群中可能成为主力。
 # =============================================================================
@@ -67,7 +67,7 @@ scene: game_ontology
 #   SELECT * FROM <source_database>.game_growth    WHERE game_name='<目标游戏>';  # sunk_cost/growth_dimension
 # 画像键缺失时仅在对应特征启用才报错（可用 composite_features 关掉不需要的特征）。
 # -----------------------------------------------------------------------------
-target_game_profile:
+entity_profile:
   # —— game_culture ——
   culture: 末日废土
   play_type: 策略游戏
@@ -200,7 +200,7 @@ feature_blocks:
   - name: sem_similar_painting_cnt
     dtype: UInt64
     source_columns: [gs.game_name, gc.painting]
-    description: 近90天打开过的游戏中，画风与目标游戏相同的去重游戏数（比对 target_game_profile.painting）
+    description: 近90天打开过的游戏中，画风与目标游戏相同的去重游戏数（比对 entity_profile.painting）
   - name: sem_similar_painting_play_time_90d
     dtype: Float64
     source_columns: [gs.duration_90day, gc.painting]
@@ -208,7 +208,7 @@ feature_blocks:
   - name: sem_similar_culture_cnt
     dtype: UInt64
     source_columns: [gs.game_name, gc.culture]
-    description: 近90天打开过的游戏中，文化题材与目标游戏相同的去重游戏数（比对 target_game_profile.culture）
+    description: 近90天打开过的游戏中，文化题材与目标游戏相同的去重游戏数（比对 entity_profile.culture）
   - name: sem_similar_culture_play_time_90d
     dtype: Float64
     source_columns: [gs.duration_90day, gc.culture]
@@ -216,7 +216,7 @@ feature_blocks:
   - name: sem_similar_play_type_cnt
     dtype: UInt64
     source_columns: [gs.game_name, gc.play_type]
-    description: 近90天打开过的游戏中，玩法类型与目标游戏相同的去重游戏数（比对 target_game_profile.play_type）
+    description: 近90天打开过的游戏中，玩法类型与目标游戏相同的去重游戏数（比对 entity_profile.play_type）
   - name: sem_similar_play_type_play_time_90d
     dtype: Float64
     source_columns: [gs.duration_90day, gc.play_type]
@@ -299,7 +299,7 @@ feature_blocks:
   sql: |
     SELECT
         bp.usid AS usid,
-        (countIf(bp.game_name = {{target_game}} AND bp.entity_flag IN ({{vocab.booking_entity_flags}})) > 0) AS sem_booked_target_game
+        (countIf(bp.game_name = {{target_entity}} AND bp.entity_flag IN ({{vocab.booking_entity_flags}})) > 0) AS sem_booked_target_game
     FROM {{source_db}}.game_booking_pay_info AS bp
     GROUP BY bp.usid
   features:
@@ -355,15 +355,15 @@ feature_blocks:
   - name: sem_similar_computing_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, gh.computing_need]
-    description: 硬件口味匹配：目标游戏算力档（target_game_profile.computing_need，比对 game_hardware.computing_need）游戏的时长占比。玩同算力档游戏=设备与习惯适配目标游戏）
+    description: 硬件口味匹配：目标游戏算力档（entity_profile.computing_need，比对 game_hardware.computing_need）游戏的时长占比。玩同算力档游戏=设备与习惯适配目标游戏）
   - name: sem_similar_network_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, gh.network]
-    description: 联网形态匹配：目标游戏网络依赖档（target_game_profile.network，比对 game_hardware.network）游戏的时长占比。
+    description: 联网形态匹配：目标游戏网络依赖档（entity_profile.network，比对 game_hardware.network）游戏的时长占比。
   - name: sem_similar_frame_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, gh.frame]
-    description: 帧率要求匹配：目标游戏帧率档（target_game_profile.frame，比对 game_hardware.frame）游戏的时长占比。
+    description: 帧率要求匹配：目标游戏帧率档（entity_profile.frame，比对 game_hardware.frame）游戏的时长占比。
 
 - block: sem_diff_genre
   user_col: usid
@@ -382,19 +382,19 @@ feature_blocks:
   - name: sem_similar_difficulty_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, gp.difficulty]
-    description: 操作门槛匹配：目标游戏操作档（target_game_profile.difficulty，比对 game_play.difficulty）游戏的时长占比。
+    description: 操作门槛匹配：目标游戏操作档（entity_profile.difficulty，比对 game_play.difficulty）游戏的时长占比。
   - name: sem_similar_interaction_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, gp.interaction]
-    description: 交互逻辑匹配：目标游戏交互形态（target_game_profile.interaction，比对 game_play.interaction）游戏的时长占比。
+    description: 交互逻辑匹配：目标游戏交互形态（entity_profile.interaction，比对 game_play.interaction）游戏的时长占比。
   - name: sem_similar_timeduration_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, gp.time_duration]
-    description: 单局时长形态匹配：目标游戏单局时长档（target_game_profile.time_duration，比对 game_play.time_duration）游戏的时长占比。
+    description: 单局时长形态匹配：目标游戏单局时长档（entity_profile.time_duration，比对 game_play.time_duration）游戏的时长占比。
   - name: sem_similar_feedback_fre_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, gp.feedback_fre]
-    description: 节奏匹配：目标游戏反馈频率档（target_game_profile.feedback_fre，比对 game_play.feedback_fre）游戏的时长占比。
+    description: 节奏匹配：目标游戏反馈频率档（entity_profile.feedback_fre，比对 game_play.feedback_fre）游戏的时长占比。
 
 - block: sem_pay_genre
   user_col: usid
@@ -425,7 +425,7 @@ feature_blocks:
   - name: sem_similar_expressiveness_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, ce.expressiveness]
-    description: 视觉路线匹配：目标游戏视觉表现力档（target_game_profile.expressiveness，比对 game_culture.expressiveness）游戏的时长占比。画风（painting）是内容风格，表现力是美术工业化路线，两轴正交。
+    description: 视觉路线匹配：目标游戏视觉表现力档（entity_profile.expressiveness，比对 game_culture.expressiveness）游戏的时长占比。画风（painting）是内容风格，表现力是美术工业化路线，两轴正交。
 
 - block: sem_social_genre
   user_col: usid
@@ -443,15 +443,15 @@ feature_blocks:
   - name: sem_similar_organization_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, cso.organization]
-    description: 组织形态匹配：目标游戏组织规模档（target_game_profile.organization，比对 game_social.organization）游戏的时长占比。
+    description: 组织形态匹配：目标游戏组织规模档（entity_profile.organization，比对 game_social.organization）游戏的时长占比。
   - name: sem_similar_theory_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, cso.theory]
-    description: 博弈烈度匹配：目标游戏博弈形态档（target_game_profile.theory，比对 game_social.theory）游戏的时长占比。
+    description: 博弈烈度匹配：目标游戏博弈形态档（entity_profile.theory，比对 game_social.theory）游戏的时长占比。
   - name: sem_similar_org_depen_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, cso.org_depen]
-    description: 社交绑定度匹配：目标游戏组织依赖档（target_game_profile.org_depen，比对 game_social.org_depen）游戏的时长占比。
+    description: 社交绑定度匹配：目标游戏组织依赖档（entity_profile.org_depen，比对 game_social.org_depen）游戏的时长占比。
 
 - block: sem_asset_genre
   user_col: usid
@@ -470,19 +470,19 @@ feature_blocks:
   - name: sem_similar_pay_driven_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, csa.pay_driven]
-    description: 付费驱动匹配：目标游戏付费驱动形态（target_game_profile.pay_driven，比对 game_asset.pay_driven）游戏的时长占比。
+    description: 付费驱动匹配：目标游戏付费驱动形态（entity_profile.pay_driven，比对 game_asset.pay_driven）游戏的时长占比。
   - name: sem_similar_fully_equipped_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, csa.fully_equipped]
-    description: 满配投入档匹配：目标游戏满配投入档（target_game_profile.fully_equipped，比对 game_asset.fully_equipped）游戏的时长占比。
+    description: 满配投入档匹配：目标游戏满配投入档（entity_profile.fully_equipped，比对 game_asset.fully_equipped）游戏的时长占比。
   - name: sem_similar_getmethod_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, csa.get_method]
-    description: 获取方式匹配：目标游戏道具获取方式（target_game_profile.get_method，比对 game_asset.get_method）游戏的时长占比。
+    description: 获取方式匹配：目标游戏道具获取方式（entity_profile.get_method，比对 game_asset.get_method）游戏的时长占比。
   - name: sem_similar_depreciation_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, csa.asset_depreciation]
-    description: 资产折旧匹配：目标游戏资产折旧速度（target_game_profile.asset_depreciation，比对 game_asset.asset_depreciation）游戏的时长占比。
+    description: 资产折旧匹配：目标游戏资产折旧速度（entity_profile.asset_depreciation，比对 game_asset.asset_depreciation）游戏的时长占比。
 
 - block: sem_brand_genre
   user_col: usid
@@ -500,7 +500,7 @@ feature_blocks:
   - name: sem_indie_game_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, cb.brand]
-    description: 新锐尝鲜：目标游戏厂牌档（target_game_profile.brand，比对 game_brand.brand）游戏的时长占比。
+    description: 新锐尝鲜：目标游戏厂牌档（entity_profile.brand，比对 game_brand.brand）游戏的时长占比。
   - name: sem_midtail_game_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, cb.quantity]
@@ -508,7 +508,7 @@ feature_blocks:
   - name: sem_similar_praise_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, cb.praise]
-    description: 口碑档匹配：目标游戏口碑档（target_game_profile.praise，比对 game_brand.praise）游戏的时长占比。
+    description: 口碑档匹配：目标游戏口碑档（entity_profile.praise，比对 game_brand.praise）游戏的时长占比。
 
 - block: sem_info_genre
   user_col: usid
@@ -524,7 +524,7 @@ feature_blocks:
   - name: sem_similar_gametype_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, ci.game_type]
-    description: 商业化类型匹配：目标游戏商业化类型（target_game_profile.game_type，比对 game_info.game_type）游戏的时长占比。
+    description: 商业化类型匹配：目标游戏商业化类型（entity_profile.game_type，比对 game_info.game_type）游戏的时长占比。
 
 - block: sem_feedback_genre
   user_col: usid
@@ -540,7 +540,7 @@ feature_blocks:
   - name: sem_similar_surprise_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, cf.surprise]
-    description: 惊喜机制匹配：目标游戏惊喜触发率档（target_game_profile.surprise，比对 game_feedback.surprise）游戏的时长占比。
+    description: 惊喜机制匹配：目标游戏惊喜触发率档（entity_profile.surprise，比对 game_feedback.surprise）游戏的时长占比。
 
 - block: sem_growth_genre
   user_col: usid
@@ -557,11 +557,11 @@ feature_blocks:
   - name: sem_similar_sunk_cost_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, cg.sunk_cost]
-    description: 沉没成本形态匹配：目标游戏沉没成本形态（target_game_profile.sunk_cost，比对 game_growth.sunk_cost）游戏的时长占比。
+    description: 沉没成本形态匹配：目标游戏沉没成本形态（entity_profile.sunk_cost，比对 game_growth.sunk_cost）游戏的时长占比。
   - name: sem_similar_growthdim_time_share
     dtype: Float64
     source_columns: [gs.duration_90day, cg.growth_dimension]
-    description: 养成维度匹配：目标游戏养成结构（target_game_profile.growth_dimension，比对 game_growth.growth_dimension）游戏的时长占比。
+    description: 养成维度匹配：目标游戏养成结构（entity_profile.growth_dimension，比对 game_growth.growth_dimension）游戏的时长占比。
 
 - block: sem_full_profile
   user_col: usid

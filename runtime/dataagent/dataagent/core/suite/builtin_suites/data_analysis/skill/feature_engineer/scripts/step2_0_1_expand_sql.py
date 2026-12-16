@@ -14,11 +14,27 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import re
 from pathlib import Path
 from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
+SUITE_ROOT = SCRIPTS_DIR.parents[2]
+if str(SUITE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SUITE_ROOT))
+
+import sql_dialect  # noqa: E402
+from step2_driver_common import load_data_source  # noqa: E402
+
+_PROFILE: sql_dialect.WarehouseProfile | None = None
+
+
+def current_profile() -> sql_dialect.WarehouseProfile:
+    global _PROFILE
+    if _PROFILE is None:
+        _PROFILE = sql_dialect.profile_from_data_source(load_data_source(Path(".")))
+    return _PROFILE
 TEMPLATE_TABLE_PROFILE = SCRIPTS_DIR / "step2_0_1_table_profile.sql"
 TEMPLATE_COLUMN_PROFILE = SCRIPTS_DIR / "step2_0_1_column_profile.sql"
 
@@ -95,6 +111,47 @@ def _resolve_user_key(table: dict[str, Any], columns: list[dict[str, Any]], alia
     return None
 
 
+def _validate_user_keys(
+    tables: list[dict[str, Any]],
+    columns_by_table: dict[str, list[dict[str, Any]]],
+    aliases: list[str],
+) -> None:
+    """每张带 ``user_key`` 的源表，键列必须真实存在于物理列清单。
+    """
+    problems: list[str] = []
+    for table in tables:
+        table_name = str(table.get("table_name") or "").strip()
+        user_key = str(table.get("user_key") or "").strip()
+        if not user_key:
+            continue
+        columns = columns_by_table.get(table_name)
+        if columns is None:
+            problems.append(
+                f"- {table_name}：列清单里没有这张表，无法核对 user_key={user_key}"
+            )
+            continue
+        names = {str(col.get("name") or "").strip() for col in columns}
+        if user_key in names:
+            continue
+        table_type = str(table.get("table_type") or "").strip() or "user_keyed"
+        candidates = sorted(names.intersection(aliases))
+        hint = f"，该表实际存在的用户键候选列：{', '.join(candidates)}" if candidates else ""
+        problems.append(
+            f"- {table_name}（type={table_type}）：user_key={user_key} 不在该表物理列清单里{hint}"
+        )
+    if problems:
+        raise SystemExit(
+            "user_key 校验未通过，画像 SQL 不生成：\n"
+            + "\n".join(problems)
+            + "\n根因在 step1 的判断类字段：step1_0_sampling_plan.json 的 projections / "
+            "step1_sample_stats.json 的 projection_tables 把不含用户键的表标成了 "
+            "user_keyed（表名像行为表不等于列清单里真有用户键列）。修正：把这些表的 "
+            "type 改成 entity_keyed 并清空 user_key，或改成该表实际存在的键列名，"
+            "再重跑 step2_0_driver.py purge。禁止手改 expanded SQL 绕过——错误只会"
+            "推迟到仓上的 UNKNOWN_IDENTIFIER（Code 47 / 1054）。"
+        )
+
+
 def _table_profile_select(
     output_database: str,
     table_name: str,
@@ -104,20 +161,20 @@ def _table_profile_select(
         key = _ident(user_key)
         classification = (
             "CASE\n"
-            "        WHEN count() = 0 THEN '维度表'\n"
-            f"        WHEN uniqExact({key}) IS NULL THEN '维度表'\n"
-            f"        WHEN uniqExact({key}) = count() THEN '1:1用户表'\n"
+            f"        WHEN {current_profile().count_all()} = 0 THEN '维度表'\n"
+            f"        WHEN {current_profile().count_distinct(key)} IS NULL THEN '维度表'\n"
+            f"        WHEN {current_profile().count_distinct(key)} = {current_profile().count_all()} THEN '1:1用户表'\n"
             "        ELSE '1:N行为表'\n"
             "    END"
         )
-        unique_expr = f"uniqExact({key})"
+        unique_expr = current_profile().count_distinct(key)
     else:
         classification = "'维度表'"
         unique_expr = "NULL"
     return (
         "SELECT\n"
         f"    {_quote(table_name)} AS table_name,\n"
-        "    count() AS total_rows,\n"
+        f"    {current_profile().count_all()} AS total_rows,\n"
         f"    {unique_expr} AS unique_user_id,\n"
         f"    {classification} AS classification\n"
         f"FROM {output_database}.{_ident(table_name)}"
@@ -131,15 +188,17 @@ def _column_profile_select(
 ) -> str:
     column_name = _ident(column.get("name"))
     data_type = str(column.get("valueType") or column.get("type") or "Unknown").strip() or "Unknown"
+    from_ref = f"{output_database}.{_ident(table_name)}"
     return (
         "SELECT\n"
         f"    {_quote(table_name)} AS table_name,\n"
         f"    {_quote(column_name)} AS column_name,\n"
         f"    {_quote(data_type)} AS data_type,\n"
-        f"    round((count() - count({column_name})) * 100.0 / count(), 4) AS missing_rate,\n"
-        f"    uniqExact({column_name}) AS n_unique,\n"
-        f"    arrayStringConcat(arraySlice(arrayDistinct(groupArray(toString({column_name}))), 1, 5), ',') AS sample_values\n"
-        f"FROM {output_database}.{_ident(table_name)}"
+        f"    round(({current_profile().count_all()} - count({column_name}))"
+        f" * 100.0 / {current_profile().count_all()}, 4) AS missing_rate,\n"
+        f"    {current_profile().count_distinct(column_name)} AS n_unique,\n"
+        f"    {current_profile().sample_distinct_values(column_name, from_table=from_ref)} AS sample_values\n"
+        f"FROM {from_ref}"
     )
 
 
@@ -165,14 +224,25 @@ def expand(
     schema: dict[str, Any],
     meta: dict[str, Any],
 ) -> tuple[str, str]:
-    output_database = str(schema.get("output_database") or "{{output_database}}").strip()
+    output_database = str(schema.get("output_database") or "").strip()
+    if not output_database:
+        raise SystemExit("schema_resolution.output_database 为空，无法展开画像 SQL")
+    user_id = str(schema.get("user_id") or "").strip()
+    label = str(schema.get("label") or "").strip()
+    user_table = str(schema.get("user_table") or "").strip()
+    if not (user_id and label and user_table):
+        raise SystemExit(
+            "schema_resolution 缺角色（user_id/label/user_table 任一为空）；"
+            "请先运行 step2_0_driver.py prepare（--plan 传 step1_0_sampling_plan.json）重建骨架"
+        )
     columns_by_table = _columns_by_table(meta)
     aliases = _user_key_columns(meta, schema)
     tables = _source_tables(schema)
-
-    user_id = str(schema.get("user_id") or (aliases[0] if aliases else "<user_id>")).strip()
-    label = str(schema.get("label") or "<label>").strip()
-    user_table = str(schema.get("user_table") or "<user_table>").strip()
+    describe_tables = schema.get("tables") if isinstance(schema.get("tables"), list) else None
+    validation_columns = (
+        _columns_by_table({"tables": describe_tables}) if describe_tables else columns_by_table
+    )
+    _validate_user_keys(tables, validation_columns, aliases)
 
     table_selects: list[str] = []
     column_selects: list[str] = []
@@ -191,13 +261,28 @@ def expand(
 
     common = {"output_database": output_database, "user_id": user_id, "label": label, "user_table": user_table}
 
+    profile = current_profile()
+    # 方言块先注入、占位符替换随后：块值里的 {{output_database}} / <user_id> 由 common 替换循环绑定。
     table_sql = TEMPLATE_TABLE_PROFILE.read_text(encoding="utf-8")
-    table_sql = _replace_outside_comments(table_sql, common)
+    table_sql = table_sql.replace(
+        "/*__MATERIALIZE_HEAD__*/",
+        profile.materialize_head_text(
+            "{{output_database}}.step2_0_table_profile", order_by=("table_name",)
+        ),
+    )
     table_sql = table_sql.replace(TABLE_BLOCK, "\nUNION ALL\n".join(table_selects))
+    table_sql = _replace_outside_comments(table_sql, common)
 
     column_sql = TEMPLATE_COLUMN_PROFILE.read_text(encoding="utf-8")
-    column_sql = _replace_outside_comments(column_sql, common)
+    column_sql = column_sql.replace(
+        "/*__MATERIALIZE_HEAD__*/",
+        profile.materialize_head_text(
+            "{{output_database}}.step2_0_column_profile",
+            order_by=("table_name", "column_name"),
+        ),
+    )
     column_sql = column_sql.replace(COLUMN_BLOCK, "\nUNION ALL\n".join(column_selects))
+    column_sql = _replace_outside_comments(column_sql, common)
 
     return table_sql, column_sql
 

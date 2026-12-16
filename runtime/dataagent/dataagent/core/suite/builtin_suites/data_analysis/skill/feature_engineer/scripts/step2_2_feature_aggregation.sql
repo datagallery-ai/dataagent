@@ -22,9 +22,5 @@
 -- 3. 不可聚合列（高基数 String、标识符、Array/Map/Tuple/Nested/Enum）不产出列；
 -- 4. 最外层 EXCEPT 掉已展开的列表原列、已 CAST 列与地理原列，再写回表达式。
 
-CREATE OR REPLACE TABLE {{output_database}}.step2_2_wide_aggregated
-ENGINE = MergeTree
-ORDER BY <user_id>
-SETTINGS allow_nullable_key = 1
-AS
+/*__MATERIALIZE_HEAD__*/
 /*__AGGREGATION_BODY__*/;

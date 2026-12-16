@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 import re
+import sys
 from pathlib import Path
 
 _DEFAULT_MAP = (
@@ -14,6 +15,23 @@ _DEFAULT_MAP = (
 _CITY_NAME_RE = re.compile(r"(?i)(^|_)(city|city_name|reside_city|user_city)(_|$)|城市")
 _NOT_CITY_RE = re.compile(r"(?i)cityhash|hash_city")
 _WHITESPACE_RE = re.compile(r"[\s\u3000]+")
+SUITE_ROOT = Path(__file__).resolve().parents[3]
+if str(SUITE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SUITE_ROOT))
+
+import sql_dialect  # noqa: E402
+from step2_driver_common import load_data_source  # noqa: E402
+
+_PROFILE: sql_dialect.WarehouseProfile | None = None
+
+
+def current_profile() -> sql_dialect.WarehouseProfile:
+    global _PROFILE
+    if _PROFILE is None:
+        _PROFILE = sql_dialect.profile_from_data_source(load_data_source(Path(".")))
+    return _PROFILE
+
+
 _DEFAULT_CITY_SUFFIXES = ("特别行政区", "自治州", "地区", "盟", "市")
 _DEFAULT_COUNTY_SUFFIXES = ("自治县", "县")
 
@@ -28,10 +46,18 @@ def is_city_column(name: str) -> bool:
 
 
 def is_raw_city_column(name: str) -> bool:
-    """True for original city columns that must not appear in the wide table."""
-    if (name or "").endswith("_tier"):
+    """True for original city columns that must not appear in the wide table.
+
+    List-expansion derived columns (``<col>_term_<slug>``, ``<col>_list_length``,
+    ``<col>_is_empty``) are engineered features, not raw geo columns, and are never
+    flagged even when the underlying list field is city-like.
+    """
+    text = str(name or "")
+    if text.endswith("_tier"):
         return False
-    return is_city_column(name)
+    if "_term_" in text or text.endswith(("_list_length", "_is_empty")):
+        return False
+    return is_city_column(text)
 
 
 def raw_city_columns(names: list[str]) -> list[str]:
@@ -73,18 +99,22 @@ def _strip_city_suffix(text: str, city_suffixes: tuple[str, ...]) -> str:
 
 
 def _compact_expr(qualified_column: str) -> str:
-    inner = f"trimBoth(toString({qualified_column}))"
-    return f"replaceAll(replaceAll({inner}, ' ', ''), '　', '')"
+    profile = current_profile()
+    inner = profile.trim(profile.string_cast(qualified_column))
+    inner = profile.replace_all(inner, " ", "")
+    return profile.replace_all(inner, "　", "")
 
 
 def _norm_expr(compact_expr: str, city_suffixes: tuple[str, ...]) -> str:
+    profile = current_profile()
     pattern = "|".join(city_suffixes)
-    return f"replaceRegexpAll({compact_expr}, '({pattern})$', '')"
+    return profile.replace_regex(compact_expr, f"({pattern})$", "")
 
 
 def _county_expr(compact_expr: str, county_suffixes: tuple[str, ...]) -> str:
+    profile = current_profile()
     pattern = "|".join(county_suffixes)
-    return f"match({compact_expr}, '({pattern})$')"
+    return profile.regex_match(compact_expr, f"({pattern})$")
 
 
 def _city_variants(name: str) -> list[str]:
@@ -152,9 +182,13 @@ def build_city_tier_sql(qualified_column: str, output_alias: str, mapping: dict)
     county_suffixes = _suffixes(mapping, "county_suffixes", _DEFAULT_COUNTY_SUFFIXES)
     compact = _compact_expr(qualified_column)
     norm = _norm_expr(compact, city_suffixes)
-    branches: list[str] = [
-        f"{qualified_column} IS NULL OR trimBoth(toString({qualified_column})) = '', NULL",
-        f"{_county_expr(compact, county_suffixes)}, '{unmapped_tier}'",
+    profile = current_profile()
+    branches: list[tuple[str, str]] = [
+        (
+            f"{qualified_column} IS NULL OR {profile.trim(profile.string_cast(qualified_column))} = ''",
+            "NULL",
+        ),
+        (_county_expr(compact, county_suffixes), f"'{unmapped_tier}'"),
     ]
     if unknown_values:
         unknown_match = list(dict.fromkeys(
@@ -165,8 +199,11 @@ def build_city_tier_sql(qualified_column: str, output_alias: str, mapping: dict)
         )
         unknown_match = list(dict.fromkeys(item for item in unknown_match if item))
         branches.append(
-            f"{compact} IN ({_sql_string_list(unknown_match)})"
-            f" OR {norm} IN ({_sql_string_list(unknown_match)}), '{unknown_tier}'"
+            (
+                f"{compact} IN ({_sql_string_list(unknown_match)})"
+                f" OR {norm} IN ({_sql_string_list(unknown_match)})",
+                f"'{unknown_tier}'",
+            )
         )
     seen: set[str] = set()
     for tier in TIER_ORDER:
@@ -186,16 +223,17 @@ def build_city_tier_sql(qualified_column: str, output_alias: str, mapping: dict)
         if not bare:
             continue
         branches.append(
-            f"{norm} IN ({_sql_string_list(bare)})"
-            f" OR {compact} IN ({_sql_string_list(variants)}), '{tier}'"
+            (
+                f"{norm} IN ({_sql_string_list(bare)})"
+                f" OR {compact} IN ({_sql_string_list(variants)})",
+                f"'{tier}'",
+            )
         )
-    branches.append(f"'{unmapped_tier}'")
-    body = ",\n        ".join(branches)
+    body = profile.multi_if(branches, f"'{unmapped_tier}'")
     return (
         f"CAST(\n"
-        f"        multiIf(\n"
         f"        {body}\n"
-        f"        ) AS LowCardinality(String)\n"
+        f"        AS {profile.lowcard_type_name()}\n"
         f"    ) AS {output_alias}"
     )
 

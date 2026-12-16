@@ -35,7 +35,7 @@
 
 - 城市分级映射见 `skill/feature-engineer/references/city_tier_map.json`（第一财经分级表）。**只看市、不看县**：`北京市` / `北京 市` / `北京` 都按市匹配；以 `县` / `自治县` 结尾的地名不升到所属地级市，一律 `三线及以下`。未入榜的市 → `三线及以下`；`未知`/`未知市` → `未知`；空值 → NULL。完整表达式由 `skill/feature-engineer/scripts/step2_2_city_tier_sql.py` 生成。
 - **禁止**把城市列只做成 `LowCardinality(String)` 原样保留高基数地名。
-- **禁止**宽表与最终 CSV 出现地理原列（模式见 `references/scene.yaml` 的 `geo_columns`），只保留 `{col}_tier`（维度表的 CROSS JOIN 层同样会 scrub）。`step2_2_validation.sql` 第三条查询命中原列 → 门禁失败。
+- **禁止**宽表与最终 CSV 出现地理原列（模式见 `schema_resolution.json` 的 `scene_binding.geo_columns`），只保留 `{col}_tier`（维度表的 CROSS JOIN 层同样会 scrub）。`step2_2_validation.sql` 第三条查询命中原列 → 门禁失败。
 - **禁止**在未采样时使用 `parseDateTimeBestEffort` / `toDate` / `toDateTime`，只允许 `parseDateTimeBestEffortOrNull`。
 - 空串与 NULL 保持缺失（`toFloat64OrNull` → NULL；`comma_list` 只产出长度/空标记），不要填 0。
 

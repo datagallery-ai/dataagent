@@ -1,7 +1,8 @@
 """Emit a warehouse SQL CASE expression that maps a geo column to {col}_tier.
 
-Column-name patterns come from ``references/scene.yaml`` ``geo_columns``. Do not
-hardcode scene column names in Skill text or SQL templates.
+Column-name patterns come from the step1 scene binding (``scene_binding.geo_columns``
+inside ``schema_resolution.json``); generic city-column defaults apply when absent.
+Do not hardcode scene column names in Skill text or SQL templates.
 """
 
 from __future__ import annotations
@@ -9,17 +10,33 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import re
+import sys
 from functools import lru_cache
 from pathlib import Path
 
 _DEFAULT_MAP = (
     Path(__file__).resolve().parent.parent / "references" / "city_tier_map.json"
 )
-_SCENE_YAML = (
-    Path(__file__).resolve().parent.parent / "references" / "scene.yaml"
-)
 _WHITESPACE_RE = re.compile(r"[\s\u3000]+")
+
+SUITE_ROOT = Path(__file__).resolve().parents[3]
+if str(SUITE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SUITE_ROOT))
+
+import sql_dialect  # noqa: E402
+from step2_driver_common import load_data_source  # noqa: E402
+
+_PROFILE: sql_dialect.WarehouseProfile | None = None
+
+
+def current_profile() -> sql_dialect.WarehouseProfile:
+    """Resolve the warehouse profile once per process (workspace data_source.json first)."""
+    global _PROFILE
+    if _PROFILE is None:
+        _PROFILE = sql_dialect.profile_from_data_source(load_data_source(Path(".")))
+    return _PROFILE
 _DEFAULT_CITY_SUFFIXES = ("特别行政区", "自治州", "地区", "盟", "市")
 _DEFAULT_COUNTY_SUFFIXES = ("自治县", "县")
 
@@ -28,21 +45,23 @@ TIER_ORDER = ("一线", "新一线", "二线", "三线")
 
 @lru_cache(maxsize=1)
 def _geo_columns() -> dict:
-    """Load geo column patterns from references/scene.yaml. Fallback keeps prior behavior."""
+    """Load geo column patterns from the step1 scene binding; generic defaults otherwise."""
     defaults = {
         "name_patterns": ["city", "city_name", "reside_city", "user_city"],
         "name_contains": ["城市"],
         "exclude_patterns": ["cityhash", "hash_city"],
         "output_suffix": "_tier",
     }
-    try:
-        import yaml  # type: ignore
-
-        raw = yaml.safe_load(_SCENE_YAML.read_text(encoding="utf-8")) or {}
-        geo = raw.get("geo_columns") or {}
-    except Exception:
-        return defaults
     merged = dict(defaults)
+    try:
+        schema_path = Path(os.environ.get("OUTPUT_DIR", ".")) / "schema_resolution.json"
+        payload = json.loads(schema_path.read_text(encoding="utf-8-sig"))
+        binding = payload.get("scene_binding") if isinstance(payload, dict) else None
+        geo = binding.get("geo_columns") if isinstance(binding, dict) else None
+    except Exception:
+        return merged
+    if not isinstance(geo, dict):
+        return merged
     for key in ("name_patterns", "name_contains", "exclude_patterns"):
         values = geo.get(key)
         if isinstance(values, list) and values:
@@ -70,15 +89,26 @@ def _geo_exclude_re() -> re.Pattern[str]:
 
 def geo_column_match_sql() -> str:
     """Warehouse boolean SQL that matches raw geo columns (for validation templates)."""
+    profile = current_profile()
+    name_col = profile.catalog.column_name_column
     geo = _geo_columns()
     tokens = "|".join(re.escape(p) for p in geo["name_patterns"])
     excludes = "|".join(re.escape(p) for p in geo["exclude_patterns"])
-    parts = [f"match(name, '(?i)(^|_)({tokens})(_|$)')"]
+    parts = [profile.regex_match(name_col, f"(^|_)({tokens})(_|$)", ignore_case=True)]
     for item in geo["name_contains"]:
         escaped = str(item).replace("'", "''")
-        parts.append(f"position(name, '{escaped}') > 0")
+        parts.append(f"{profile.position_of(name_col, escaped)} > 0")
     inner = " OR ".join(parts)
-    return f"NOT match(name, '(?i){excludes}')\n  AND ({inner})"
+    # List-expansion derived columns are engineered features, never raw geo columns;
+    # exclude them structurally so the gate cannot flag them (scene exclude_patterns
+    # only cover hash-helper columns like cityhash).
+    derived = (
+        f"{profile.position_of(name_col, '_term_')} = 0\n"
+        f"  AND NOT {profile.ends_with(name_col, '_list_length')}\n"
+        f"  AND NOT {profile.ends_with(name_col, '_is_empty')}"
+    )
+    excludes_match = profile.regex_match(name_col, excludes, ignore_case=True)
+    return f"NOT {excludes_match}\n  AND {derived}\n  AND ({inner})"
 
 
 def is_city_column(name: str) -> bool:
@@ -89,10 +119,18 @@ def is_city_column(name: str) -> bool:
 
 
 def is_raw_city_column(name: str) -> bool:
-    """True for original city columns that must not appear in the wide table."""
-    if (name or "").endswith("_tier"):
+    """True for original city columns that must not appear in the wide table.
+
+    List-expansion derived columns (``<col>_term_<slug>``, ``<col>_list_length``,
+    ``<col>_is_empty``) are engineered features, not raw geo columns: they are never
+    flagged even when the underlying list field is city-like.
+    """
+    text = str(name or "")
+    if text.endswith("_tier"):
         return False
-    return is_city_column(name)
+    if "_term_" in text or text.endswith(("_list_length", "_is_empty")):
+        return False
+    return is_city_column(text)
 
 
 def raw_city_columns(names: list[str]) -> list[str]:
@@ -130,18 +168,22 @@ def _strip_city_suffix(text: str, city_suffixes: tuple[str, ...]) -> str:
 
 
 def _compact_expr(qualified_column: str) -> str:
-    inner = f"trimBoth(toString({qualified_column}))"
-    return f"replaceAll(replaceAll({inner}, ' ', ''), '　', '')"
+    profile = current_profile()
+    inner = profile.trim(profile.string_cast(qualified_column))
+    inner = profile.replace_all(inner, " ", "")
+    return profile.replace_all(inner, "　", "")
 
 
 def _norm_expr(compact_expr: str, city_suffixes: tuple[str, ...]) -> str:
+    profile = current_profile()
     pattern = "|".join(city_suffixes)
-    return f"replaceRegexpAll({compact_expr}, '({pattern})$', '')"
+    return profile.replace_regex(compact_expr, f"({pattern})$", "")
 
 
 def _county_expr(compact_expr: str, county_suffixes: tuple[str, ...]) -> str:
+    profile = current_profile()
     pattern = "|".join(county_suffixes)
-    return f"match({compact_expr}, '({pattern})$')"
+    return profile.regex_match(compact_expr, f"({pattern})$")
 
 
 def _city_variants(name: str) -> list[str]:
@@ -170,9 +212,13 @@ def build_city_tier_sql(qualified_column: str, output_alias: str, mapping: dict)
     county_suffixes = _suffixes(mapping, "county_suffixes", _DEFAULT_COUNTY_SUFFIXES)
     compact = _compact_expr(qualified_column)
     norm = _norm_expr(compact, city_suffixes)
-    branches: list[str] = [
-        f"{qualified_column} IS NULL OR trimBoth(toString({qualified_column})) = '', '{unknown_tier}'",
-        f"{_county_expr(compact, county_suffixes)}, '{unmapped_tier}'",
+    profile = current_profile()
+    branches: list[tuple[str, str]] = [
+        (
+            f"{qualified_column} IS NULL OR {profile.trim(profile.string_cast(qualified_column))} = ''",
+            f"'{unknown_tier}'",
+        ),
+        (_county_expr(compact, county_suffixes), f"'{unmapped_tier}'"),
     ]
     if unknown_values:
         unknown_match = list(dict.fromkeys(
@@ -183,8 +229,11 @@ def build_city_tier_sql(qualified_column: str, output_alias: str, mapping: dict)
         )
         unknown_match = list(dict.fromkeys(item for item in unknown_match if item))
         branches.append(
-            f"{compact} IN ({_sql_string_list(unknown_match)})"
-            f" OR {norm} IN ({_sql_string_list(unknown_match)}), '{unknown_tier}'"
+            (
+                f"{compact} IN ({_sql_string_list(unknown_match)})"
+                f" OR {norm} IN ({_sql_string_list(unknown_match)})",
+                f"'{unknown_tier}'",
+            )
         )
     seen: set[str] = set()
     for tier in TIER_ORDER:
@@ -204,16 +253,17 @@ def build_city_tier_sql(qualified_column: str, output_alias: str, mapping: dict)
         if not bare:
             continue
         branches.append(
-            f"{norm} IN ({_sql_string_list(bare)})"
-            f" OR {compact} IN ({_sql_string_list(variants)}), '{tier}'"
+            (
+                f"{norm} IN ({_sql_string_list(bare)})"
+                f" OR {compact} IN ({_sql_string_list(variants)})",
+                f"'{tier}'",
+            )
         )
-    branches.append(f"'{unmapped_tier}'")
-    body = ",\n        ".join(branches)
+    body = profile.multi_if(branches, f"'{unmapped_tier}'")
     return (
         f"CAST(\n"
-        f"        multiIf(\n"
         f"        {body}\n"
-        f"        ) AS LowCardinality(String)\n"
+        f"        AS {profile.lowcard_type_name()}\n"
         f"    ) AS {output_alias}"
     )
 

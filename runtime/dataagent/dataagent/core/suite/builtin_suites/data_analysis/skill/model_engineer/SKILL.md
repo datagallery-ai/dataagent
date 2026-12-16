@@ -1,7 +1,7 @@
 ---
 name: model-engineer
 description: >-
-  对游戏用户宽表完成分层切分、单变量筛选、LightGBM 训练、模型评估，以及决策树和加权评分卡
+  对用户级宽表完成分层切分、单变量筛选、LightGBM 训练、模型评估，以及决策树和加权评分卡
   两类白盒模型构建。Use when 需要特征筛选、二分类训练、Top-K 评估、模型解释或评分规则。
 disable-model-invocation: true
 ---

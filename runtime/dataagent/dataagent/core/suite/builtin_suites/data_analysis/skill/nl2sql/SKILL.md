@@ -34,14 +34,15 @@ decision_tree_scorecard_fusion
   生成供生成器工作副本读取的输入副本；不得回写共享输出区。
 - `source_database` 是最终 SQL 的目标数据库。
 - `output_database` 是训练采样库，不得出现在最终 SQL。
-- 不提交或执行未经限量的最终圈选 SQL。通过 ClickHouse 资源工具只执行生成器产生的源表
-  内部限量试算 SQL；提交给 ClickHouse MCP 的顶层关键字必须是 `SELECT`，不得提交 `EXPLAIN`。
+- 不提交或执行未经限量的最终圈选 SQL。只执行生成器产生的源表内部限量试算 SQL，
+  通过 `<warehouse>` 资源工具提交；顶层关键字必须是 `SELECT`，不得提交 `EXPLAIN`。
 - 不读取 `step3_4_lgb_model.pkl`，不生成 LightGBM SQL。
 
 ## 上游输入
 
-从共享 `manifest.json` 中按阶段定位产物，然后复制到当前 workspace 的 `OUTPUT_DIR`。
-不要只依赖上一步 receipt 摘要。
+从共享 `manifest.json` 中按阶段定位产物，然后复制到当前 workspace 根目录。
+`OUTPUT_DIR` 只是 step4_1 命令块里指向 workspace 根目录的环境变量名，不要创建名为
+`OUTPUT_DIR` 的子目录。不要只依赖上一步 receipt 摘要。
 
 ### Sampling
 
@@ -52,7 +53,7 @@ decision_tree_scorecard_fusion
 用途：
 
 - 从 `step1_output_meta.json` 获取全量源表、字段、类型、join hints 和用户键别名。
-- 从 `step1_sample_stats.json` 获取 `source_database`、`output_database`、`target_game` 和
+- 从 `step1_sample_stats.json` 获取 `source_database`、`output_database`、`entity_scope.target`（目标实体）和
   `projection_tables[].type`。
 
 ### Feature Engineering
@@ -149,21 +150,24 @@ LightGBM 教师参照：
 - JOIN 和聚合必须来自 Schema、已验证键和特征血缘，不得补造逻辑表。
 - 未提供明确 `selection_rate` 或阈值时输出完整用户评分排序，不自行决定圈选人数。
 
-## ClickHouse 源库验证
+## 源库验证
 
 静态校验通过后，执行生成器输出的源库限量 `SELECT` 试算 SQL。试算 SQL 在每张物理源表
 内部添加 `LIMIT`，并按 SQL 中实际出现的物理关系次数动态分配总读取预算；默认单个关系最多
 读取 128 行，名义总读取量不超过 `max_rows_to_read` 的四分之一，同时设置小 block、时间、
-线程、读取字节和内存上限。达到读取行数上限时允许 ClickHouse 返回部分试算结果，避免把资源
+线程、读取字节和内存上限（按仓能力渲染，无对应机制的仓退化为每表 LIMIT 与执行提示）。
+达到读取行数上限时允许仓返回部分试算结果，避免把资源
 保护误判为 SQL 错误；禁止只在 final SQL 外层添加 LIMIT。该试算用于验证真实源库中的表、
 字段、函数、类型、别名和 JOIN。
-它是开放式 ClickHouse 表达式语法与执行语义的权威门禁；Step2 固定脚本只检查契约结构。
+它是开放式仓表达式语法与执行语义的权威门禁；Step2 固定脚本只检查契约结构。
 
 使用生成器第一次运行产生的 `.nl2sql_runtime/source_validation_request.json`：
 
 - 按其中 `source_trial.path` 和 `source_trial.sha256` 提交唯一的 `source_trial`。
-- 固定调用 `submit_resource_job(resource_id="clickhouse", task_type="sql_query",
-  command_file=<path>)`，再 `poll_job` 和 `collect_job`。
+- 固定调用 `submit_resource_job(resource_id=<request 里记录的 resource_id>,
+  task_type="sql_query", command_file=<path>)`，再 `poll_job` 和 `collect_job`；
+  `resource_id` 以 `source_validation_request.json` 的记录为准（按工作区
+  `data_source.json` 的仓 profile 渲染），不要写死仓品牌名。
 - 将原始 collect payload 机械写入 `.nl2sql_runtime/source_validation_result.json`，结构为：
 
 ```json
@@ -173,7 +177,7 @@ LightGBM 教师参照：
 ```
 
 再次运行 step4_1，由生成器核对 hash、判定结果并生成 receipt。返回零行属于执行成功；
-ClickHouse 语法、字段、函数或类型错误时，先根据试算报错和生成器 SystemExit 诊断判断；
+仓侧语法、字段、函数或类型错误时，先根据试算报错和生成器 SystemExit 诊断判断；
 仅当确认是生成逻辑缺陷时，才按下方“修改工作副本”规则做定点修改并重跑。
 禁止为此通读脚本。资源限额错误必须在报告中单独标识，不能冒充 SQL 语法错误；
 禁止对相同 sha256 的失败试算原样重复提交。
@@ -223,12 +227,12 @@ uv run --no-sync python "${OUTPUT_DIR}/scripts/step4_1_generate_sql.py"
 ```
 
 如果某一步初始模板运行失败，或者结果不符合本 skill 的输入、预处理回放、策略、血缘或
-SQL 静态或 ClickHouse 验证要求，可以修改发生问题的对应工作副本后从该步骤重跑。修改时：
+SQL 静态或源库验证要求，可以修改发生问题的对应工作副本后从该步骤重跑。修改时：
 
 - 确认问题来自模板兼容或生成逻辑，而不是通过改写规则、标签或分数规避输入事实。
 - 禁止通读 `step4_0_*.py` / `step4_1_generate_sql.py`（打包模板或工作副本）。
   已知故障：整文件 Read 会撑爆上下文，LLM 流停滞数十分钟直至 job 被取消。
-- 定位问题时只用 `rg` / `grep` 搜报错里的函数名、特征名或 ClickHouse 错误码，
+- 定位问题时只用 `rg` / `grep` 搜报错里的函数名、特征名或仓错误码，
   单次 Read 不超过该函数本身。禁止为“理解生成器”而分页读完全文。
 - 报错已写明缺失字段、血缘或 SQL 诊断时，先看 SystemExit / 报告 / 生成 SQL，
   不要打开脚本。

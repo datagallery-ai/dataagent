@@ -3,8 +3,5 @@
 -- 输出: {{output_database}}.step2_1_wide_joined
 -- 由 step2_1_expand_sql.py 展开后提交；本文件整体作为一条独立 `<warehouse>` MCP command 提交。
 
-CREATE OR REPLACE TABLE {{output_database}}.step2_1_wide_joined
-ENGINE = MergeTree
-ORDER BY <user_id>
-AS
+/*__MATERIALIZE_HEAD__*/
 /*__ONE_TO_ONE_MERGE_BODY__*/;

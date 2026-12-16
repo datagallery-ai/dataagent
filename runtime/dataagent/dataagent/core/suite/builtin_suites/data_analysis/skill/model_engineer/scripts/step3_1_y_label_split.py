@@ -76,12 +76,12 @@ print(f"  负样本验证集: {len(negative_valid)} rows")
 print(f"\n  最终训练集: {len(train_df)} rows")
 print(f"  最终验证集: {len(valid_df)} rows")
 
-train_usids = set(train_df[USER_ID_COL])
-valid_usids = set(valid_df[USER_ID_COL])
-overlap = train_usids & valid_usids
-print(f"\n  训练集usid数: {len(train_usids)}")
-print(f"  验证集usid数: {len(valid_usids)}")
-print(f"  usid重叠数: {len(overlap)}")
+train_user_ids = set(train_df[USER_ID_COL])
+valid_user_ids = set(valid_df[USER_ID_COL])
+overlap = train_user_ids & valid_user_ids
+print(f"\n  训练集用户数: {len(train_user_ids)}")
+print(f"  验证集用户数: {len(valid_user_ids)}")
+print(f"  用户重叠数: {len(overlap)}")
 
 print("\n[3_1_5] 写入本地 workspace CSV...")
 train_df.to_csv(OUTPUT_DIR / "step3_1_wide_table_train.csv", index=False, encoding="utf-8-sig")

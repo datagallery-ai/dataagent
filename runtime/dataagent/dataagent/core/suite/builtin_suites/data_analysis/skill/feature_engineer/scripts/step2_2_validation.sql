@@ -2,14 +2,11 @@
 -- 本文件必须在 step2_2_wide_aggregated CREATE 完成后独立提交。
 
 SELECT
-    count() AS n_rows,
-    uniqExact(<user_id>) AS n_user_id,
-    count() = uniqExact(<user_id>) AS user_key_unique,
-    (
-        SELECT count()
-        FROM {{output_database}}.step2_1_wide_joined
-    ) AS expected_rows,
-    n_rows = expected_rows AS row_count_unchanged
+    /*__COUNT_ALL__*/ AS n_rows,
+    /*__UNIQ_USER__*/ AS n_user_id,
+    /*__USER_KEY_UNIQUE__*/ AS user_key_unique,
+    /*__EXPECTED_ROWS__*/ AS expected_rows,
+    /*__ROW_COUNT_UNCHANGED__*/ AS row_count_unchanged
 FROM {{output_database}}.step2_2_wide_aggregated
 FORMAT JSON;
 
@@ -29,33 +26,24 @@ FORMAT JSON;
 -- `string_cast_plan.txt` 采样转换，否则本查询会命中它。
 
 SELECT
-    countIf(name IN (/*__LIST_FIELD_NAMES__*/)) AS n_list_fields_leaked,
-    countIf(
-        name NOT IN (/*__LIST_FIELD_NAMES__*/)
-        AND (
-            type IN ('String', 'Nullable(String)')
-            OR (
-                position(type, 'String') > 0
-                AND position(type, 'LowCardinality') = 0
-            )
-        )
-    ) AS n_unconverted_string_columns
+    /*__LIST_LEAK_COUNT__*/ AS n_list_fields_leaked,
+    /*__UNCONVERTED_COUNT__*/ AS n_unconverted_string_columns
 FROM <catalog_columns>
-WHERE database = '{{output_database}}'
-  AND table = 'step2_2_wide_aggregated'
-  AND name NOT IN (/*__ALLOWED_STRING_COLUMNS__*/)
+WHERE <catalog_db_expr> = '{{output_database}}'
+  AND <catalog_table_expr> = 'step2_2_wide_aggregated'
+  AND <catalog_name_expr> NOT IN (/*__ALLOWED_STRING_COLUMNS__*/)
 FORMAT JSON;
 
 -- step2_2 地理原列门禁（独立提交，单条 SELECT）
 -- step2_2_wide_aggregated / 最终 CSV 只允许 {col}_tier。
--- 列名匹配规则只存在于 references/scene.yaml 的 geo_columns；本模板禁止写死场景列名。
+-- 列名匹配规则只存在于 schema_resolution.json 的 scene_binding.geo_columns；本模板禁止写死场景列名。
 -- /*__GEO_COLUMN_MATCH__*/ 由 `step2_2_driver.py finalize` 调用
 -- `step2_2_city_tier_sql.py --geo-match-sql` 绑定，**禁止手工替换**。
 -- 门禁改为返回 countIf 计数：始终返回单行 JSON，泄漏列数为 0 才通过。
 
 SELECT
-    countIf(name NOT LIKE '%_tier' AND (/*__GEO_COLUMN_MATCH__*/)) AS n_geo_columns_leaked
+    /*__GEO_LEAK_COUNT__*/ AS n_geo_columns_leaked
 FROM <catalog_columns>
-WHERE database = '{{output_database}}'
-  AND table = 'step2_2_wide_aggregated'
+WHERE <catalog_db_expr> = '{{output_database}}'
+  AND <catalog_table_expr> = 'step2_2_wide_aggregated'
 FORMAT JSON;
