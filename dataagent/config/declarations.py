@@ -286,6 +286,12 @@ class HITLConfig(StrictModel):
         return self
 
 
+class PluginStateSpec(StrictModel):
+    """A plugin-relative Python TypedDict, resolved only during graph assembly."""
+
+    schema_ref: str = Field(alias="schema", min_length=1)
+
+
 class PluginSpec(StrictModel):
     schema_version: Literal[3] = 3
     id: str = Field(pattern=f"^{NAME_PATTERN}$")
@@ -299,6 +305,7 @@ class PluginSpec(StrictModel):
     subagents: list[str] = Field(default_factory=list)
     hooks: list[HookSpec] = Field(default_factory=list)
     hitl: HITLConfig = Field(default_factory=HITLConfig)
+    state: PluginStateSpec | None = None
 
     @model_validator(mode="before")
     @classmethod

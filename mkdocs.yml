@@ -251,6 +251,7 @@ extra:
       Observability: 可观测性
       Execution traces: 执行轨迹与 OTLP 文件格式
       Security boundaries: 安全边界实现
+      Plugin session state design: 插件会话状态设计
       Community and contributions: 社区与贡献
       Contact and contribute: 联系、反馈与参与贡献
       Submit a scenario: 提交案例
@@ -360,6 +361,7 @@ nav:
           - Observability: en/development/2.10-observability.md
           - Execution traces: en/development/2.11-execution-traces.md
           - Security boundaries: en/development/2.12-security-boundaries.md
+          - Plugin session state design: en/development/2.13-plugin-state.md
       - Community and contributions:
           - Contact and contribute: en/development/3.1-community.md
           - Submit a scenario: en/development/3.2-submit-scenario.md

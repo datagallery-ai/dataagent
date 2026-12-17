@@ -33,11 +33,12 @@ EXTENSION_DEPENDENCIES = {
     "skills": {"loading"},
     "tools": {"loading"},
     "hooks": {"loading", "tracing"},
+    "plugin_state": {"loading"},
     "hitl": {"loading", "hitl_answers"},
     "hitl_answers": set(),
     "run_hooks": {"hooks"},
     "subagents": {"loading", "skills", "tools", "hooks", "run_hooks"},
-    "compiler": {"loading", "skills", "tools", "subagents", "hooks", "hitl"},
+    "compiler": {"loading", "skills", "tools", "subagents", "hooks", "hitl", "plugin_state"},
     "__init__": {"compiler", "loading"},
 }
 EXTENSION_CORE_DEPENDENCIES = {
@@ -52,6 +53,7 @@ EXTENSION_CORE_DEPENDENCIES = {
     "skills": {"core.middleware.skills"},
     "tools": {"config.declarations"},
     "hooks": {"config.declarations"},
+    "plugin_state": {"config.declarations"},
     "hitl": {"config.declarations"},
     "run_hooks": set(),
     "subagents": {"config.declarations", "config.strict_yaml", "semantic_client"},
@@ -373,10 +375,13 @@ def test_public_sdk_exports_only_the_high_level_path():
         "create_agent",
         "load_mcp_tools",
         "prepare_runtime",
+        "read_plugin_state",
+        "read_yaml",
         "recall_database",
         "record_subagent_error",
+        "reset_plugin_state",
         "safe_error",
-        "read_yaml",
+        "update_plugin_state",
     }
     assert set(dataagent.host.__all__) == {
         "model_context_limits",

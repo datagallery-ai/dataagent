@@ -11,6 +11,7 @@ from dataagent.config.declarations import HookSpec, PluginSpec, SubAgentSpec
 from dataagent.extensions.hitl import collect_hitl, compile_hitl
 from dataagent.extensions.hooks import compile_hooks
 from dataagent.extensions.loading import PythonLoader, contained_path
+from dataagent.extensions.plugin_state import compile_plugin_state
 from dataagent.extensions.skills import collect_loose_skills, compile_skill_sources
 from dataagent.extensions.subagents import collect_subagents, materialize_subagents
 from dataagent.extensions.tools import collect_tools
@@ -81,8 +82,16 @@ def compile_extensions(
     compiled_skill_sources = list(dict.fromkeys(compiled_skill_sources))
     all_hook_entries.extend(hook_entries)
 
-    compiled_hooks = compile_hooks(all_hook_entries, loader, agent_name=ROOT_AGENT_NAME)
-    compiled_hooks.extend(compile_hitl(hitl_sources, tool_names=tool_registry))
+    plugin_state = compile_plugin_state(selected_plugins, loader, hitl_sources)
+    validate_update = plugin_state.validate_update if plugin_state else None
+    compiled_hooks = compile_hooks(
+        all_hook_entries, loader, agent_name=ROOT_AGENT_NAME, validate_update=validate_update
+    )
+    compiled_hooks.extend(
+        compile_hitl(hitl_sources, tool_names=tool_registry, validate_update=validate_update)
+    )
+    if plugin_state is not None:
+        compiled_hooks.insert(0, plugin_state)
     with_workflow = {plugin_id for _, plugin_id, child in child_specs if child.kind == "compiled"}
     for plugin_id in sorted(set(run_hook_entries or {}) & plugin_ids - with_workflow):
         raise ValueError(
