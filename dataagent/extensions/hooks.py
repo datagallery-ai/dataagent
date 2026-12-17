@@ -59,7 +59,7 @@ def _validate_handler(event: str, handler: Callable) -> None:
         )
 
 
-def _state_result(result):
+def _state_result(state, result, validate_update):
     action = result.get("action") if isinstance(result, dict) else None
     if isinstance(action, str) and action in ("continue", "deny"):
         raise TypeError("State Hook must return None, a native state-update dict, or Command")
@@ -67,6 +67,8 @@ def _state_result(result):
         if inspect.iscoroutine(result):
             result.close()
         raise TypeError("State Hook must return None, a native state-update dict, or Command")
+    if result is not None and validate_update is not None:
+        validate_update(state, result)
     return result
 
 
@@ -186,7 +188,9 @@ class _ToolHookAdapter(AgentMiddleware):
         return result
 
 
-def compile_hook(spec: HookSpec, handler: Callable, *, name: str) -> AgentMiddleware:
+def compile_hook(
+    spec: HookSpec, handler: Callable, *, name: str, validate_update: Callable | None = None
+) -> AgentMiddleware:
     """Compile one declaration; native state/request/result objects remain untouched."""
     _validate_handler(spec.event, handler)
     params = deepcopy(spec.params)
@@ -203,11 +207,13 @@ def compile_hook(spec: HookSpec, handler: Callable, *, name: str) -> AgentMiddle
     if inspect.iscoroutinefunction(handler):
 
         async def invoke(state, runtime):
-            return _state_result(await handler(state, runtime, params=deepcopy(params)))
+            result = await handler(state, runtime, params=deepcopy(params))
+            return _state_result(state, result, validate_update)
     else:
 
         def invoke(state, runtime):
-            return _state_result(handler(state, runtime, params=deepcopy(params)))
+            result = handler(state, runtime, params=deepcopy(params))
+            return _state_result(state, result, validate_update)
 
     return _STATE_DECORATORS[spec.event](invoke, name=name)
 
@@ -217,6 +223,7 @@ def compile_hooks(
     loader: PythonLoader,
     *,
     agent_name: str,
+    validate_update: Callable | None = None,
 ) -> list[AgentMiddleware]:
     """Load and validate ordered Hooks relative to their declaration roots."""
     compiled_hooks = []
@@ -224,7 +231,9 @@ def compile_hooks(
         hook_handler = loader.load(root, spec.entrypoint)
         name = f"ConfiguredHook__{agent_name}__{spec.event}__{index}"
         try:
-            compiled_hooks.append(compile_hook(spec, hook_handler, name=name))
+            compiled_hooks.append(
+                compile_hook(spec, hook_handler, name=name, validate_update=validate_update)
+            )
         except TypeError as error:
             raise TypeError(f"Hook {spec.entrypoint!r} in {root}: {error}") from error
     return compiled_hooks

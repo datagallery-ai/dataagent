@@ -43,10 +43,13 @@ __all__ = [
     "create_agent",
     "load_mcp_tools",
     "prepare_runtime",
+    "read_plugin_state",
+    "read_yaml",
     "recall_database",
     "record_subagent_error",
+    "reset_plugin_state",
     "safe_error",
-    "read_yaml",
+    "update_plugin_state",
 ]
 
 _LAZY = {
@@ -73,8 +76,11 @@ _LAZY = {
     "check_sql": ("dataagent.data_gateway.sql_security", "check_sql"),
     "collect_model_stream": ("dataagent.model_stream", "collect_model_stream"),
     "load_mcp_tools": ("dataagent.extensions.mcp", "load_mcp_tools"),
+    "read_plugin_state": ("dataagent.extensions.plugin_state", "read_plugin_state"),
     "recall_database": ("dataagent.db_explore", "recall_database"),
     "record_subagent_error": ("dataagent.extensions.tracing", "record_subagent_error"),
+    "reset_plugin_state": ("dataagent.extensions.plugin_state", "reset_plugin_state"),
+    "update_plugin_state": ("dataagent.extensions.plugin_state", "update_plugin_state"),
 }
 
 

@@ -105,6 +105,7 @@ class AgentContext(BaseModel):
     _lock: AbstractContextManager = PrivateAttr(default_factory=Lock)
     _semantic_client: SemanticServiceClient | None = PrivateAttr(default=None)
     _plugin_states: dict[str, dict[str, Any]] = PrivateAttr(default_factory=dict)
+    _plugin_state_ids: frozenset[str] = PrivateAttr()
     _plugin_hitl: dict[str, HITLConfig] = PrivateAttr(default_factory=dict)
 
     def __init__(
@@ -118,11 +119,15 @@ class AgentContext(BaseModel):
         """Retain startup model settings and an optional externally owned semantic client."""
         super().__init__()
         self._runtime = runtime
+        selected = resolve_plugins(runtime.settings.plugins, runtime.extensions.plugin_roots)
+        self._plugin_state_ids = frozenset(
+            spec.id
+            for _, spec in selected
+            if spec.state is not None and not runtime.settings.dataagent.entry
+        )
         self._plugin_hitl = {
             spec.id: spec.hitl if "hitl" in spec.model_fields_set else HITLConfig(enabled=False)
-            for _, spec in resolve_plugins(
-                runtime.settings.plugins, runtime.extensions.plugin_roots
-            )
+            for _, spec in selected
         }
         self._session = session or runtime.paths.for_session("sdk")
         self._semantic_client = semantic_client

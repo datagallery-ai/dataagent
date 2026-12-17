@@ -8,7 +8,7 @@ import asyncio
 import inspect
 import json
 from collections import OrderedDict
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import partial
@@ -271,6 +271,7 @@ class HITLMiddleware(AgentMiddleware):
         answer_service=None,
         answer_mode="human",
         answer_budget=4,
+        validate_update: Callable | None = None,
     ):
         if answer_mode not in {"human", "auto"}:
             raise ValueError("HITL answer mode must be human or auto")
@@ -281,6 +282,7 @@ class HITLMiddleware(AgentMiddleware):
         self.answer_mode = answer_mode
         self.answer_budget = answer_budget
         self.answer_service = answer_service
+        self.validate_update = validate_update
         self._answer_batches = OrderedDict()
         self.model_feedback = model_feedback
         self.tools = []
@@ -607,9 +609,12 @@ class HITLMiddleware(AgentMiddleware):
             update["structured_response"] = None
         if messages:
             update["messages"] = messages
-        return Command(
+        command = Command(
             update=_writes([*outcome.updates, {"hitl_history": outcome.records}, update])
         )
+        if self.validate_update is not None:
+            self.validate_update(state, command)
+        return command
 
     @hook_config(can_jump_to=["end"])
     async def abefore_agent(self, state, runtime):
@@ -754,7 +759,10 @@ def collect_hitl(
 
 
 def compile_hitl(
-    sources: list[HITLMiddleware], *, tool_names: Collection[str]
+    sources: list[HITLMiddleware],
+    *,
+    tool_names: Collection[str],
+    validate_update: Callable | None = None,
 ) -> list[HITLMiddleware]:
     """Merge plugin HITL sources into one middleware with a single answer service."""
     if not sources:
@@ -774,4 +782,8 @@ def compile_hitl(
         else {}
     )
     policies = [policy for source in sources for policy in source.policies.values()]
-    return [HITLMiddleware(policies, model_feedback=True, **answer_options)]
+    return [
+        HITLMiddleware(
+            policies, model_feedback=True, validate_update=validate_update, **answer_options
+        )
+    ]
