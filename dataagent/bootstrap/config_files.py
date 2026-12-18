@@ -91,6 +91,14 @@ def _partial(model):
     return create_model(f"{model.__name__}Layer", __base__=StrictModel, **fields)
 
 
+class ConfigurationFieldError(ValueError):
+    """Keep source-independent field names for public diagnostics."""
+
+    def __init__(self, detail, location):
+        super().__init__(detail)
+        self.location = location
+
+
 def validate_against(model, value, source):
     try:
         return model.model_validate(value)
@@ -99,7 +107,18 @@ def validate_against(model, value, source):
             f"{'.'.join(map(str, item['loc'])) or 'configuration'}: {item['msg']}"
             for item in error.errors(include_input=False, include_context=False, include_url=False)
         )
-        raise ValueError(f"{source}: {details}") from None
+        # A Pydantic location can contain arbitrary JSON object keys. Retain
+        # schema identifiers only in diagnostics destined for remote callers.
+        known_fields = {
+            name
+            for section in (*SECTION_MODELS, Settings, ModelSettings)
+            for name in section.model_fields
+        }
+        location = (
+            ".".join(part for part in error.errors()[0]["loc"] if part in known_fields)
+            or "configuration"
+        )
+        raise ConfigurationFieldError(f"{source}: {details}", location) from None
 
 
 def expand_env(value, env, *, source, home, location=(), dotenv=None):
@@ -260,6 +279,11 @@ def _load_layer(
         raise ValueError(f"Expected a configuration file: {path}")
     else:
         raw = read_yaml(path)
+    return layer_from_mapping(scope, path, raw, env=env, home=home, dotenv=dotenv)
+
+
+def layer_from_mapping(scope, path, raw, *, env, home, dotenv, relative_output_root=False):
+    """Validate and resolve an already parsed configuration against its trusted base."""
     if scope == "plugin" and (
         set(raw) - {"plugins"}
         or not isinstance(raw.get("plugins", {}), dict)
@@ -304,7 +328,10 @@ def _load_layer(
         )
     if isinstance(agent_data, dict) and agent_data.get("output_root") is not None:
         try:
-            agent_data["output_root"] = output_directory(agent_data["output_root"])
+            output_root = agent_data["output_root"]
+            if relative_output_root:
+                output_root = absolute(output_root, path.parent, expand_home=True)
+            agent_data["output_root"] = output_directory(output_root)
         except ValueError as error:
             raise ValueError(f"{path}: dataagent.output_root: {error}") from error
     return Layer(scope=scope, path=path, data=freeze(data), env=env, home=home, dotenv=dotenv)

@@ -4,7 +4,8 @@ import asyncio
 import logging
 import re
 import time
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
+from pathlib import Path
 from uuid import uuid4
 
 import anyio
@@ -19,14 +20,13 @@ from ag_ui.core import (
 )
 from ag_ui.encoder import EventEncoder
 from ag_ui_langgraph.utils import langchain_messages_to_agui
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import ConfigDict, model_validator
 from starlette.background import BackgroundTask
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from dataagent import PreparedRuntime, SemanticServiceClient, load_mcp_tools, safe_error
+from dataagent import PreparedRuntime, safe_error
 from dataagent.host import (
     ERROR_CODES,
     OPAQUE_ID_PATTERN,
@@ -36,17 +36,29 @@ from dataagent.host import (
 )
 from dataagent.server.a2a.agent_card import JSONRPC_PATH
 from dataagent.server.a2a.request_context import route_path
-from dataagent.server.agents import ExtensionReloadError, SessionAgents
+from dataagent.server.agents import ExtensionReloadError, SessionAgents, open_session_agents
 from dataagent.server.envelopes import register_error_handlers, success
+from dataagent.server.instances import (
+    DEFAULT_AGENT,
+    ActiveInstance,
+    active_agents,
+    get_instances,
+    implicit_agent_id,
+    instance_lifespan,
+    read_agents,
+    register_instance_routes,
+    require_agent_id,
+)
 from dataagent.server.outputs import list_outputs, preview_output
 from dataagent.server.product import ConversationReadyGuard, register_product_routes
 from dataagent.server.sessions import (
     Sessions,
     SessionTurn,
+    archived_session_messages,
     continuation_configurable,
+    home_lock,
     pending_interactions,
     public_session,
-    workspace_lock,
 )
 
 logger = logging.getLogger("dataagent.api")
@@ -194,37 +206,20 @@ def agentkit_health_body(runtime: PreparedRuntime, instance_id: str, model=None)
 
 @asynccontextmanager
 async def conversation_lifespan(app, runtime: PreparedRuntime, *, model=None):
-    """Open the session index, checkpointer and agent cache. Close them when the host exits."""
-    with workspace_lock(runtime.paths.state_dir):
-        async with AsyncExitStack() as resources:
-            semantic_client = (
-                SemanticServiceClient.from_settings(runtime.settings.semantic)
-                if runtime.settings.semantic is not None
-                else None
-            )
-            if semantic_client is not None:
-                resources.push_async_callback(asyncio.to_thread, semantic_client.close)
-            mcp_tools = await load_mcp_tools(runtime)
-            async with (
-                Sessions(runtime.paths.sessions_db) as sessions,
-                AsyncSqliteSaver.from_conn_string(
-                    str(runtime.paths.state_dir / "checkpoints.sqlite")
-                ) as saver,
-            ):
-                await saver.setup()
-                app.state.sessions = sessions
-                app.state.checkpointer = saver
-                app.state.agents = SessionAgents(
-                    runtime,
-                    checkpointer=saver,
-                    model=model,
-                    mcp_tools=mcp_tools,
-                    semantic_client=semantic_client,
-                )
-                try:
-                    yield
-                finally:
-                    app.state.agents.cache.clear()
+    """Attach the single Agent and its host-owned session index to serve and A2A."""
+    async with (
+        open_session_agents(runtime, model=model) as agents,
+        Sessions(runtime.paths.sessions_db) as sessions,
+    ):
+        app.state.sessions = sessions
+        app.state.checkpointer = agents.checkpointer
+        app.state.agents = agents
+        try:
+            yield
+        finally:
+            app.state.agents = None
+            app.state.sessions = None
+            app.state.checkpointer = None
 
 
 def _turn_text(messages) -> str:
@@ -276,32 +271,48 @@ class _RunCancelled(Exception):
 
 
 class _ActiveRun:
-    def __init__(self) -> None:
+    def __init__(self, agent_id: str, instance: ActiveInstance | None) -> None:
+        self.agent_id = agent_id
+        self.instance = instance
         self.event = asyncio.Event()
+        self.finished = False
 
 
 _STREAM_END = object()
 
 
-def _register_run(app, run_id: str) -> _ActiveRun:
-    handle = _ActiveRun()
-    app.state.active_runs[run_id] = handle
-    return handle
+async def _register_run(
+    app: FastAPI, run_id: str, agent_id: str | None
+) -> tuple[SessionAgents, _ActiveRun]:
+    instance = await get_instances(app).acquire_run(agent_id) if agent_id is not None else None
+    agents = instance.agents if instance is not None else active_agents(app)
+    if agents is None:
+        raise HTTPException(503, "Conversation engine is not ready.")
+    runs = app.state.active_runs
+    if run_id in runs:
+        if instance is not None:
+            instance.release_run()
+        raise HTTPException(409, "A run with this runId is already active")
+    handle = _ActiveRun(agent_id or DEFAULT_AGENT, instance)
+    runs[run_id] = handle
+    return agents, handle
 
 
 def _unregister_run(app, run_id: str, handle: _ActiveRun) -> None:
     runs = getattr(app.state, "active_runs", None)
     if isinstance(runs, dict) and runs.get(run_id) is handle:
         del runs[run_id]
+        if handle.instance is not None:
+            handle.instance.release_run()
 
 
-def cancel_active_run(app, run_id: str) -> bool:
+def cancel_active_run(app, run_id: str, agent_id: str | None = None) -> bool:
     """Stop one live turn. Missing and already finished runs are not success."""
     runs = getattr(app.state, "active_runs", None)
     if not isinstance(runs, dict):
         return False
     handle = runs.get(run_id)
-    if handle is None:
+    if handle is None or handle.finished or (agent_id is not None and handle.agent_id != agent_id):
         return False
     handle.event.set()
     return True
@@ -374,18 +385,15 @@ def _a2a_owns_interruption(state) -> bool:
     return bool(state.interrupts and (state.metadata or {}).get("dataagent_a2a_task_id"))
 
 
-async def load_session_checkpoint(app, user_id: str, thread_id: str):
+async def load_session_checkpoint(agents, row, thread_id: str):
     """Return the session row and the messages the next turn continues from.
 
     A saved checkpoint is that continuation. Without one, the latest graph state
     on this same thread is. Web and TUI both use this read, including while a
     turn is still running.
     """
-    row = await app.state.sessions.get(user_id, thread_id)
-    if row is None:
-        raise HTTPException(404, "Session not found")
     try:
-        opened = await app.state.agents.get(thread_id, create=False)
+        opened = await agents.get(thread_id, create=False)
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
     if opened is None:
@@ -396,10 +404,7 @@ async def load_session_checkpoint(app, user_id: str, thread_id: str):
             "configurable": continuation_configurable(thread_id, row),
         }
     )
-    messages = [
-        message.model_dump(by_alias=True)
-        for message in langchain_messages_to_agui(state.values.get("messages", []))
-    ]
+    messages = _public_messages(state.values.get("messages", []))
     row["contextUsage"] = state.values.get("_context_usage")
     row["pendingInteractions"] = (
         [] if _a2a_owns_interruption(state) else pending_interactions(state)
@@ -407,17 +412,31 @@ async def load_session_checkpoint(app, user_id: str, thread_id: str):
     return row, messages
 
 
-def session_detail(row: dict, messages: list, agents: SessionAgents) -> dict:
+def _public_messages(messages):
+    return [message.model_dump(by_alias=True) for message in langchain_messages_to_agui(messages)]
+
+
+def session_detail(row: dict, messages: list, agents: SessionAgents | None) -> dict:
     """Session document both clients load. Messages are the AG-UI continuation."""
     incomplete = row["status"] in {"interrupted", "error"}
+    deleted = agents is None
+    context = (
+        {}
+        if agents is None
+        else {
+            **_model_context(agents.runtime, agents.model),
+            "contextUsage": row.get("contextUsage"),
+        }
+    )
     return {
         **public_session(row),
-        **_model_context(agents.runtime, agents.model),
+        **context,
         "messages": messages,
-        "pendingInteractions": row.get("pendingInteractions", []),
-        "contextUsage": row.get("contextUsage"),
+        "pendingInteractions": [] if deleted else row.get("pendingInteractions", []),
         "notice": (
-            "This run is waiting for human input."
+            "实例已删除，会话仅供查看"
+            if deleted
+            else "This run is waiting for human input."
             if row["status"] == "waiting"
             else None
             if not incomplete
@@ -428,14 +447,16 @@ def session_detail(row: dict, messages: list, agents: SessionAgents) -> dict:
     }
 
 
-async def _acquire_run(app, sessions, busy, user_id: str, thread_id: str, *, rejected_status: int):
+async def _acquire_run(
+    agents, sessions, busy, user_id: str, thread_id: str, *, rejected_status: int
+):
     """Reserve one session, then open or create its agent. Release the reservation on failure."""
     if (user_id, thread_id) in busy:
         raise HTTPException(409, "A run is already active for this session")
     busy.add((user_id, thread_id))
     try:
         await _reject_foreign_session(sessions, user_id, thread_id)
-        opened = await app.state.agents.get(thread_id, create=True)
+        opened = await agents.get(thread_id, create=True)
     except ExtensionReloadError as error:
         busy.discard((user_id, thread_id))
         raise HTTPException(500, str(error)) from None
@@ -479,9 +500,10 @@ async def _settle(turn: SessionTurn, graph) -> None:
 
 def register_conversation_routes(
     app: FastAPI,
-    runtime: PreparedRuntime,
+    user_id: str,
     *,
     instance_id: str | None = None,
+    multi_agent: bool = False,
 ):
     """Register AG-UI routes on an existing app. The host owns process startup and lifespan."""
     if instance_id is not None:
@@ -490,65 +512,97 @@ def register_conversation_routes(
     app.state.conversation_busy = busy
     app.state.active_runs = {}
 
-    def local_user_id() -> str:
-        return runtime.paths.user_id
+    agent_header = Depends(require_agent_id if multi_agent else implicit_agent_id)
+
+    async def session_row(thread_id, requested):
+        if requested is not None:
+            get_instances(app)
+        row = await app.state.sessions.get(user_id, thread_id)
+        if row is None or (requested is not None and row["agent_id"] != requested):
+            raise HTTPException(404, "Session not found")
+        return row
 
     @app.get("/api/v1/sessions")
-    async def list_sessions(limit: int = Query(default=50, ge=1, le=100)):
-        user_id = local_user_id()
-        return success(
-            {
-                "sessions": [
-                    public_session(row) for row in await app.state.sessions.list(user_id, limit)
-                ]
-            }
-        )
+    async def list_sessions(
+        limit: int = Query(default=50, ge=1, le=100),
+        agent_id: str | None = agent_header,
+    ):
+        if agent_id is not None:
+            await get_instances(app).record(agent_id, include_deleted=True)
+        rows = await app.state.sessions.list(user_id, limit, agent_id=agent_id)
+        return success({"sessions": [public_session(row) for row in rows]})
 
-    async def outputs_root(thread_id: str):
-        user_id = local_user_id()
+    @asynccontextmanager
+    async def outputs_root(thread_id: str, requested):
+        if not re.fullmatch(OPAQUE_ID_PATTERN, thread_id):
+            raise HTTPException(400, "Invalid session id")
+        if requested is not None:
+            await session_row(thread_id, requested)
+            async with read_agents(app, requested):
+                output = await app.state.sessions.bound_output(user_id, thread_id, requested)
+                if output is None:
+                    raise HTTPException(409, "Session binding is missing")
+                if not output.is_absolute() or output.resolve() != output:
+                    raise HTTPException(409, "Session output path has changed")
+                yield output
+            return
         try:
-            session = runtime.paths.for_session(thread_id)
+            outputs = active_agents(app).runtime.paths.for_session(thread_id).outputs
         except ValueError:
             raise HTTPException(400, "Invalid session id") from None
-        if await app.state.sessions.get(user_id, thread_id) is None:
-            raise HTTPException(404, "Session not found")
-        return session.outputs
+        await session_row(thread_id, requested)
+        yield outputs
 
     @app.get("/api/v1/sessions/{thread_id}/outputs")
-    async def get_outputs(thread_id: str):
-        root = await outputs_root(thread_id)
-        try:
-            return success({"files": await asyncio.to_thread(list_outputs, root)})
-        except OSError:
-            raise HTTPException(500, "Unable to list session outputs") from None
+    async def get_outputs(thread_id: str, agent_id: str | None = agent_header):
+        async with outputs_root(thread_id, agent_id) as root:
+            try:
+                return success({"files": await asyncio.to_thread(list_outputs, root)})
+            except OSError:
+                raise HTTPException(500, "Unable to list session outputs") from None
 
     @app.get("/api/v1/sessions/{thread_id}/outputs/preview")
-    async def get_output_preview(thread_id: str, path: str = Query(min_length=1)):
-        root = await outputs_root(thread_id)
-        try:
-            return success(await asyncio.to_thread(preview_output, root, path))
-        except OSError:
-            raise HTTPException(500, "Unable to read output preview") from None
+    async def get_output_preview(
+        thread_id: str,
+        path: str = Query(min_length=1),
+        agent_id: str | None = agent_header,
+    ):
+        async with outputs_root(thread_id, agent_id) as root:
+            try:
+                return success(await asyncio.to_thread(preview_output, root, path))
+            except OSError:
+                raise HTTPException(500, "Unable to read output preview") from None
 
     @app.get("/api/v1/sessions/{thread_id}")
-    async def get_session(thread_id: str):
-        user_id = local_user_id()
-        row, messages = await load_session_checkpoint(app, user_id, thread_id)
-        return success(session_detail(row, messages, app.state.agents))
+    async def get_session(thread_id: str, agent_id: str | None = agent_header):
+        row = await session_row(thread_id, agent_id)
+        async with read_agents(app, agent_id) as agents:
+            if agents is None:
+                messages = _public_messages(
+                    await archived_session_messages(
+                        get_instances(app).home, agent_id, thread_id, row
+                    )
+                )
+            else:
+                row, messages = await load_session_checkpoint(agents, row, thread_id)
+            return success(session_detail(row, messages, agents))
 
     @app.post("/api/v1/runs")
-    async def stream(body: QueryInput):
-        user_id = local_user_id()
+    async def stream(body: QueryInput, agent_id: str | None = agent_header):
         thread_id = body.thread_id
+        agents, handle = await _register_run(app, body.run_id, agent_id)
         sessions = app.state.sessions
-        # Cancel addresses runs by runId alone, so an active runId must stay unique.
-        if body.run_id in app.state.active_runs:
-            raise HTTPException(409, "A run with this runId is already active")
-        # Reserve the runId before the first await so concurrent duplicates also get 409.
-        handle = _register_run(app, body.run_id)
         try:
+            if agent_id is not None:
+                row = await sessions.get(user_id, thread_id)
+                # A failed first graph build can bind the thread before it is indexed.
+                owner = row["agent_id"] if row else await sessions.binding_agent(user_id, thread_id)
+                if owner is not None and agent_id != owner:
+                    raise HTTPException(409, "Session belongs to another agent instance")
+                if body.answers is not None and row is None:
+                    raise HTTPException(409, "Session has no pending interaction")
             opened = await _acquire_run(
-                app,
+                agents,
                 sessions,
                 busy,
                 user_id,
@@ -568,11 +622,13 @@ def register_conversation_routes(
                 "dataagent_context_usage": not run_runtime.settings.dataagent.entry,
             },
         }
+        if agent_id is not None:
+            config["metadata"]["dataagent_agent_id"] = agent_id
         # AG-UI otherwise supplies recursion_limit=25, overriding Deep Agents' bound
         # limit. Forward only this default: bound callbacks already propagate natively.
         if graph.config and "recursion_limit" in graph.config:
             config["recursion_limit"] = graph.config["recursion_limit"]
-        turn = SessionTurn(sessions, user_id, thread_id)
+        turn = SessionTurn(sessions, user_id, thread_id, agent_id=handle.agent_id)
         try:
             row = await sessions.get(user_id, thread_id)
             if row:
@@ -625,7 +681,13 @@ def register_conversation_routes(
 
         # The stream task inherits this context; RequestLogging resets it in this request task.
         log_context.set(
-            {**log_context.get(), "threadId": thread_id, "runId": body.run_id, "stage": "run"}
+            {
+                **log_context.get(),
+                **({"agentId": agent_id} if agent_id is not None else {}),
+                "threadId": thread_id,
+                "runId": body.run_id,
+                "stage": "run",
+            }
         )
 
         async def events():
@@ -755,7 +817,7 @@ def register_conversation_routes(
                 )
                 yield encoder.encode(RunErrorEvent(**details))
             finally:
-                _unregister_run(app, body.run_id, handle)
+                handle.finished = True
                 with anyio.CancelScope(shield=True):
                     if upstream is not None:
                         await upstream.aclose()
@@ -773,11 +835,18 @@ def register_conversation_routes(
         )
 
 
-def create_app(runtime: PreparedRuntime | None, *, instance_id: str | None = None, model=None):
+def create_app(
+    runtime: PreparedRuntime | None,
+    *,
+    instance_id: str | None = None,
+    model=None,
+    home_locked: bool = False,
+):
     """Create the product backend. Web and TUI share this process."""
     from dataagent.server.a2a.server import register_a2a_routes
 
     identity = instance_id or str(uuid4())
+    user_id = runtime.paths.user_id if runtime is not None else "default"
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -786,23 +855,24 @@ def create_app(runtime: PreparedRuntime | None, *, instance_id: str | None = Non
         if runtime is None:
             yield
             return
-        started = False
-        try:
-            async with conversation_lifespan(app, runtime, model=model):
-                started = True
+        with home_lock(runtime.paths.home, already_locked=home_locked):
+            started = False
+            try:
+                async with conversation_lifespan(app, runtime, model=model):
+                    started = True
+                    yield
+            except Exception as exc:
+                if started:
+                    raise
+                logger.warning(
+                    "Conversation engine failed during startup: %s",
+                    exc,
+                    extra={"stage": "start", "stack": diagnostic_traceback(exc)},
+                )
+                app.state.agents = None
+                app.state.sessions = None
+                app.state.checkpointer = None
                 yield
-        except Exception as exc:
-            if started:
-                raise
-            logger.warning(
-                "Conversation engine failed during startup: %s",
-                exc,
-                extra={"stage": "start", "stack": diagnostic_traceback(exc)},
-            )
-            app.state.agents = None
-            app.state.sessions = None
-            app.state.checkpointer = None
-            yield
 
     app = FastAPI(title="DataAgent API", version="0.3.0", lifespan=lifespan)
     app.state.conversation_runtime = runtime
@@ -821,7 +891,7 @@ def create_app(runtime: PreparedRuntime | None, *, instance_id: str | None = Non
     app.add_middleware(
         A2AAuditMiddleware,
         instance_id=identity,
-        user_id=runtime.paths.user_id if runtime else "default",
+        user_id=user_id,
         secrets=runtime.redaction_secrets if runtime else (),
     )
     app.add_middleware(RequestLogging)
@@ -829,6 +899,36 @@ def create_app(runtime: PreparedRuntime | None, *, instance_id: str | None = Non
     register_error_handlers(app)
     register_product_routes(app)
     if runtime is not None:
-        register_conversation_routes(app, runtime, instance_id=identity)
+        register_conversation_routes(app, user_id, instance_id=identity)
     register_a2a_routes(app, runtime)
+    return app
+
+
+def create_runtime_app(
+    *,
+    host_home: Path,
+    user_id: str = "default",
+    env_file: Path | None = None,
+    instance_id: str | None = None,
+    model=None,
+    home_locked: bool = False,
+) -> FastAPI:
+    """Create the REST host for independently registered agent instances."""
+    identity = instance_id or str(uuid4())
+    host_home = host_home.resolve()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        async with instance_lifespan(
+            app, host_home, user_id, env_file, model, home_locked=home_locked
+        ):
+            yield
+
+    app = FastAPI(title="DataAgent Runtime API", version="0.3.0", lifespan=lifespan)
+    app.state.local_user_id = user_id
+    app.add_middleware(RequestLogging)
+    register_error_handlers(app)
+    register_product_routes(app, multi_agent=True)
+    register_instance_routes(app)
+    register_conversation_routes(app, user_id, instance_id=identity, multi_agent=True)
     return app

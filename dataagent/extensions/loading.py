@@ -9,6 +9,7 @@ import importlib.util
 import sys
 from itertools import count
 from pathlib import Path
+from threading import RLock
 
 from dataagent.config.declarations import PluginSpec
 from dataagent.config.plugins import contained_path, resolve_plugins
@@ -20,8 +21,17 @@ def select_plugins(settings: PluginSettings, plugin_roots=()) -> list[tuple[Path
     return resolve_plugins(settings, plugin_roots)
 
 
+def load_plugin_prompt(root: Path, spec: PluginSpec) -> str | None:
+    if spec.system_prompt_file is None:
+        return None
+    return contained_path(root, spec.system_prompt_file).read_text(encoding="utf-8")
+
+
 _PLUGIN_NAMESPACE = "_dataagent_plugin_"
 _loader_ids = count()
+# Different instances can build graphs in parallel. The loader temporarily changes
+# process-wide import state, so that portion of plugin loading must be serialized.
+_import_lock = RLock()
 
 
 class PythonLoader:
@@ -57,11 +67,12 @@ class PythonLoader:
         if not separator or not symbol.isidentifier():
             raise ValueError("Expected a plugin-relative file.py:export entrypoint")
         path = contained_path(root, path_text)
-        if path.suffix != ".py":
+        if path.suffix != ".py" or not path.is_file():
             raise ValueError("Only Python plugin entrypoints are supported")
-        if path not in self.modules:
-            self.modules[path] = self._exec_module(root, path)
-        return getattr(self.modules[path], symbol)
+        with _import_lock:
+            if path not in self.modules:
+                self.modules[path] = self._exec_module(root, path)
+            return getattr(self.modules[path], symbol)
 
     def _exec_module(self, root: Path, path: Path):
         namespace = self._namespace(root)

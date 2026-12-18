@@ -12,7 +12,7 @@ import re
 import sqlite3
 import sys
 from contextlib import closing, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from importlib.resources import files
 from pathlib import Path
 
@@ -44,6 +44,8 @@ class SessionPaths:
     root: Path
     outputs: Path
     traces: Path
+    host_home: Path | None = field(default=None, compare=False)
+    agent_id: str | None = field(default=None, compare=False)
 
     @property
     def artifacts(self) -> Path:
@@ -68,18 +70,66 @@ class RuntimePaths:
     builtin_plugins: Path
     output_root: Path
     user_id: str = "default"
+    agent_id: str | None = None
+
+    @property
+    def instance_home(self) -> Path:
+        """Root for session state and default outputs. Home still supplies extensions."""
+        return self.state_dir.parent if self.agent_id is not None else self.home
+
+    @property
+    def checkpoint_db(self) -> Path:
+        return self.state_dir / "checkpoints.sqlite"
+
+    def for_instance(self, agent_id: str) -> "RuntimePaths":
+        """Scope session resources while retaining the host configuration and plugins."""
+        if self.agent_id is not None:
+            if self.agent_id == agent_id:
+                return self
+            raise ValueError("Scope an instance from the host runtime paths")
+        instance = _instance_root(self.home, agent_id)
+        if instance.resolve() != instance:
+            raise ValueError("Instance home must not contain symlinks")
+        output_root = (
+            instance / "outputs"
+            if self.output_root == self.home / "outputs"
+            else self.output_root / agent_id
+        )
+        return replace(
+            self, state_dir=instance / "runtime", output_root=output_root, agent_id=agent_id
+        )
+
+    def prepare_state_dir(self) -> None:
+        """Create private state before opening this instance's checkpoint saver."""
+        _check_sqlite_path(self.checkpoint_db)
+        ensure_private_dir(self.state_dir)
 
     @property
     def sessions_db(self) -> Path:
         """Shared file; bootstrap owns bindings, serve owns its session index."""
+        if self.agent_id is not None:
+            return multi_agent_state_dir(self.home) / "sessions.sqlite"
         return self.home / "runtime" / "sessions.sqlite"
 
     def for_session(self, thread_id: str) -> SessionPaths:
         """Resolve saved outputs without creating directories or database records."""
-        root = session_root(self.home, self.user_id, thread_id)
-        binding = find_session_binding(root, check_inputs=False)
-        outputs = binding.outputs if binding else self.output_root / self.user_id / thread_id
-        return SessionPaths(root, outputs, root / "traces")
+        session = self._session_paths(thread_id)
+        binding = find_session_binding(
+            session.root, check_inputs=False, host_home=self.home, agent_id=self.agent_id
+        )
+        return replace(session, outputs=binding.outputs) if binding else session
+
+    def _session_paths(self, thread_id: str) -> SessionPaths:
+        root = session_root(
+            self.instance_home, self.user_id, thread_id, scoped=self.agent_id is not None
+        )
+        return SessionPaths(
+            root,
+            self.output_root / self.user_id / thread_id,
+            root / "traces",
+            self.home if self.agent_id is not None else None,
+            self.agent_id,
+        )
 
     def open_session(
         self,
@@ -90,12 +140,11 @@ class RuntimePaths:
         input_workspaces: tuple[WorkspaceInput, ...] | None = None,
     ) -> tuple[SessionPaths, tuple[WorkspaceInput, ...]] | None:
         """Open a saved binding read-only, or register a missing one when create=True."""
-        root = session_root(self.home, self.user_id, thread_id)
-        binding = find_session_binding(root)
+        session = self._session_paths(thread_id)
+        binding = find_session_binding(session.root, host_home=self.home, agent_id=self.agent_id)
         if binding is not None:
             validate_workspace_binding(binding, input_workspaces)
-        outputs = binding.outputs if binding else self.output_root / self.user_id / thread_id
-        session = SessionPaths(root, outputs, root / "traces")
+            session = replace(session, outputs=binding.outputs)
         if output_dir is not None:
             outputs = output_directory(output_dir)
             if binding and path_key(outputs) != path_key(binding.outputs):
@@ -117,6 +166,7 @@ class RuntimePaths:
                 self.user_id,
                 thread_id,
                 workspaces,
+                instance_home=self.instance_home,
                 adopt=output_dir is not None,
             )
             # A concurrent opener may have established the binding first.
@@ -126,7 +176,7 @@ class RuntimePaths:
             workspaces = binding.workspaces
         else:
             validate_outputs(session, workspaces)
-            ensure_session(self.home, session)
+            ensure_session(self.instance_home, session)
         return session, workspaces
 
     @classmethod
@@ -177,16 +227,48 @@ def home_path(cwd: Path) -> Path:
     return directory(absolute(value, cwd, expand_home=True))
 
 
-def session_root(home: Path, user_id: str, thread_id: str) -> Path:
+def session_root(home: Path, user_id: str, thread_id: str, *, scoped: bool = False) -> Path:
     """Address private session state, independent of the session's output location."""
     user_id = opaque_id(user_id, "user id")
     thread_id = opaque_id(thread_id, "thread id")
-    users = (home / "runtime" / "users").resolve()
-    parent = (users / user_id / "sessions").resolve()
+    sessions = home / "runtime" / "users" / user_id / "sessions"
+    if scoped:
+        # Check the original path before resolving any redirected parent.
+        _check_private_path(sessions / thread_id / "traces")
+        return sessions / thread_id
+    parent = sessions.resolve()
     root = (parent / thread_id).resolve()
     if root == parent or not root.is_relative_to(parent):
         raise ValueError("Session path escapes its parent directory")
     return root
+
+
+def _check_private_path(path: Path) -> None:
+    if path.resolve() != path:
+        raise ValueError(f"Instance state must not follow symlinks: {path}")
+
+
+def _check_sqlite_path(path: Path) -> None:
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        _check_private_path(path.with_name(path.name + suffix))
+
+
+def multi_agent_state_dir(home: Path) -> Path:
+    """Address the multi-agent host index without following symlinks."""
+    root = home / "runtime" / "multi-agent"
+    _check_sqlite_path(root / "sessions.sqlite")
+    return root
+
+
+def _instance_root(home: Path, agent_id: str) -> Path:
+    return home / "instances" / opaque_id(agent_id, "agent id")
+
+
+def instance_checkpoint_path(home: Path, agent_id: str) -> Path:
+    """Locate an instance's checkpoint database without preparing its runtime."""
+    path = _instance_root(home, agent_id) / "runtime" / "checkpoints.sqlite"
+    _check_sqlite_path(path)
+    return path
 
 
 def ensure_private_dir(path: Path) -> None:
@@ -232,12 +314,17 @@ def paths_overlap(left: Path, right: Path) -> bool:
 
 
 def validate_outputs(session: SessionPaths, workspaces: tuple[WorkspaceInput, ...]) -> None:
-    home = session.root.parents[4]
+    host = Path(path_key(session.host_home or session.root.parents[4]))
     output = Path(path_key(session.outputs))
-    home = Path(path_key(home))
+    output_area = host / "outputs"
+    if session.agent_id is not None:
+        output_area = _instance_root(host, session.agent_id) / "outputs"
+        output_area = Path(os.path.normcase(str(output_area)))
+        if sys.platform == "darwin":
+            output_area = Path(str(output_area).casefold())
     # Compare against the literal outputs area under the canonical Home. Resolving
     # that exception too would let an outputs -> plugins symlink bypass the rule.
-    if paths_overlap(output, home) and not output.is_relative_to(home / "outputs"):
+    if paths_overlap(output, host) and not output.is_relative_to(output_area):
         raise ValueError("Output directory overlaps Home outside its outputs area")
     if any(paths_overlap(session.outputs, item.path) for item in workspaces):
         raise ValueError("Output directory overlaps an input workspace")
@@ -257,15 +344,21 @@ def validate_workspace_binding(
         )
 
 
-def _binding_db(root: Path) -> Path:
+def _binding_db(root: Path, host_home: Path | None = None, agent_id: str | None = None) -> Path:
+    if agent_id is not None:
+        if host_home is None:
+            raise ValueError("Agent bindings require a host home")
+        return multi_agent_state_dir(host_home) / "sessions.sqlite"
     return root.parents[3] / "sessions.sqlite"
 
 
 def _database_payload(
     root: Path,
     connection: sqlite3.Connection | None = None,
+    host_home: Path | None = None,
+    agent_id: str | None = None,
 ) -> dict | None:
-    database = _binding_db(root)
+    database = _binding_db(root, host_home, agent_id)
     if connection is None and not database.is_file():
         return None
     manager = (
@@ -274,6 +367,17 @@ def _database_payload(
         else closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True))
     )
     with manager as connection:
+        if agent_id is not None:
+            for table in ("sessions", "session_bindings"):
+                if not connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                ).fetchone():
+                    continue
+                owner = connection.execute(
+                    f"SELECT user_id, agent_id FROM {table} WHERE thread_id=?", (root.name,)
+                ).fetchone()
+                if owner and owner != (root.parent.parent.name, agent_id):
+                    raise ValueError("Thread belongs to a different user or agent")
         if not connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_bindings'"
         ).fetchone():
@@ -292,12 +396,16 @@ def find_session_binding(
     root: Path,
     *,
     check_inputs: bool = True,
+    host_home: Path | None = None,
+    agent_id: str | None = None,
     _connection: sqlite3.Connection | None = None,
 ) -> SessionBinding | None:
-    payload = _database_payload(root, _connection)
+    payload = _database_payload(root, _connection, host_home, agent_id)
     if payload is None:
         return None
-    binding = _parse_session_binding(root, payload, check_inputs=check_inputs)
+    binding = _parse_session_binding(
+        root, payload, check_inputs=check_inputs, database=_binding_db(root, host_home, agent_id)
+    )
     if (binding.user_id, binding.thread_id) != (root.parent.parent.name, root.name):
         raise ValueError("Session binding does not match this user")
     return binding
@@ -309,25 +417,32 @@ def _write_session_binding(
     thread_id: str,
     workspaces: tuple[WorkspaceInput, ...],
     *,
+    instance_home: Path,
     adopt: bool = False,
 ) -> None:
     """Atomically check and register ownership within one Home's binding table."""
     if (user_id, thread_id) != (session.root.parent.parent.name, session.root.name):
         raise ValueError("Session binding does not match this user")
-    database = _binding_db(session.root)
+    database = _binding_db(session.root, session.host_home, session.agent_id)
     ensure_private_dir(database.parent)
     with closing(sqlite3.connect(database, timeout=5)) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
-        connection.execute("""
+        extra = "agent_id TEXT NOT NULL, UNIQUE(thread_id)," if session.agent_id else ""
+        connection.execute(f"""
             CREATE TABLE IF NOT EXISTS session_bindings (
                 user_id TEXT NOT NULL, thread_id TEXT NOT NULL,
                 output_dir TEXT NOT NULL UNIQUE, workspaces TEXT NOT NULL,
-                PRIMARY KEY (user_id, thread_id)
+                {extra} PRIMARY KEY (user_id, thread_id)
             )
         """)
         # Resolve again under the write lock, including aliases in stored paths.
         session = replace(session, outputs=output_directory(session.outputs))
-        existing = find_session_binding(session.root, _connection=connection)
+        existing = find_session_binding(
+            session.root,
+            _connection=connection,
+            host_home=session.host_home,
+            agent_id=session.agent_id,
+        )
         if existing:
             if path_key(existing.outputs) != path_key(session.outputs):
                 raise ValueError("Session is already bound to a different output directory")
@@ -353,22 +468,33 @@ def _write_session_binding(
                 f"Output directory {session.outputs} already contains files that no session owns. "
                 "Pass it explicitly as the SDK output_dir to adopt it, or empty it."
             )
-        ensure_session(database.parent.parent, session)
+        ensure_session(instance_home, session)
+        columns = "user_id, thread_id, output_dir, workspaces"
+        values = (
+            user_id,
+            thread_id,
+            str(session.outputs),
+            json.dumps([{"name": item.name, "path": str(item.path)} for item in workspaces]),
+        )
+        if session.agent_id is not None:
+            columns += ", agent_id"
+            values += (session.agent_id,)
+        placeholders = ", ".join("?" for _ in values)
         connection.execute(
-            "INSERT INTO session_bindings (user_id, thread_id, output_dir, workspaces) "
-            "VALUES (?, ?, ?, ?) ON CONFLICT(user_id, thread_id) DO NOTHING",
-            (
-                user_id,
-                thread_id,
-                str(session.outputs),
-                json.dumps([{"name": item.name, "path": str(item.path)} for item in workspaces]),
-            ),
+            f"INSERT INTO session_bindings ({columns}) VALUES ({placeholders}) "
+            "ON CONFLICT(user_id, thread_id) DO NOTHING",
+            values,
         )
 
 
 def read_session_binding(session: SessionPaths, *, check_inputs: bool = True) -> SessionBinding:
     """Read the session's authoritative database binding."""
-    binding = find_session_binding(session.root, check_inputs=check_inputs)
+    binding = find_session_binding(
+        session.root,
+        check_inputs=check_inputs,
+        host_home=session.host_home,
+        agent_id=session.agent_id,
+    )
     if binding is None:
         raise ValueError(f"Session binding is unreadable: {session.root}")
     return binding
@@ -379,8 +505,9 @@ def _parse_session_binding(
     payload: dict,
     *,
     check_inputs: bool,
+    database: Path,
 ) -> SessionBinding:
-    target = f"{_binding_db(root)} ({root.parent.parent.name}/{root.name})"
+    target = f"{database} ({root.parent.parent.name}/{root.name})"
     try:
         user_id = opaque_id(payload["user_id"], "user id")
         thread_id = opaque_id(payload["thread_id"], "thread id")

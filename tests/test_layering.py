@@ -56,7 +56,7 @@ EXTENSION_CORE_DEPENDENCIES = {
     "plugin_state": {"config.declarations"},
     "hitl": {"config.declarations"},
     "run_hooks": set(),
-    "subagents": {"config.declarations", "config.strict_yaml", "semantic_client"},
+    "subagents": {"config.declarations", "config.plugins", "semantic_client"},
     "compiler": {"config.declarations", "semantic_client"},
     "__init__": set(),
 }
@@ -157,11 +157,12 @@ def test_bootstrap_types_live_with_their_concern_without_reverse_dependencies():
 def test_bootstrap_class_ownership_is_explicit():
     expected = {
         "options": {"LaunchOptions"},
-        "runtime": {"PreparedRuntime", "StartupReport"},
+        "runtime": {"PluginEntry", "PreparedRuntime", "StartupReport"},
         "discovery": {"ExtensionLocations", "HookBinding", "RunHookBinding"},
         "config_files": {
             "ConfigSource",
             "ConfigurationLoadError",
+            "ConfigurationFieldError",
             "Layer",
             "MissingEnvironmentError",
         },
@@ -384,9 +385,17 @@ def test_public_sdk_exports_only_the_high_level_path():
         "update_plugin_state",
     }
     assert set(dataagent.host.__all__) == {
+        "InstanceConfigError",
+        "parse_instance_config",
+        "host_home",
+        "multi_agent_state_dir",
+        "instance_checkpoint_path",
+        "checkpoint_messages",
+        "check_agent_configuration",
         "model_context_limits",
         "ERROR_CODES",
         "OPAQUE_ID_PATTERN",
+        "AGENT_ID_PATTERN",
         "error_code",
         "extension_revision",
         "refresh_extensions",

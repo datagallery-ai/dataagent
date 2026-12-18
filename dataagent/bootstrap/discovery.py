@@ -32,11 +32,9 @@ def extension_revision(runtime) -> str:
     reading large plugin assets every query. Directory symlink cycles are skipped.
     """
     home = runtime.paths.home
-    roots = {
-        home / "skills",
-        home / ".mcp.yaml",
-        selected_env_path(home, runtime.report.env_file),
-    }
+    roots = {selected_env_path(home, runtime.report.env_file)}
+    if runtime.extensions.include_home:
+        roots.update((home / "skills", home / ".mcp.yaml"))
     roots.update(item.path for item in runtime.report.configs)
     roots.update(
         root
@@ -103,6 +101,7 @@ class ExtensionLocations:
     Independent Hooks accumulate across configuration layers. Bindings reference Settings'
     effective declarations and retain each one's directory. Plugin Hooks use plugin roots.
     MCP connection values are frozen and excluded from repr; diagnostics belong to StartupReport.
+    include_home enables automatic Home Skills and MCP alongside selected plugins.
     """
 
     plugin_roots: tuple[Path, ...] = ()
@@ -110,12 +109,15 @@ class ExtensionLocations:
     hooks: tuple[HookBinding, ...] = field(default=(), repr=False)
     run_hooks: Mapping[str, tuple[RunHookBinding, ...]] = field(default_factory=dict, repr=False)
     mcp_servers: Mapping = field(default_factory=lambda: MappingProxyType({}), repr=False)
+    include_home: bool = True
 
 
 def locate_extensions(
     paths: RuntimePaths,
     layers: tuple[Layer, ...],
     settings: Settings,
+    *,
+    include_home: bool = True,
 ) -> tuple[ExtensionLocations, tuple[tuple[str, tuple[str, ...]], ...]]:
     """Locate extensions and classify candidate plugin origins after configuration merging.
 
@@ -129,7 +131,8 @@ def locate_extensions(
         ("user", paths.home, "User"),
     ):
         _collect_plugin_roots(scope, root, roots, categories)
-        _collect_skill_source(root, label, skill_sources)
+        if include_home:
+            _collect_skill_source(root, label, skill_sources)
     origins = _plugin_origins(settings, roots, categories)
 
     locations = ExtensionLocations(
@@ -137,6 +140,7 @@ def locate_extensions(
         skill_sources=tuple(skill_sources),
         hooks=_bind_hooks(layers, settings.dataagent.hooks),
         run_hooks=_bind_run_hooks(layers),
+        include_home=include_home,
     )
     return locations, origins
 

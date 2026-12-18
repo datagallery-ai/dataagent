@@ -165,6 +165,34 @@ async def test_parallel_tool_commands_read_hook_state_and_replace_nested_values(
         }
 
 
+async def test_runtime_turns_keep_plugin_state_in_checkpoints(state_runtime, monkeypatch):
+    from test_api import sse, terminal
+    from test_multi_agent_api import create_native, host, message
+
+    monkeypatch.setenv("TEST_MODEL_KEY", "unused")
+    model = ScriptedModel(
+        responses=[
+            AIMessage(content="Initialized"),
+            call("sales-query__select_tables", {"tables": ["items"]}, id="selection"),
+            AIMessage(content="Finished"),
+        ]
+    )
+    async with host(state_runtime.paths.home, model=model) as client:
+        agent_id = await create_native(client, plugins={"enabled": ["sales-query"]})
+        headers = {"X-Agent-Id": agent_id}
+        for text in ("initialize", "next"):
+            response = await client.post(
+                "/api/v1/runs", headers=headers, json=message("stateful", text)
+            )
+            assert terminal(sse(response)) == ["RUN_FINISHED"], response.text
+        detail = (await client.get("/api/v1/sessions/stateful", headers=headers)).json()["data"]
+        assert "plugin_sales-query" not in detail
+    selected = next(
+        m for m in model.requests[-1] if getattr(m, "tool_call_id", None) == "selection"
+    )
+    assert selected.content == "sales"
+
+
 def test_undeclared_write_fails_instead_of_being_dropped(state_runtime):
     with create_agent(state_runtime, model=ScriptedModel(responses=[])) as agent:
         with pytest.raises(ValueError, match="missing.*state.schema"):

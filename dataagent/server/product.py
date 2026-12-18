@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from dataagent.server.envelopes import error, success
+from dataagent.server.instances import active_agents, implicit_agent_id, require_agent_id
 
 
 def is_conversation_path(path: str) -> bool:
@@ -19,35 +20,41 @@ def is_conversation_path(path: str) -> bool:
     return path.startswith(("/api/v1/runs/", "/api/v1/sessions/"))
 
 
-def conversation_status(app: FastAPI) -> dict:
-    """Report whether the in-process engine is ready."""
-    runtime = getattr(getattr(app.state, "agents", None), "runtime", None)
-    if runtime is None:
-        return {"ready": False}
+def conversation_status(app: FastAPI, agent_id: str | None = None) -> dict:
+    """Report whether the selected in-process engine is ready."""
+    instance_id = getattr(app.state, "conversation_instance_id", "")
+    agents = active_agents(app, agent_id)
+    if agents is None:
+        return {"ready": False, **({"instanceId": instance_id} if agent_id is not None else {})}
     from dataagent.server.app import agentkit_health_body
 
-    instance_id = getattr(app.state, "conversation_instance_id", "")
-    return {"ready": True, **agentkit_health_body(runtime, instance_id, app.state.agents.model)}
+    return {"ready": True, **agentkit_health_body(agents.runtime, instance_id, agents.model)}
 
 
-def register_product_routes(app: FastAPI) -> None:
+def register_product_routes(app: FastAPI, *, multi_agent: bool = False) -> None:
     """Register /healthz, /ready, and /api/v1 routes. Conversation routes stay separate."""
 
+    agent_header = Depends(require_agent_id if multi_agent else implicit_agent_id)
+
     @app.get("/healthz")
-    @app.head("/healthz", include_in_schema=False)
-    async def healthz() -> JSONResponse:
-        return success({"status": "ok", "conversation": conversation_status(app)})
+    @app.head("/healthz", include_in_schema=multi_agent)
+    async def healthz(agent_id: str | None = agent_header) -> JSONResponse:
+        return success({"status": "ok", "conversation": conversation_status(app, agent_id)})
 
     @app.get("/ready")
-    @app.head("/ready", include_in_schema=False)
-    async def ready() -> JSONResponse:
-        conversation = conversation_status(app)
-        if not conversation.get("ready"):
+    @app.head("/ready", include_in_schema=multi_agent)
+    async def ready(agent_id: str | None = agent_header) -> JSONResponse:
+        if agent_id is not None:
+            instances = getattr(app.state, "instances", None)
+            if instances is not None:
+                await instances.describe(agent_id)
+        conversation = conversation_status(app, agent_id)
+        if not conversation["ready"]:
             return error("CONVERSATION_UNAVAILABLE", "Conversation engine is not ready.", 503)
         return success({"status": "ready", "conversation": conversation})
 
     @app.get("/api/v1/capabilities")
-    async def capabilities() -> JSONResponse:
+    async def capabilities(_agent_id: str | None = agent_header) -> JSONResponse:
         return success(
             {
                 "interaction.resume": True,
@@ -58,7 +65,7 @@ def register_product_routes(app: FastAPI) -> None:
         )
 
     @app.get("/api/v1/me")
-    async def me() -> JSONResponse:
+    async def me(_agent_id: str | None = agent_header) -> JSONResponse:
         user_id = _local_user_id(app)
         return success(
             {
@@ -68,10 +75,10 @@ def register_product_routes(app: FastAPI) -> None:
         )
 
     @app.post("/api/v1/runs/{run_id}/cancel")
-    async def cancel_run(run_id: str) -> Response:
+    async def cancel_run(run_id: str, agent_id: str | None = agent_header) -> Response:
         from dataagent.server.app import cancel_active_run
 
-        if not cancel_active_run(app, run_id):
+        if not cancel_active_run(app, run_id, agent_id):
             return error("RESOURCE_NOT_FOUND", "Run is not active.", 404)
         return Response(status_code=204)
 
@@ -85,8 +92,7 @@ class ConversationReadyGuard:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and is_conversation_path(scope.get("path") or ""):
             fastapi_app = scope.get("app")
-            agents = getattr(getattr(fastapi_app, "state", None), "agents", None)
-            if agents is None:
+            if fastapi_app is None or active_agents(fastapi_app) is None:
                 await error("CONVERSATION_UNAVAILABLE", "Conversation engine is not ready.", 503)(
                     scope, receive, send
                 )
@@ -95,7 +101,11 @@ class ConversationReadyGuard:
 
 
 def _local_user_id(app: FastAPI) -> str:
-    runtime = getattr(getattr(app.state, "agents", None), "runtime", None) or getattr(
-        app.state, "conversation_runtime", None
+    agents = active_agents(app)
+    runtime = (
+        agents.runtime if agents is not None else getattr(app.state, "conversation_runtime", None)
     )
-    return str(getattr(getattr(runtime, "paths", None), "user_id", None) or "default")
+    return str(
+        getattr(getattr(runtime, "paths", None), "user_id", None)
+        or getattr(app.state, "local_user_id", "default")
+    )

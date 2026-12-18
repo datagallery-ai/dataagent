@@ -8,7 +8,9 @@ from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage, HumanMessage
 from test_api import client_for, query, sse, terminal
 from test_home_resources import skill
+from test_launch import MODEL, config
 from test_mcp import stdio
+from test_multi_agent_api import YAML_HEADERS, host
 
 from dataagent import LaunchOptions, prepare_runtime
 from dataagent.host import extension_revision, refresh_extensions
@@ -28,6 +30,66 @@ async def ask(client, text="hello", thread="thread-1"):
     response = await client.post("/api/v1/runs", json=query(text, thread))
     assert terminal(sse(response)) == ["RUN_FINISHED"]
     return response
+
+
+async def test_same_yaml_inherits_home_tools_and_skills_only_for_ordinary_agent(tmp_path):
+    home = tmp_path / "home"
+    source = config(
+        home / "config.yaml",
+        {
+            **MODEL,
+            "dataagent": {"entry": None},
+            "server": {"host": "127.0.0.1", "port": 8790, "run_timeout_seconds": 60},
+        },
+    )
+    installed = skill(home / "skills", "home-skill")
+    mcp = config(home / ".mcp.yaml", {"mcpServers": {"calc": stdio()}})
+    package = home / "plugins/worker"
+    config(package / ".plugin.yaml", {"id": "worker", "system_prompt_file": "role.md"})
+    (package / "role.md").write_text("Independent worker role.")
+    add = "mcp__user__calc__add"
+    model = ScriptedModel(responses=[AIMessage(content="ok")] * 4)
+    async with client_for(prepare_runtime(LaunchOptions(config=source)), model) as (client, _):
+        await ask(client)
+        expected = (await client.get("/ready")).json()["data"]["conversation"]
+        assert add in model.tool_schemas[0]
+        assert "home-skill" in model.requests[0][0].text
+
+    async with host(home, model=model) as client:
+        response = await client.post(
+            "/api/v1/agents", content=source.read_bytes(), headers=YAML_HEADERS
+        )
+        assert response.status_code == 201, response.text
+        agent_id = response.json()["data"]["agentId"]
+        client.headers["X-Agent-Id"] = agent_id
+        observed = (await client.get("/ready")).json()["data"]["conversation"]
+        for key in ("model", "plugins", "entry", "timeoutSeconds"):
+            assert observed[key] == expected[key]
+        await ask(client)
+        assert model.tool_schemas[1] == model.tool_schemas[0]
+        prompt = model.requests[1][0].text.replace(str(home / "instances" / agent_id), str(home))
+        assert prompt == model.requests[0][0].text
+
+        worker = config(
+            tmp_path / "worker.yaml",
+            {**MODEL, "dataagent": {"entry": "worker"}, "plugins": {"enabled": ["worker"]}},
+        )
+        response = await client.post(
+            "/api/v1/agents", content=worker.read_bytes(), headers=YAML_HEADERS
+        )
+        assert response.status_code == 201, response.text
+        client.headers["X-Agent-Id"] = response.json()["data"]["agentId"]
+        await ask(client, thread="worker-thread")
+        assert "Independent worker role." in model.requests[2][0].text
+        assert "home-skill" not in model.requests[2][0].text
+        assert add not in model.tool_schemas[2]
+
+        installed.unlink()
+        mcp.unlink()
+        client.headers["X-Agent-Id"] = agent_id
+        await ask(client, "after removal")
+        assert "home-skill" not in model.requests[3][0].text
+        assert add not in model.tool_schemas[3]
 
 
 async def test_same_session_reuses_graph_and_history_other_sessions_do_not(runtime):
@@ -186,9 +248,10 @@ async def test_mcp_install_reuses_discovery_until_connection_changes(runtime):
         ]
     )
     discover = AsyncMock(wraps=agents.load_mcp_tools)
-    with patch.object(agents, "load_mcp_tools", discover):
-        async with client_for(runtime, model) as (client, app):
+    async with client_for(runtime, model) as (client, app):
+        with patch.object(agents, "load_mcp_tools", discover):
             await ask(client)
+            discover.assert_not_awaited()
             path = runtime.paths.home / ".mcp.yaml"
             path.write_text(json.dumps({"mcpServers": {"calc": stdio()}}))
             await ask(client)

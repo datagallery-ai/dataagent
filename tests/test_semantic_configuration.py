@@ -337,7 +337,7 @@ def test_sdk_without_semantic_configuration_has_no_client(runtime):
 
 def test_rest_startup_failure_closes_semantic_client(runtime, monkeypatch):
     """A startup failure keeps the process up and still closes host resources."""
-    import dataagent.server.app as rest_app
+    from dataagent.server import agents
 
     created = []
     factory = SemanticServiceClient.from_settings
@@ -351,7 +351,7 @@ def test_rest_startup_failure_closes_semantic_client(runtime, monkeypatch):
         raise ValueError("discovery failed")
 
     monkeypatch.setattr(SemanticServiceClient, "from_settings", record)
-    monkeypatch.setattr(rest_app, "load_mcp_tools", fail)
+    monkeypatch.setattr(agents, "load_mcp_tools", fail)
     app = create_app(_with_semantic(runtime))
     with TestClient(app) as http:
         health = http.get("/healthz")

@@ -12,10 +12,16 @@ from dataagent.config.strict_yaml import read_yaml
 
 
 def load_mcp_config(
-    home: Path, plugin_roots: Sequence[Path], env: Mapping, *, dotenv: Path | None = None
+    home: Path,
+    plugin_roots: Sequence[Path],
+    env: Mapping,
+    *,
+    dotenv: Path | None = None,
+    include_home: bool = True,
 ) -> Mapping:
     connections = {}
-    sources = [("user", home), *((root.name, root) for root in plugin_roots)]
+    sources = [("user", home)] if include_home else []
+    sources.extend((root.name, root) for root in plugin_roots)
     for scope, root in sources:
         path = root / ".mcp.yaml"
         if not path.exists() and not path.is_symlink():

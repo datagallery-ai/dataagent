@@ -16,30 +16,13 @@ from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 
 from dataagent.config.declarations import PluginSpec, SubAgentSpec
-from dataagent.config.strict_yaml import check_yaml_path, read_yaml
+from dataagent.config.plugins import load_declared_subagents
 from dataagent.extensions.hooks import compile_hooks
 from dataagent.extensions.loading import PythonLoader, contained_path
 from dataagent.extensions.run_hooks import RunHook, compile_run_hooks
 from dataagent.extensions.skills import compile_skill_sources
 from dataagent.extensions.tools import resolve_tool_refs
 from dataagent.semantic_client import SemanticServiceClient
-
-
-def load_declared_subagents(root: Path, spec: PluginSpec) -> list[SubAgentSpec]:
-    """Read SubAgent declarations. Does not import factories or compile tools."""
-    declared = []
-    for relative in spec.subagents:
-        check_yaml_path(Path(relative))
-        child = SubAgentSpec.model_validate(read_yaml(contained_path(root, relative)))
-        if child.description_file:
-            text = contained_path(root, child.description_file).read_text(encoding="utf-8").strip()
-            if not text:
-                raise ValueError(
-                    f"SubAgent {child.name!r} description_file is empty: {child.description_file}"
-                )
-            child = child.model_copy(update={"description": text})
-        declared.append(child)
-    return declared
 
 
 def collect_subagents(
@@ -93,7 +76,8 @@ def _compiled_child(
     services: SubagentServices,
     context,
     run_hook_entries,
-) -> dict[str, Any]:
+    defer_factories,
+) -> dict[str, Any] | None:
     params = deepcopy((plugin_params or {}).get(plugin_id) or {})
     configured_hooks = params.pop("run_hooks", None)
     if configured_hooks and plugin_id not in run_hook_entries:
@@ -114,6 +98,8 @@ def _compiled_child(
             f"Compiled SubAgent entrypoint {spec.entrypoint!r} of plugin {plugin_id!r} "
             f"resolved to non-callable {type(factory).__name__}"
         )
+    if defer_factories:
+        return None
     # A factory returns its Runnable, or {"runnable": ..., "description": ...} to
     # append runtime facts (e.g. the bound data source) to the declared description.
     result = factory(params, services)
@@ -150,6 +136,7 @@ def materialize_subagents(
     outputs_dir: Path | None = None,
     context=None,
     run_hook_entries=None,
+    defer_factories=False,
 ) -> list[dict[str, Any]]:
     """Build standard agents and compiled workflows with shared host services."""
     run_hook_entries = run_hook_entries or {}
@@ -164,18 +151,19 @@ def materialize_subagents(
     children = []
     for root, plugin_id, spec in child_specs:
         if spec.kind == "compiled":
-            children.append(
-                _compiled_child(
-                    root,
-                    plugin_id,
-                    spec,
-                    loader=loader,
-                    plugin_params=plugin_params,
-                    services=services,
-                    context=context,
-                    run_hook_entries=run_hook_entries,
-                )
+            child = _compiled_child(
+                root,
+                plugin_id,
+                spec,
+                loader=loader,
+                plugin_params=plugin_params,
+                services=services,
+                context=context,
+                run_hook_entries=run_hook_entries,
+                defer_factories=defer_factories,
             )
+            if child is not None:
+                children.append(child)
             continue
         ids = (
             resolve_tool_refs(spec.tools, plugin_id, tool_registry, agent_name=spec.name)

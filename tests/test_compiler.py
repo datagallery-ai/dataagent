@@ -1,12 +1,17 @@
 import inspect
 
 import pytest
+from conftest import ScriptedModel
 from langchain.agents.middleware import AgentMiddleware
 from pydantic import ValidationError
 
+from dataagent.assembly.graph import build_graph, load_manifest_resources
+from dataagent.bootstrap.runtime import PluginEntry
+from dataagent.config import plugins
 from dataagent.config.declarations import PluginSpec, SubAgentSpec
 from dataagent.core.graph import create_deep_agent
 from dataagent.extensions import compile_extensions, contained_path, select_plugins
+from dataagent.host import check_agent_configuration
 
 
 def compile_test(runtime, plugins=None):
@@ -26,6 +31,74 @@ def test_output_is_native_kwargs_without_host_policy(runtime):
     assert len(kwargs["middleware"]) == 6
     assert all(isinstance(item, AgentMiddleware) for item in kwargs["middleware"])
     assert kwargs["tools"][0].name == "common__summarize_numbers"
+
+
+def test_manifest_and_native_compilation_share_skill_and_tool_scope(runtime, tmp_path):
+    bundle = tmp_path / "bundle"
+    skill = bundle / "skills" / "summary" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: summary\ndescription: Summarize numbers\n---\nUse a tool.\n")
+    (bundle / "prompt.md").write_text("Summarize numbers.\n")
+    (bundle / "tools.py").write_text(
+        "total = 0\n\n"
+        "def add(amount: int) -> int:\n"
+        '    """Add an amount to the running total."""\n'
+        "    global total\n"
+        "    total += amount\n"
+        "    return total\n"
+    )
+    (bundle / "child.yaml").write_text(
+        "name: calculator\ndescription: An assistant for calculations.\n"
+        "system_prompt_file: prompt.md\ntools: [calculate]\n"
+    )
+    spec = PluginSpec.model_validate(
+        {
+            "id": "bundle",
+            "system_prompt_file": "prompt.md",
+            "skills": ["skills"],
+            "tools": {
+                "add": {"entrypoint": "tools.py:add"},
+                "calculate": {"entrypoint": "tools.py:add", "scope": "subagents"},
+            },
+            "subagents": ["child.yaml"],
+        }
+    )
+    compiled = compile_extensions([(bundle, spec)])
+    entry = PluginEntry(bundle, spec, "manifest")
+    prompt, sources, tools, used_absolute_path = load_manifest_resources(runtime, entry)
+    assert compiled["system_prompt"] == "Summarize numbers.\n"
+    assert prompt == "Summarize numbers."
+    assert not used_absolute_path
+    assert sources == compiled["skills"] == [(str(skill.parent.parent.resolve()), "bundle")]
+    (native_tool,) = compiled["tools"]
+    (manifest_tool,) = tools
+    assert native_tool.name == manifest_tool.name == "bundle__add"
+    assert [tool.name for tool in compiled["subagents"][0]["tools"]] == ["bundle__calculate"]
+    assert native_tool.invoke({"amount": 2}) == 2
+    assert manifest_tool.invoke({"amount": 3}) == 3
+    (next_tool,) = load_manifest_resources(runtime, entry)[2]
+    assert next_tool.invoke({"amount": 4}) == 4
+
+
+@pytest.mark.parametrize("validate_only", [True, False], ids=["instance-validation", "session"])
+def test_native_reads_subagent_declaration_once_per_assembly(
+    runtime, common_plugin, monkeypatch, validate_only
+):
+    child = common_plugin / "subagents/general-purpose.yaml"
+    reads = []
+    read_yaml = plugins.read_yaml
+
+    def record(path):
+        if path == child:
+            reads.append(path)
+        return read_yaml(path)
+
+    monkeypatch.setattr(plugins, "read_yaml", record)
+    if validate_only:
+        check_agent_configuration(runtime, semantic_client=None)
+    else:
+        build_graph(runtime, model=ScriptedModel(responses=[]))
+    assert reads == [child]
 
 
 def test_unreferenced_hook_file_is_not_imported(runtime, tmp_path):

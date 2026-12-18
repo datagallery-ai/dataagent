@@ -2,10 +2,13 @@
 
 The bridge between bootstrap's PreparedRuntime and extension compilation. Combines compiled
 extensions with native host policies and a session-scoped filesystem backend.
-No custom Agent runner. ``dataagent.entry`` mounts that compiled subagent instead.
+Named entries mount a plugin-defined or manifest-built Graph as the session root.
 """
 
+import json
+import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from langchain.agents.middleware import (
@@ -27,17 +30,29 @@ from dataagent.assembly.prompts import (
 )
 from dataagent.bootstrap import PreparedRuntime
 from dataagent.bootstrap.paths import SessionPaths, WorkspaceInput
+from dataagent.bootstrap.runtime import PluginEntry
+from dataagent.config.declarations import PluginSpec, SubAgentSpec
 from dataagent.config.settings import Limits, LoopDetectionSettings
 from dataagent.core.graph import _RECURSION_LIMIT, create_deep_agent
 from dataagent.core.middleware.filesystem.filesystem import FilesystemMiddleware
+from dataagent.diagnostics.render import is_secret_name, redact_log_text
 from dataagent.extensions import compile_extensions, select_plugins
+from dataagent.extensions.compiler import ROOT_AGENT_NAME
 from dataagent.extensions.context_usage import ContextUsageCallback, ContextUsageMiddleware
 from dataagent.extensions.filesystem_backend import build_filesystem_backend
+from dataagent.extensions.loading import PythonLoader, load_plugin_prompt
 from dataagent.extensions.loop_detection import loop_callbacks, loop_middleware, propagate_loops
-from dataagent.extensions.skills import VersionedSkillsMiddleware
-from dataagent.extensions.subagents import load_declared_subagents
+from dataagent.extensions.skills import VersionedSkillsMiddleware, compile_skill_sources
+from dataagent.extensions.subagents import collect_subagents
+from dataagent.extensions.tools import collect_tools
 from dataagent.extensions.tracing import LocalLangChainTracer
 from dataagent.semantic_client import SemanticServiceClient
+
+
+@dataclass(frozen=True)
+class _ExtensionDeclarations:
+    plugins: list[tuple[Path, PluginSpec]]
+    subagents: list[tuple[Path, str, SubAgentSpec]]
 
 
 def _correctable_error(error, request):
@@ -80,19 +95,25 @@ def _check_extension_inputs(runtime, mcp_tools, entry="build_graph"):
 
 def check_agent_configuration(
     runtime, *, semantic_client, mcp_tools=None, entry: str = "build_graph"
-) -> None:
-    """Reject what build_graph would reject, without creating sessions or running factories."""
+) -> _ExtensionDeclarations | None:
+    """Validate declarations and return them for use by the same assembly."""
     if runtime.settings.semantic is not None and semantic_client is None:
         raise ValueError(
             "Semantic service is configured: use create_agent(), or supply a AgentContext "
             "with a host-owned semantic_client to build_graph() and native graph invocations"
         )
     _check_extension_inputs(runtime, mcp_tools, entry)
+    plugin_entry = runtime.plugin_entry
+    if plugin_entry is not None and plugin_entry.kind == "manifest":
+        return None
+    plugins = select_plugins(runtime.settings.plugins, runtime.extensions.plugin_roots)
+    subagents: list[tuple[Path, str, SubAgentSpec]] = []
+    agent_names = {ROOT_AGENT_NAME}
+    for root, spec in plugins:
+        collect_subagents(root, spec, subagents, agent_names)
     if runtime.settings.dataagent.entry:
-        _require_declared_entry(runtime, runtime.settings.dataagent.entry)
-        return
-    for root, spec in select_plugins(runtime.settings.plugins, runtime.extensions.plugin_roots):
-        load_declared_subagents(root, spec)
+        _require_declared_entry(subagents, runtime.settings.dataagent.entry, plugin_entry)
+    return _ExtensionDeclarations(plugins, subagents)
 
 
 def load_extensions(
@@ -103,6 +124,8 @@ def load_extensions(
     model_resolver: Callable[[str], BaseChatModel] | None = None,
     outputs_dir: Path | None = None,
     context: AgentContext | None = None,
+    defer_factories: bool = False,
+    declarations: _ExtensionDeclarations | None = None,
 ) -> dict:
     """Compile Python extensions with already discovered native MCP tools.
 
@@ -114,14 +137,20 @@ def load_extensions(
     result files; build_graph supplies the session's ``outputs``.
     """
     settings, extensions = runtime.settings, runtime.extensions
-    _check_extension_inputs(runtime, mcp_tools)
+    if declarations is None:
+        _check_extension_inputs(runtime, mcp_tools)
+        plugins = select_plugins(settings.plugins, extensions.plugin_roots)
+        subagents = None
+    else:
+        plugins, subagents = declarations.plugins, declarations.subagents
     a2a_tools = ()
     if settings.a2a.remote_agents:
         from dataagent.extensions.a2a import load_a2a_tools
 
         a2a_tools = load_a2a_tools(runtime)
     return compile_extensions(
-        select_plugins(settings.plugins, extensions.plugin_roots),
+        plugins,
+        declared_subagents=subagents,
         skill_sources=extensions.skill_sources,
         hook_entries=tuple((binding.base_dir, binding.spec) for binding in extensions.hooks),
         mcp_tools=mcp_tools or (),
@@ -137,16 +166,17 @@ def load_extensions(
             key: [(binding.base_dir, binding.spec) for binding in bindings]
             for key, bindings in extensions.run_hooks.items()
         },
+        defer_factories=defer_factories,
     )
 
 
-def _require_declared_entry(runtime, entry):
+def _require_declared_entry(subagents, entry, owner):
     """Reject an unknown or standard entry before plugin factories run."""
     compiled, standard = [], []
-    selected = select_plugins(runtime.settings.plugins, runtime.extensions.plugin_roots)
-    for root, spec in selected:
-        for child in load_declared_subagents(root, spec):
-            (compiled if child.kind == "compiled" else standard).append(child.name)
+    for root, plugin_id, child in subagents:
+        if owner is not None and (root, plugin_id) != (owner.root, owner.manifest.id):
+            continue
+        (compiled if child.kind == "compiled" else standard).append(child.name)
     if entry in compiled:
         return
     if entry in standard:
@@ -189,21 +219,115 @@ def build_entry_graph(runnable, *, entry, checkpointer, session, context, loop_d
     )
 
 
-def _build_compiled_entry(runtime, *, checkpointer, session, context, mcp_tools):
+class ManifestResourceError(ValueError):
+    """A manifest resource failed to load. The message is safe for API clients."""
+
+
+_MANIFEST_PROMPT_PARAM = re.compile(r"\$\{params\.([A-Za-z_][A-Za-z0-9_-]*)\}")
+
+
+def _render_manifest_prompt(
+    prompt: str, runtime: PreparedRuntime, plugin_id: str
+) -> tuple[str, bool]:
+    """Resolve scalar parameters and report whether any supplied an absolute path."""
+    if _MANIFEST_PROMPT_PARAM.search(prompt) is None:
+        return prompt, False
+
+    params = runtime.settings.plugins.config.get(plugin_id, {})
+    secrets = runtime.redaction_secrets
+    used_absolute_path = False
+
+    def substitute(match: re.Match[str]) -> str:
+        nonlocal used_absolute_path
+        key = match[1]
+        if is_secret_name(key):
+            raise ManifestResourceError(f"Plugin prompt parameter {key!r} is sensitive")
+        if key not in params:
+            raise ManifestResourceError(f"Missing plugin prompt parameter {key!r}")
+        value = params[key]
+        if not isinstance(value, (str, int, float, bool)):
+            raise ManifestResourceError(
+                f"Plugin prompt parameter {key!r} must be a string, number or boolean"
+            )
+        text = value if isinstance(value, str) else json.dumps(value)
+        if text in secrets or redact_log_text(text, secrets) != text:
+            raise ManifestResourceError(
+                f"Plugin prompt parameter {key!r} contains a credential or unsupported text"
+            )
+        used_absolute_path = used_absolute_path or Path(text).is_absolute()
+        return text
+
+    rendered = _MANIFEST_PROMPT_PARAM.sub(substitute, prompt)
+    return rendered, used_absolute_path
+
+
+def load_manifest_resources(runtime: PreparedRuntime, entry: PluginEntry):
+    """Load the owning package's role, Skills and tools without invoking a model or tool."""
+    root, spec = entry.root, entry.manifest
+    try:
+        prompt = (load_plugin_prompt(root, spec) or "").strip()
+        if not prompt:
+            raise ValueError("Empty prompt")
+    except (OSError, ValueError):
+        raise ManifestResourceError("Cannot read a nonempty plugin system_prompt_file") from None
+    prompt, used_absolute_path = _render_manifest_prompt(prompt, runtime, spec.id)
+    try:
+        skills = compile_skill_sources(root, spec.skills, label=spec.id)
+    except (OSError, ValueError):
+        raise ManifestResourceError("Invalid plugin Skill declarations") from None
+    try:
+        tools = collect_tools(root, spec, PythonLoader(), {})
+    except Exception:
+        raise ManifestResourceError("Cannot load the declared plugin tools") from None
+    return prompt, skills, tools, used_absolute_path
+
+
+def _build_manifest_entry(
+    runtime, entry, *, checkpointer, session, context, workspaces, extension_revision
+):
+    prompt, skills, tools, used_absolute_path = load_manifest_resources(runtime, entry)
+    backend = build_filesystem_backend(runtime, session, inherit_env=False)
+    filesystem_prompt = render_filesystem_prompt(outputs=session.outputs, workspaces=workspaces)
+    if used_absolute_path:
+        filesystem_prompt += (
+            "\n\nA copy of a finished deliverable may go outside the session output directory "
+            "only when the Agent role above explicitly gives a configured absolute path from its "
+            "instance parameters as the delivery destination. Keep the original and all working "
+            "files in the session output directory. User-provided paths remain subject to the "
+            "session output rules."
+        )
+    middleware = (
+        [VersionedSkillsMiddleware(backend=backend, sources=skills, revision=extension_revision)]
+        if extension_revision is not None
+        else []
+    )
+    runnable = create_deep_agent(
+        name=entry.manifest.id,
+        model=context.get_model(),
+        system_prompt=f"{prompt}\n\n{filesystem_prompt}",
+        skills=skills,
+        tools=tools,
+        backend=backend,
+        context_schema=AgentContext,
+        middleware=middleware,
+    )
+    return build_entry_graph(
+        runnable,
+        entry=entry.manifest.id,
+        checkpointer=checkpointer,
+        session=session,
+        context=context,
+        loop_detection=runtime.settings.dataagent.loop_detection,
+    )
+
+
+def _build_compiled_entry(runtime, subagents, *, checkpointer, session, context):
     """Resolve ``dataagent.entry`` and mount it with ``build_entry_graph``."""
     entry = runtime.settings.dataagent.entry
-    kwargs = load_extensions(
-        runtime,
-        mcp_tools=mcp_tools,
-        semantic_client=context.semantic_client,
-        model_resolver=context.get_model,
-        outputs_dir=session.outputs,
-        context=context,
-    )
     try:
         runnable = next(
             child["runnable"]
-            for child in kwargs["subagents"]
+            for child in subagents
             if child.get("name") == entry and "runnable" in child
         )
     except StopIteration:
@@ -238,7 +362,9 @@ def build_graph(
     if context.session != session:
         raise ValueError("Agent context and filesystem must refer to the same session")
     settings = runtime.settings
-    check_agent_configuration(runtime, semantic_client=context.semantic_client, mcp_tools=mcp_tools)
+    declarations = check_agent_configuration(
+        runtime, semantic_client=context.semantic_client, mcp_tools=mcp_tools
+    )
     if explicit_session is not None:
         expected = runtime.paths.for_session(session.root.name)
         if session.root != expected.root:
@@ -255,13 +381,16 @@ def build_graph(
     )
     if context.session != session:
         context = context.for_session(session)
-    if settings.dataagent.entry:
-        return _build_compiled_entry(
+    entry = runtime.plugin_entry
+    if entry is not None and entry.kind == "manifest":
+        return _build_manifest_entry(
             runtime,
+            entry,
             checkpointer=checkpointer,
             session=session,
             context=context,
-            mcp_tools=mcp_tools,
+            workspaces=workspaces,
+            extension_revision=extension_revision,
         )
     kwargs = load_extensions(
         runtime,
@@ -270,7 +399,16 @@ def build_graph(
         model_resolver=context.get_model,
         context=context,
         outputs_dir=session.outputs,
+        declarations=declarations,
     )
+    if settings.dataagent.entry:
+        return _build_compiled_entry(
+            runtime,
+            kwargs["subagents"],
+            checkpointer=checkpointer,
+            session=session,
+            context=context,
+        )
     backend = build_filesystem_backend(runtime, session)
     filesystem_prompt = render_filesystem_prompt(outputs=session.outputs, workspaces=workspaces)
     limits = settings.dataagent.limits

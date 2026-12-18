@@ -487,9 +487,19 @@ def test_serve_a2a_defaults_to_configured_listen_address(runtime, monkeypatch):
     monkeypatch.setattr(a2a_server, "run_a2a_server", lambda rt, **kw: seen.update(kw))
 
     cli.serve_a2a(configured, cli._parser().parse_args(["serve-a2a"]))
-    assert seen == {"host": "127.0.0.1", "port": 8801, "auth_token": "env-token"}
+    assert seen == {
+        "host": "127.0.0.1",
+        "port": 8801,
+        "auth_token": "env-token",
+        "home_locked": True,
+    }
     cli.serve_a2a(
         configured,
         cli._parser().parse_args(["serve-a2a", "--port", "9000", "--auth-token", "cli-token"]),
     )
-    assert seen == {"host": "127.0.0.1", "port": 9000, "auth_token": "cli-token"}
+    assert seen == {
+        "host": "127.0.0.1",
+        "port": 9000,
+        "auth_token": "cli-token",
+        "home_locked": True,
+    }
