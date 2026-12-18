@@ -28,7 +28,9 @@ def collect_tools(
     spec: PluginSpec,
     loader: PythonLoader,
     tool_registry: dict[str, BaseTool],
-) -> None:
+) -> list[BaseTool]:
+    """Populate the tool registry and return only tools exposed at the root."""
+    root_tools = []
     for local_id, entry in spec.tools.items():
         if not re.fullmatch(NAME_PATTERN, local_id):
             raise ValueError(f"Invalid local tool ID: {local_id}")
@@ -37,7 +39,11 @@ def collect_tools(
             raise ValueError(f"Duplicate tool: {canonical}")
         loaded = loader.load(root, entry.entrypoint)
         instance = loaded if isinstance(loaded, BaseTool) else tool(loaded)
-        tool_registry[canonical] = instance.model_copy(update={"name": canonical})
+        registered = instance.model_copy(update={"name": canonical})
+        tool_registry[canonical] = registered
+        if entry.scope != "subagents":
+            root_tools.append(registered)
+    return root_tools
 
 
 def resolve_tool_refs(

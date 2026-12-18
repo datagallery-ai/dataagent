@@ -4,13 +4,16 @@ import socket
 import subprocess
 import sys
 import threading
+import time
+from contextlib import contextmanager
 from uuid import uuid4
 
+import httpx
 import pytest
 from process_helpers import stop_child, wait_ready
 
 from dataagent.cli import _listen, _parser, _prepare, check_port, runtime_url
-from dataagent.server.sessions import workspace_lock
+from dataagent.server.sessions import home_lock, workspace_lock
 
 
 def open_listener():
@@ -87,6 +90,28 @@ def test_workspace_lock_is_live_os_lock_not_stale_file(tmp_path):
         pass
 
 
+def test_workspace_lock_refuses_redirected_file(tmp_path):
+    state_dir = tmp_path / "runtime"
+    state_dir.mkdir()
+    target = tmp_path / "other"
+    target.write_bytes(b"unchanged")
+    (state_dir / "backend.lock").symlink_to(target)
+    with pytest.raises(ValueError, match="symlinks"), workspace_lock(state_dir):
+        pass
+    assert target.read_bytes() == b"unchanged"
+
+
+def test_linked_runtime_does_not_allow_redirecting_the_lock_file(tmp_path):
+    state = tmp_path / "external-state"
+    state.mkdir()
+    (tmp_path / "runtime").symlink_to(state, target_is_directory=True)
+    target = tmp_path / "other"
+    (state / "backend.lock").symlink_to(target)
+    with pytest.raises(ValueError, match="symlinks"), home_lock(tmp_path):
+        pass
+    assert not target.exists()
+
+
 def test_real_backend_ready_and_graceful_cleanup(tmp_path):
     path, port = config_file(tmp_path)
     identity = str(uuid4())
@@ -128,6 +153,185 @@ def test_real_backend_ready_and_graceful_cleanup(tmp_path):
     check_port("127.0.0.1", port)
     with workspace_lock(tmp_path / "home/runtime"):
         pass
+
+
+@contextmanager
+def rest_process(home, command, *arguments):
+    with subprocess.Popen(
+        [sys.executable, "-m", "dataagent", command, *arguments],
+        env={
+            **os.environ,
+            "DATAAGENT_HOME": str(home),
+            "DATAAGENT_INSTANCE_ID": str(uuid4()),
+        },
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    ) as process:
+        try:
+            yield process
+        finally:
+            stop_child(process, process_group=True)
+
+
+def rest_status(command, port):
+    path = {
+        "runtime": "/api/v1/runtime/ready",
+        "serve": "/ready",
+        "serve-a2a": "/.well-known/agent-card.json",
+    }[command]
+    return httpx.get(f"http://127.0.0.1:{port}{path}", trust_env=False, timeout=0.5)
+
+
+def wait_rest(process, command, port):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            pytest.fail(f"{command} exited before ready: {process.stderr.read()}")
+        try:
+            if rest_status(command, port).status_code == 200:
+                return
+        except httpx.TransportError:
+            pass
+        time.sleep(0.05)
+    pytest.fail(f"{command} did not become ready")
+
+
+@pytest.mark.parametrize("command", ["serve", "serve-a2a"])
+def test_single_agent_locks_linked_runtime_directory(tmp_path, command):
+    state = tmp_path / "external-state"
+    state.mkdir()
+    (tmp_path / "runtime").symlink_to(state, target_is_directory=True)
+    _, port = config_file(tmp_path)
+    with rest_process(tmp_path, command) as process:
+        wait_rest(process, command, port)
+        assert (state / "backend.lock").is_file()
+        with pytest.raises(RuntimeError, match="occupied"), workspace_lock(state):
+            pass
+    with workspace_lock(state):
+        pass
+
+
+def test_runtime_rejects_linked_state_before_creating_lock(tmp_path):
+    state = tmp_path / "external-state"
+    state.mkdir()
+    (tmp_path / "runtime").symlink_to(state, target_is_directory=True)
+    config_file(tmp_path)
+    with rest_process(tmp_path, "runtime") as process:
+        assert process.wait(timeout=15) != 0
+        assert "symlinks" in process.stderr.read()
+    assert not (state / "backend.lock").exists()
+    assert not (state / "multi-agent").exists()
+
+
+@pytest.mark.parametrize("first", ["serve", "serve-a2a", "runtime"])
+def test_backends_conflict_in_same_home(tmp_path, first):
+    home = tmp_path / "home"
+    home.mkdir()
+    alias = tmp_path / "home-alias"
+    alias.symlink_to(home, target_is_directory=True)
+    overrides = tmp_path / "override"
+    overrides.mkdir()
+    with (
+        open_listener() as runtime_socket,
+        open_listener() as serve_socket,
+        open_listener() as a2a_socket,
+    ):
+        home_config, runtime_port = config_file(home, runtime_socket)
+        serve_config, serve_port = config_file(overrides, serve_socket)
+        a2a_port = a2a_socket.getsockname()[1]
+    ports = {"runtime": runtime_port, "serve": serve_port, "serve-a2a": a2a_port}
+    arguments = {
+        "runtime": [],
+        "serve": ["--config", str(serve_config)],
+        "serve-a2a": ["--port", str(a2a_port)],
+    }
+    first_args = [*arguments[first], "--reload"] if first == "serve" else arguments[first]
+    with rest_process(home, first, *first_args) as running:
+        wait_rest(running, first, ports[first])
+        assert list((home / "runtime").rglob("*.lock")) == [home / "runtime/backend.lock"]
+        for second, args in arguments.items():
+            second_args = [*args, "--stdio-ready"] if second == "serve" else args
+            with rest_process(alias, second, *second_args) as rejected:
+                assert rejected.wait(timeout=15) != 0
+                diagnostic = rejected.stderr.read()
+                assert str(home) in diagnostic and "is occupied" in diagnostic
+                assert '"type": "ready"' not in rejected.stdout.read()
+        assert rest_status(first, ports[first]).status_code == 200
+    assert home_config.is_file()
+    with rest_process(home, "runtime") as retry:
+        wait_rest(retry, "runtime", runtime_port)
+
+
+@pytest.mark.parametrize("first,second", [("serve", "runtime"), ("runtime", "serve")])
+def test_rest_commands_conflict_on_port_then_coexist(tmp_path, first, second):
+    first_home, second_home = tmp_path / "first", tmp_path / "second"
+    first_home.mkdir()
+    second_home.mkdir()
+    config, port = config_file(first_home)
+    second_config = second_home / "config.yaml"
+    second_config.write_bytes(config.read_bytes())
+    with rest_process(first_home, first) as running:
+        wait_rest(running, first, port)
+        with rest_process(second_home, second) as rejected:
+            assert rejected.wait(timeout=15) != 0
+            assert f"Port 127.0.0.1:{port} is occupied" in rejected.stderr.read()
+        _, next_port = config_file(second_home)
+        assert next_port != port
+        with rest_process(second_home, second) as retry:
+            wait_rest(retry, second, next_port)
+            assert rest_status(first, port).status_code == 200
+
+
+def test_concurrent_runtime_and_serve_startups_have_one_home_owner(tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    with open_listener() as runtime_socket, open_listener() as serve_socket:
+        config, runtime_port = config_file(tmp_path, runtime_socket)
+        override, serve_port = config_file(other, serve_socket)
+    with (
+        rest_process(tmp_path, "runtime") as runtime,
+        rest_process(tmp_path, "serve", "--config", str(override)) as serve,
+    ):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and serve.poll() is None and runtime.poll() is None:
+            time.sleep(0.05)
+        if runtime.poll() is not None:
+            rejected, accepted, command, port = runtime, serve, "serve", serve_port
+        else:
+            rejected, accepted, command, port = serve, runtime, "runtime", runtime_port
+        assert rejected.poll() not in (None, 0)
+        assert "is occupied" in rejected.stderr.read()
+        wait_rest(accepted, command, port)
+    assert config.is_file()
+
+
+def test_backends_coexist_in_separate_homes(tmp_path):
+    a2a_home, serve_home = tmp_path / "a2a", tmp_path / "serve"
+    a2a_home.mkdir()
+    serve_home.mkdir()
+    with (
+        open_listener() as runtime_socket,
+        open_listener() as a2a_socket,
+        open_listener() as serve_socket,
+    ):
+        _, runtime_port = config_file(tmp_path, runtime_socket)
+        _, a2a_port = config_file(a2a_home, a2a_socket)
+        _, serve_port = config_file(serve_home, serve_socket)
+    with (
+        rest_process(tmp_path, "runtime") as runtime,
+        rest_process(a2a_home, "serve-a2a") as a2a,
+        rest_process(serve_home, "serve") as serve,
+    ):
+        wait_rest(runtime, "runtime", runtime_port)
+        wait_rest(a2a, "serve-a2a", a2a_port)
+        wait_rest(serve, "serve", serve_port)
+        runtime_card = httpx.get(
+            f"http://127.0.0.1:{runtime_port}/.well-known/agent-card.json", trust_env=False
+        )
+        assert runtime_card.status_code == 404
 
 
 def _run_serve(tmp_path, *args):

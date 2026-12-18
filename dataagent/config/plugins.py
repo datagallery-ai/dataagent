@@ -2,9 +2,9 @@
 
 from pathlib import Path
 
-from dataagent.config.declarations import PluginSpec
+from dataagent.config.declarations import PluginSpec, SubAgentSpec
 from dataagent.config.settings import PluginSettings
-from dataagent.config.strict_yaml import read_yaml
+from dataagent.config.strict_yaml import check_yaml_path, read_yaml
 
 
 def contained_path(root: Path, relative: str) -> Path:
@@ -49,3 +49,20 @@ def resolve_plugins(settings: PluginSettings, plugin_roots=()) -> list[tuple[Pat
     for plugin_id in settings.enabled:
         visit(plugin_id)
     return selected
+
+
+def load_declared_subagents(root: Path, spec: PluginSpec) -> list[SubAgentSpec]:
+    """Read SubAgent declarations. Does not import factories or compile tools."""
+    declared = []
+    for relative in spec.subagents:
+        check_yaml_path(Path(relative))
+        child = SubAgentSpec.model_validate(read_yaml(contained_path(root, relative)))
+        if child.description_file:
+            text = contained_path(root, child.description_file).read_text(encoding="utf-8").strip()
+            if not text:
+                raise ValueError(
+                    f"SubAgent {child.name!r} description_file is empty: {child.description_file}"
+                )
+            child = child.model_copy(update={"description": text})
+        declared.append(child)
+    return declared

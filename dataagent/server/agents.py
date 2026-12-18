@@ -1,20 +1,81 @@
-"""Bounded per-session AgentKit handles, refreshed atomically before a new run (never mid-run)."""
+"""Agent resources and bounded per-session handles shared by the HTTP hosts."""
 
 import asyncio
 import logging
 from collections import OrderedDict
+from contextlib import AsyncExitStack, asynccontextmanager
+
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from dataagent import (
+    PreparedRuntime,
+    SemanticServiceClient,
     create_agent,
     load_mcp_tools,
     safe_error,
 )
 from dataagent.host import (
+    InstanceConfigError,
+    check_agent_configuration,
     diagnostic_traceback,
     extension_revision,
     refresh_extensions,
     register_log_secrets,
 )
+
+
+@asynccontextmanager
+async def open_session_agents(
+    runtime: PreparedRuntime, *, model=None, for_registration: bool = False
+):
+    """Open one Agent's dependencies, checkpointer and session graph cache."""
+    if for_registration:
+        register_log_secrets(runtime.redaction_secrets)
+    async with AsyncExitStack() as resources:
+        try:
+            semantic_client = (
+                SemanticServiceClient.from_settings(runtime.settings.semantic)
+                if runtime.settings.semantic is not None
+                else None
+            )
+            if semantic_client is not None:
+                resources.push_async_callback(asyncio.to_thread, semantic_client.close)
+            mcp_tools = await load_mcp_tools(runtime)
+            if for_registration:
+                await asyncio.to_thread(
+                    check_agent_configuration,
+                    runtime,
+                    semantic_client=semantic_client,
+                    mcp_tools=mcp_tools,
+                )
+        except InstanceConfigError:
+            raise
+        except Exception:
+            if not for_registration:
+                raise
+            # A plugin or transport exception could contain submitted credentials.
+            raise InstanceConfigError(
+                "Could not prepare the declared instance dependencies or tools"
+            ) from None
+        if for_registration:
+            await asyncio.to_thread(runtime.paths.prepare_state_dir)
+        saver = await resources.enter_async_context(
+            AsyncSqliteSaver.from_conn_string(str(runtime.paths.checkpoint_db))
+        )
+        await saver.setup()
+        if for_registration:
+            # A deleted instance keeps its committed checkpoints in one unchanged file.
+            async with saver.conn.execute("PRAGMA journal_mode=DELETE") as cursor:
+                await cursor.fetchone()
+        agents = SessionAgents(
+            runtime,
+            checkpointer=saver,
+            model=model,
+            mcp_tools=mcp_tools,
+            semantic_client=semantic_client,
+        )
+        resources.callback(agents.cache.clear)
+        yield agents
 
 
 class ExtensionReloadError(RuntimeError):

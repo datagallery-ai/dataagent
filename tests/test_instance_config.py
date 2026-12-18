@@ -1,0 +1,392 @@
+import pytest
+
+from dataagent import LaunchOptions, cli, prepare_runtime
+from dataagent.bootstrap.discovery import extension_revision
+from dataagent.bootstrap.startup import refresh_extensions
+from dataagent.host import InstanceConfigError, parse_instance_config
+
+YAML = """agentId: alpha
+models:
+  primary: {name: test, base_url: 'http://localhost', api_key: test}
+"""
+REGISTERED = YAML + "dataagent: {entry: worker}\n"
+AUTOMATIC = YAML.split("\n", 1)[1]
+
+
+def prepare(content, home, *, user_id="default", agent_id=None):
+    config = parse_instance_config(content)
+    return config.prepare(config.agent_id or agent_id, host_home=home, user_id=user_id)
+
+
+def test_empty_runtime_skips_default_preparation(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATAAGENT_HOME", str(tmp_path))
+    env_file = tmp_path / "chosen.env"
+    env_file.write_text("RUNTIME_PORT=9011\n")
+    (tmp_path / "config.yaml").write_text('server: {port: "$env{RUNTIME_PORT}"}\n')
+    monkeypatch.setattr(cli, "_prepare", lambda args: pytest.fail("prepared implicit agent"))
+    calls = []
+    monkeypatch.setattr(cli, "run_runtime", lambda *args, **kw: calls.append((args, kw)) or 0)
+    args = ["runtime", "--user", "alice", "--env-file", str(env_file)]
+    assert cli.main(args) == 0
+    assert calls == [
+        (
+            ("127.0.0.1", 9011),
+            {
+                "host_home": tmp_path,
+                "user_id": "alice",
+                "env_file": env_file,
+            },
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["serve", "--multi-agent"],
+        ["runtime", "--reload"],
+        ["runtime", "--config", "instance.yaml"],
+        ["runtime", "--session", "some-thread"],
+        ["runtime", "--stdio-ready"],
+    ],
+)
+def test_runtime_and_serve_only_accept_their_own_options(args, monkeypatch):
+    monkeypatch.setattr(cli, "serve", lambda *args, **kw: pytest.fail("accepted old option"))
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(args)
+
+
+def test_registration_refresh_keeps_yaml_and_ignores_home_extensions(tmp_path):
+    (tmp_path / ".mcp.yaml").write_text("invalid")
+    (tmp_path / "config.yaml").write_text("invalid")
+    (tmp_path / "input").mkdir()
+    content = YAML + "dataagent: {entry: worker, input_workspaces: [{name: docs, path: input}]}\n"
+    runtime = prepare(content, tmp_path, user_id="alice")
+    assert parse_instance_config(content) == parse_instance_config("# resubmitted\n" + content)
+    assert runtime.paths.workspaces[0].path == tmp_path / "input"
+    assert runtime.extensions.skill_sources == ()
+    assert runtime.extensions.mcp_servers == {}
+    refreshed = refresh_extensions(runtime)
+    assert refreshed.model_name == "test" and refreshed.extensions == runtime.extensions
+
+
+@pytest.mark.parametrize("entry", ["", "dataagent: {entry: null}\n"])
+def test_ordinary_registration_shares_serve_home_extensions(tmp_path, entry):
+    home = tmp_path / "home"
+    skill = home / "skills/notes/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: notes\ndescription: Test skill\n---\nUse these notes.\n")
+    mcp = home / ".mcp.yaml"
+    mcp.write_text("mcpServers: {local: {command: ./serve-mcp}}\n")
+    home_config = home / "config.yaml"
+    home_config.write_text("not a valid product config")
+    source = tmp_path / "serve.yaml"
+    source.write_text(AUTOMATIC + entry)
+
+    served = prepare_runtime(LaunchOptions(config=source))
+    registered = prepare(AUTOMATIC + entry, home, agent_id="instance-a")
+    assert registered.plugin_entry is None
+    assert registered.settings == served.settings
+    assert registered.extensions == served.extensions
+    assert registered.extensions.skill_sources == ((str(home / "skills"), "User"),)
+    connection = registered.extensions.mcp_servers["mcp__user__local"]
+    assert connection["command"] == str(home / "serve-mcp")
+    assert all(item.path != home_config for item in registered.report.configs)
+
+    revision = extension_revision(registered)
+    home_config.write_text("still invalid")
+    assert extension_revision(registered) == revision
+
+    skill.unlink()
+    assert extension_revision(registered) != revision
+    refreshed = refresh_extensions(registered)
+    assert refreshed.extensions.skill_sources == ()
+    assert refreshed.extensions == refresh_extensions(served).extensions
+
+    revision = extension_revision(refreshed)
+    mcp.write_text("mcpServers: {local: {command: ./updated-mcp}}\n")
+    assert extension_revision(refreshed) != revision
+    refreshed = refresh_extensions(refreshed)
+    assert refreshed.extensions.mcp_servers["mcp__user__local"]["command"] == str(
+        home / "updated-mcp"
+    )
+    assert refreshed.extensions == refresh_extensions(served).extensions
+    assert refreshed.paths == registered.paths
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        REGISTERED + "plugins: {paths: [/tmp/injected]}",
+        YAML
+        + "dataagent: {entry: worker, hooks: [{event: before_agent, entrypoint: 'hook.py:run'}]}",
+        REGISTERED + "plugins: {config: {example: {run_hooks: {before_run: []}}}}",
+    ],
+)
+def test_registration_requires_preinstalled_extensions(tmp_path, content):
+    with pytest.raises(ValueError, match="preinstalled"):
+        prepare(content, tmp_path)
+
+
+@pytest.mark.parametrize("kind", ["named", "compiled", "manifest"])
+def test_home_only_changes_do_not_refresh_independent_agent(tmp_path, kind):
+    owner = "package" if kind == "named" else "worker"
+    package = tmp_path / "plugins" / owner
+    package.mkdir(parents=True)
+    manifest = package / ".plugin.yaml"
+    if kind == "manifest":
+        manifest.write_text(f"id: {owner}\nsystem_prompt_file: role.md\n")
+        (package / "role.md").write_text("An independent role.")
+    else:
+        manifest.write_text(f"id: {owner}\nsubagents: [entry.yaml]\n")
+        (package / "entry.yaml").write_text(
+            "kind: compiled\nname: worker\ndescription: Test\nentrypoint: agent.py:build\n"
+        )
+    content = REGISTERED if kind == "named" else AUTOMATIC + "dataagent: {entry: worker}\n"
+    content += f"plugins: {{enabled: [{owner}]}}\n"
+    skill = tmp_path / "skills/notes/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: notes\ndescription: Test skill\n---\nUse these notes.\n")
+    (tmp_path / ".mcp.yaml").write_text("invalid")
+
+    runtime = prepare(content, tmp_path, agent_id="instance-a")
+    assert runtime.settings.dataagent.entry == "worker"
+    assert runtime.extensions.skill_sources == ()
+    assert runtime.extensions.mcp_servers == {}
+    first = extension_revision(runtime)
+    (tmp_path / ".mcp.yaml").write_text("mcpServers: {local: {command: ./serve-mcp}}\n")
+    skill.unlink()
+    (tmp_path / "config.yaml").write_text("invalid")
+    assert extension_revision(runtime) == first
+    assert refresh_extensions(runtime).extensions == runtime.extensions
+
+
+def test_reload_rebuilds_ordinary_serve(monkeypatch):
+    import json
+
+    import dataagent.server.app as app
+
+    argv = ["serve", "--user", "alice", "--env-file", "chosen.env", "--reload"]
+    monkeypatch.setenv("DATAAGENT_SERVE_ARGV", json.dumps(argv))
+    monkeypatch.setenv("DATAAGENT_INSTANCE_ID", "serve-reload-test")
+    monkeypatch.setattr(cli, "configure_logging", lambda *args: None)
+    prepared = object()
+
+    def prepare(options):
+        assert (options.command, options.user, options.env_file) == ("serve", "alice", "chosen.env")
+        return prepared
+
+    monkeypatch.setattr(cli, "_prepare", prepare)
+    monkeypatch.setattr(
+        app,
+        "create_app",
+        lambda runtime, *, instance_id, home_locked: (runtime, instance_id, home_locked),
+    )
+    assert cli.reload_app() == (prepared, "serve-reload-test", True)
+
+
+@pytest.mark.parametrize(
+    "agent", ["", "dataagent: {}", "dataagent: {entry: null}", "dataagent: {entry: '   '}"]
+)
+def test_registration_requires_explicit_entry(tmp_path, agent):
+    with pytest.raises(InstanceConfigError, match="entry"):
+        prepare(YAML + agent, tmp_path)
+
+
+def test_registration_rejects_managed_role(tmp_path):
+    with pytest.raises(InstanceConfigError):
+        prepare(YAML + "dataagent: {entry: worker, role: {}}", tmp_path)
+
+
+@pytest.mark.parametrize(
+    "resources",
+    [
+        "system_prompt_file: private-marker",
+        "skills: [private-marker]",
+        "tools: {private-marker: {entrypoint: 'private-marker.py:tool'}}",
+    ],
+)
+def test_registration_rejects_submitted_root_resources(tmp_path, resources):
+    with pytest.raises(InstanceConfigError, match="preinstalled plugin") as exc:
+        prepare(AUTOMATIC + f"dataagent: {{{resources}}}", tmp_path, agent_id="instance-a")
+    assert "private-marker" not in str(exc.value)
+
+
+def test_registration_accepts_legacy_empty_root_resource_fields(tmp_path):
+    content = AUTOMATIC + "dataagent: {system_prompt_file: null, skills: [], tools: {}}"
+    config = parse_instance_config(content)
+    runtime = config.prepare("instance-a", host_home=tmp_path, user_id="default")
+    assert runtime.settings.dataagent.entry is None
+    assert config.raw["dataagent"] == {"system_prompt_file": None, "skills": [], "tools": {}}
+
+
+@pytest.mark.parametrize("content", [AUTOMATIC, REGISTERED])
+def test_registration_accepts_serve_listener_settings_with_timeout(tmp_path, content):
+    content += "server: {host: '[::1]', port: 9900, run_timeout_seconds: 42}\n"
+    settings = prepare(content, tmp_path, agent_id="instance-a").settings.server
+    assert (settings.host, settings.port, settings.run_timeout_seconds) == ("::1", 9900, 42)
+
+
+@pytest.mark.parametrize(
+    "content,field",
+    [
+        (REGISTERED + "plugins: {enabled: [private-marker]}", "plugins"),
+        (REGISTERED + "private-marker: 1", "configuration"),
+        (REGISTERED.replace("api_key: test", "api_key: {private-marker: 3}"), "api_key"),
+        (REGISTERED + "server: {host: 'private-marker /path'}", "server.host"),
+        (REGISTERED + "server: {port: 65536}", "server.port"),
+        (REGISTERED + "server: {run_timeout_seconds: 0}", "server.run_timeout_seconds"),
+        (
+            YAML
+            + "dataagent: {entry: worker, input_workspaces: [{name: data, path: private-marker}]}",
+            "input_workspaces",
+        ),
+        (YAML + "private-marker: [", "registration"),
+        (YAML + "1: private-marker", "registration"),
+    ],
+)
+def test_invalid_registration_only_reports_safe_field_names(tmp_path, content, field):
+    with pytest.raises(InstanceConfigError) as exc:
+        prepare(content, tmp_path)
+    assert field in str(exc.value)
+    assert "private-marker" not in str(exc.value)
+
+
+def test_installed_plugins_survive_refresh_without_home_skills(tmp_path):
+    (tmp_path / "skills").write_text("invalid and unrelated")
+    plugin = tmp_path / "plugins" / "echo"
+    plugin.mkdir(parents=True)
+    manifest = plugin / ".plugin.yaml"
+    manifest.write_text("id: echo\nparams: {version: 1}")
+    content = REGISTERED + "plugins: {enabled: [echo]}"
+    runtime = prepare(content, tmp_path)
+    assert runtime.settings.plugins.config["echo"]["version"] == 1
+    manifest.write_text("id: echo\nparams: {version: 2}")
+    assert refresh_extensions(runtime).settings.plugins.config["echo"]["version"] == 2
+
+
+def test_plugin_entry_owner_checked_when_extensions_refresh(tmp_path):
+    content = REGISTERED.split("\n", 1)[1] + "plugins: {enabled: [worker]}\n"
+    package = tmp_path / "plugins/worker"
+    package.mkdir(parents=True)
+    (package / ".plugin.yaml").write_text("id: worker\nsubagents: [entry.yaml]\n")
+    declaration = "kind: compiled\nname: worker\ndescription: Test\nentrypoint: agent.py:build\n"
+    (package / "entry.yaml").write_text(declaration)
+    runtime = prepare(content, tmp_path, agent_id="instance-a")
+    assert runtime.settings.dataagent.entry == "worker"
+
+    dependency = tmp_path / "plugins/dependency"
+    dependency.mkdir()
+    (dependency / ".plugin.yaml").write_text("id: dependency\nsubagents: [entry.yaml]\n")
+    (dependency / "entry.yaml").write_text(declaration)
+    (package / ".plugin.yaml").write_text("id: worker\nrequires: [dependency]\n")
+    with pytest.raises(InstanceConfigError, match="own same-name compiled entry"):
+        refresh_extensions(runtime)
+
+    (package / ".plugin.yaml").write_text("id: worker\nsystem_prompt_file: role.md\n")
+    (package / "role.md").write_text("A manifest role.")
+    with pytest.raises(ValueError, match="cannot change its plugin entry kind"):
+        refresh_extensions(runtime)
+
+    manifest_runtime = prepare(content, tmp_path, agent_id="instance-b")
+    (package / ".plugin.yaml").write_text("id: worker\nsubagents: [entry.yaml]\n")
+    with pytest.raises(ValueError, match="cannot change its plugin entry kind"):
+        refresh_extensions(manifest_runtime)
+
+
+def test_environment_refresh_cannot_change_owner_to_another_manifest(tmp_path, monkeypatch):
+    for owner in ("first", "second"):
+        package = tmp_path / "plugins" / owner
+        package.mkdir(parents=True)
+        (package / ".plugin.yaml").write_text(f"id: {owner}\nsystem_prompt_file: role.md\n")
+        (package / "role.md").write_text("Independent role.")
+    content = YAML.split("\n", 1)[1] + (
+        'dataagent: {entry: "$env{TEST_ENTRY_OWNER}"}\n'
+        'plugins: {enabled: ["$env{TEST_ENTRY_OWNER}"]}\n'
+    )
+    monkeypatch.setenv("TEST_ENTRY_OWNER", "first")
+    runtime = prepare(content, tmp_path, agent_id="instance")
+    assert runtime.plugin_entry.manifest.id == "first"
+    monkeypatch.setenv("TEST_ENTRY_OWNER", "second")
+    with pytest.raises(ValueError, match="cannot change its plugin entry owner"):
+        refresh_extensions(runtime)
+
+
+def test_serve_explicit_config_preserves_config_relative_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATAAGENT_HOME", str(tmp_path / "home"))
+    config_dir = tmp_path / "configs"
+    (config_dir / "inputs").mkdir(parents=True)
+    config = config_dir / "default.yaml"
+    config.write_text(
+        YAML.split("\n", 1)[1]
+        + "server: {host: localhost, port: 9012}\n"
+        + "dataagent: {input_workspaces: [{name: inputs, path: inputs}]}"
+    )
+    calls = []
+    monkeypatch.setattr(cli, "serve", lambda *args, **kw: calls.append((args, kw)) or 0)
+    assert cli.main(["serve", "--config", str(config)]) == 0
+    (runtime, host, port), options = calls.pop()
+    assert (host, port) == ("localhost", 9012)
+    assert runtime.settings.dataagent.entry is None
+    assert runtime.paths.agent_id is None
+    assert runtime.paths.workspaces[0].path == config_dir / "inputs"
+    assert runtime.paths.home == tmp_path / "home"
+    assert options == {"stdio_ready": False}
+
+
+def test_empty_host_rejects_invalid_user(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATAAGENT_HOME", str(tmp_path))
+    monkeypatch.setattr(cli, "run_runtime", lambda *args, **kw: pytest.fail("accepted user"))
+    assert cli.main(["runtime", "--user", "../alice"]) == 1
+
+
+def test_cli_keeps_single_and_multi_agent_sessions_separate(tmp_path, monkeypatch):
+    config = tmp_path / "default.yaml"
+    config.write_text(YAML.split("\n", 1)[1])
+    runtime = prepare_runtime(LaunchOptions(config=config))
+    paths = runtime.paths.for_instance("dataagent")
+    runtime.paths.open_session("standalone", create=True)
+    paths.open_session("default-thread", create=True)
+    runtime.paths.for_instance("worker").open_session("worker-thread", create=True)
+    monkeypatch.setattr(cli, "serve", lambda runtime, *args, **kw: 0 if runtime else 1)
+    assert cli.main(["serve", "--config", str(config), "--session", "standalone"]) == 0
+    assert cli.main(["serve", "--config", str(config), "--session", "default-thread"]) == 1
+    assert cli.main(["serve", "--config", str(config), "--session", "worker-thread"]) == 1
+
+
+def test_concurrent_plugin_loads_keep_sibling_imports_local(tmp_path, monkeypatch):
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import ModuleType
+
+    from dataagent.extensions.loading import PythonLoader
+
+    gate = ModuleType("_dataagent_runtime_test_gate")
+    gate.first_entered = Event()
+    gate.first_imported = Event()
+    gate.second_imported = Event()
+    monkeypatch.setitem(sys.modules, gate.__name__, gate)
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    for root in (first, second):
+        root.mkdir()
+        (root / "_dataagent_runtime_test_sibling.py").write_text(f"label = {root.name!r}")
+    (first / "entry.py").write_text(
+        "import _dataagent_runtime_test_gate as gate\n"
+        "gate.first_entered.set()\n"
+        "gate.second_imported.wait(1)\n"
+        "from _dataagent_runtime_test_sibling import label\n"
+        "gate.first_imported.set()\n"
+    )
+    (second / "entry.py").write_text(
+        "import _dataagent_runtime_test_gate as gate\n"
+        "from _dataagent_runtime_test_sibling import label\n"
+        "gate.second_imported.set()\n"
+        "gate.first_imported.wait(5)\n"
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        left = pool.submit(PythonLoader().load, first, "entry.py:label")
+        assert gate.first_entered.wait(5)
+        right = pool.submit(PythonLoader().load, second, "entry.py:label")
+        assert (left.result(timeout=5), right.result(timeout=5)) == ("first", "second")

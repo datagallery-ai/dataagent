@@ -1,13 +1,18 @@
 """A small durable session index. Conversation state belongs to LangGraph."""
 
 import asyncio
+import os
 import sqlite3
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
 import aiosqlite
+import anyio
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+from dataagent.host import checkpoint_messages, instance_checkpoint_path
 
 if sys.platform == "win32":
     import msvcrt
@@ -15,19 +20,19 @@ else:
     import fcntl
 
 
-def _acquire_workspace_lock(handle) -> None:
+def _acquire_workspace_lock(handle, occupied: str) -> None:
     if sys.platform == "win32":
         # msvcrt locks a byte range from the current offset.
         handle.seek(0)
         try:
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
-            raise RuntimeError("Another DataAgent backend owns this workspace") from None
+            raise RuntimeError(occupied) from None
         return
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        raise RuntimeError("Another DataAgent backend owns this workspace") from None
+        raise RuntimeError(occupied) from None
 
 
 def _release_workspace_lock(handle) -> None:
@@ -39,18 +44,38 @@ def _release_workspace_lock(handle) -> None:
 
 
 @contextmanager
-def workspace_lock(state_dir: Path):
-    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+def workspace_lock(state_dir: Path, *, allow_linked_dir: bool = False):
+    occupied = f"DataAgent Home {state_dir.parent} is occupied. Another DataAgent backend owns this workspace"
+    # Match RuntimePaths.resolve for single-agent hosts. Check backend.lock separately.
+    if allow_linked_dir and state_dir.is_dir():
+        state_dir = state_dir.resolve(strict=True)
     lock_path = state_dir / "backend.lock"
-    # Windows byte-range locks need an existing byte; r+b avoids append-mode seek limits.
-    if not lock_path.exists() or lock_path.stat().st_size == 0:
-        lock_path.write_bytes(b"\0")
-    with lock_path.open("r+b") as handle:
-        _acquire_workspace_lock(handle)
+    if lock_path.resolve() != lock_path.absolute():
+        raise ValueError(f"Backend lock must not follow symlinks: {lock_path}")
+    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "r+b") as handle:
+        # Windows byte-range locks need an existing byte. Never truncate a lockfile.
+        if sys.platform == "win32" and os.fstat(fd).st_size == 0:
+            try:
+                handle.write(b"\0")
+                handle.flush()
+            except PermissionError:
+                raise RuntimeError(occupied) from None
+        _acquire_workspace_lock(handle, occupied)
         try:
             yield
         finally:
             _release_workspace_lock(handle)
+
+
+def home_lock(home: Path, *, already_locked: bool = False, multi_agent: bool = False):
+    """Take the Home lock unless the CLI (including the reload supervisor) owns it."""
+    if already_locked:
+        return nullcontext()
+    home = home.resolve()
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return workspace_lock(home / "runtime", allow_linked_dir=not multi_agent)
 
 
 def pending_interactions(snapshot):
@@ -77,7 +102,8 @@ def pending_interactions(snapshot):
 
 
 class Sessions:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, multi_agent: bool = False):
+        self.multi_agent = multi_agent
         self.path = path
         self._write_lock = asyncio.Lock()
 
@@ -85,12 +111,13 @@ class Sessions:
         self.db = await aiosqlite.connect(self.path)
         self.db.row_factory = aiosqlite.Row
         try:
-            await self.db.execute("""
+            agent_column = "agent_id TEXT NOT NULL," if self.multi_agent else ""
+            await self.db.execute(f"""
                 CREATE TABLE IF NOT EXISTS sessions (
                     user_id TEXT NOT NULL, thread_id TEXT NOT NULL, title TEXT NOT NULL,
                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, status TEXT NOT NULL,
                     last_checkpoint_id TEXT, last_run_id TEXT NOT NULL,
-                    PRIMARY KEY (user_id, thread_id), UNIQUE (thread_id)
+                    {agent_column} PRIMARY KEY (user_id, thread_id), UNIQUE (thread_id)
                 )
             """)
             await self.db.execute(
@@ -124,35 +151,91 @@ class Sessions:
             row = await cursor.fetchone()
         return row["user_id"] if row else None
 
-    async def list(self, user_id: str, limit: int) -> list[dict]:
+    async def binding_agent(self, user_id: str, thread_id: str) -> str | None:
+        """Resolve an instance binding created before its first indexed turn."""
         async with self.db.execute(
-            "SELECT * FROM sessions WHERE user_id=? ORDER BY updated_at DESC, thread_id DESC LIMIT ?",
-            (user_id, limit),
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_bindings'"
+        ) as tables:
+            if not await tables.fetchone():
+                return None
+        async with self.db.execute(
+            "SELECT agent_id FROM session_bindings WHERE user_id=? AND thread_id=?",
+            (user_id, thread_id),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return row["agent_id"] if row else None
+
+    async def bound_output(self, user_id: str, thread_id: str, agent_id: str) -> Path | None:
+        async with self.db.execute(
+            "SELECT output_dir FROM session_bindings WHERE user_id=? AND thread_id=? AND agent_id=?",
+            (user_id, thread_id, agent_id),
+        ) as cursor:
+            row = await cursor.fetchone()
+            return Path(row["output_dir"]) if row else None
+
+    async def list(self, user_id: str, limit: int, *, agent_id: str | None = None) -> list[dict]:
+        where = "user_id=?"
+        params = [user_id]
+        if agent_id is not None and self.multi_agent:
+            where += " AND agent_id=?"
+            params.append(agent_id)
+        async with self.db.execute(
+            f"SELECT * FROM sessions WHERE {where} ORDER BY updated_at DESC, thread_id DESC LIMIT ?",
+            (*params, limit),
         ) as cursor:
             return [dict(row) for row in await cursor.fetchall()]
 
-    async def start(self, user_id: str, thread_id: str, run_id: str, text: str):
+    async def start(
+        self, user_id: str, thread_id: str, run_id: str, text: str, *, agent_id: str = "dataagent"
+    ):
         now = datetime.now(UTC).isoformat()
         async with self._write_lock:
             try:
                 await self.db.execute(
                     "INSERT INTO submitted_runs VALUES (?, ?)", (thread_id, run_id)
                 )
-                await self.db.execute(
-                    """
-                    INSERT INTO sessions VALUES (?, ?, ?, ?, ?, 'running', NULL, ?)
+                extra_value = ""
+                owner_check = ""
+                params = (user_id, thread_id, " ".join(text.split())[:100], now, now, run_id)
+                if self.multi_agent:
+                    async with self.db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_bindings'"
+                    ) as tables:
+                        has_bindings = await tables.fetchone()
+                    if has_bindings:
+                        async with self.db.execute(
+                            "SELECT user_id, agent_id FROM session_bindings WHERE thread_id=?",
+                            (thread_id,),
+                        ) as cursor:
+                            binding = await cursor.fetchone()
+                        if binding and tuple(binding) != (user_id, agent_id):
+                            raise ValueError(
+                                f"Session {thread_id} belongs to a different user or agent"
+                            )
+                    extra_value = ", ?"
+                    owner_check = "WHERE sessions.agent_id=excluded.agent_id"
+                    params += (agent_id,)
+                cursor = await self.db.execute(
+                    f"""
+                    INSERT INTO sessions VALUES (?, ?, ?, ?, ?, 'running', NULL, ?{extra_value})
                     ON CONFLICT(user_id, thread_id) DO UPDATE SET
                         updated_at=excluded.updated_at, status='running', last_run_id=excluded.last_run_id
-                """,
-                    (user_id, thread_id, " ".join(text.split())[:100], now, now, run_id),
+                    {owner_check}
+                    """,
+                    params,
                 )
+                if not cursor.rowcount:
+                    raise ValueError(f"Session {thread_id} belongs to a different agent")
                 await self.db.commit()
-            except sqlite3.IntegrityError:
-                await self.db.rollback()
-                raise ValueError(
-                    f"Run was already submitted or session {thread_id} does not belong to user {user_id}. "
-                    "Choose one of this user's sessions or start a new one."
-                ) from None
+            except BaseException as exc:
+                with anyio.CancelScope(shield=True):
+                    await self.db.rollback()
+                if isinstance(exc, sqlite3.IntegrityError):
+                    raise ValueError(
+                        f"Run was already submitted or session {thread_id} does not belong to user {user_id}. "
+                        "Choose one of this user's sessions or start a new one."
+                    ) from None
+                raise
 
     async def finish(
         self, user_id: str, thread_id: str, status: str, checkpoint_id: str | None = None
@@ -190,14 +273,19 @@ class SessionTurn:
     so the next turn reads the same messages the transcript shows.
     """
 
-    def __init__(self, sessions: Sessions, user_id: str, thread_id: str):
+    def __init__(
+        self, sessions: Sessions, user_id: str, thread_id: str, *, agent_id: str = "dataagent"
+    ):
+        self.agent_id = agent_id
         self.sessions = sessions
         self.user_id = user_id
         self.thread_id = thread_id
         self.status = "interrupted"
 
     async def start(self, run_id: str, text: str) -> None:
-        await self.sessions.start(self.user_id, self.thread_id, run_id, text)
+        await self.sessions.start(
+            self.user_id, self.thread_id, run_id, text, agent_id=self.agent_id
+        )
 
     async def complete(self, checkpoint_id: str) -> None:
         self.status = "completed"
@@ -245,9 +333,28 @@ def continuation_configurable(thread_id: str, row: dict | None) -> dict:
     return configurable
 
 
+class _ReadOnlyCheckpointSaver(AsyncSqliteSaver):
+    async def setup(self) -> None:
+        """The existing schema is read-only and does not need WAL or table setup."""
+
+
+async def archived_session_messages(home: Path, agent_id: str, thread_id: str, row: dict):
+    path = instance_checkpoint_path(home, agent_id)
+    if not path.is_file() and not row["last_checkpoint_id"]:
+        return []
+    # Deleted instance checkpoints cannot change. This also avoids creating sidecars
+    # when opening a checkpoint database left by a previous WAL-based runtime.
+    async with aiosqlite.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True) as db:
+        return await checkpoint_messages(
+            _ReadOnlyCheckpointSaver(db),
+            continuation_configurable(thread_id, row),
+        )
+
+
 def public_session(row: dict) -> dict:
     return {
         "threadId": row["thread_id"],
+        **({"agentId": row["agent_id"]} if "agent_id" in row else {}),
         "title": row["title"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],

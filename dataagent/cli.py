@@ -27,6 +27,8 @@ from dataagent import (
 from dataagent.host import (
     configure_logging,
     diagnostic_traceback,
+    host_home,
+    opaque_id,
     server_listen,
 )
 
@@ -92,6 +94,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     # Hidden handshake used when the TUI launches this backend.
     api.add_argument("--stdio-ready", action="store_true", help=argparse.SUPPRESS)
+    runtime = commands.add_parser("runtime", help="Host individually registered agents over REST")
+    runtime.add_argument("--user", default="default", help="Local user ID (default: default)")
+    runtime.add_argument("--env-file", help="Environment file resolved by the backend")
     a2a = commands.add_parser("serve-a2a", help="Expose this agent over the A2A 1.0 protocol")
     a2a.add_argument(
         "--config",
@@ -135,15 +140,14 @@ def _parser() -> argparse.ArgumentParser:
 
 def _prepare(args):
     try:
-        return prepare_runtime(
-            LaunchOptions(
-                config=args.config or None,
-                user_id=args.user,
-                session_id=getattr(args, "session", None),
-                env_file=args.env_file,
-                init_home=True,
-            )
+        options = LaunchOptions(
+            config=args.config or None,
+            user_id=args.user,
+            session_id=getattr(args, "session", None),
+            env_file=args.env_file,
+            init_home=True,
         )
+        return prepare_runtime(options)
     except ConfigurationLoadError as error:
         logging.getLogger("dataagent.startup").error(
             "Runtime preparation failed: %s",
@@ -183,22 +187,13 @@ def reload_app():
     args = _parser().parse_args(json.loads(raw))
     runtime = _prepare(args)
     configure_logging(runtime)
-    return create_app(runtime, instance_id=_instance_id())
+    return create_app(runtime, instance_id=_instance_id(), home_locked=True)
 
 
-def serve(
-    runtime: PreparedRuntime | None, host: str, port: int, *, stdio_ready: bool = False
-) -> int:
+def _http_server(app, host: str, port: int):
     import uvicorn
 
-    from dataagent.server.app import create_app
-
-    if stdio_ready and not os.environ.get("DATAAGENT_INSTANCE_ID"):
-        raise ValueError("A launch instance identity is required for the startup protocol")
-    check_port(host, port)
-    configure_logging(runtime)
-    app = create_app(runtime, instance_id=_instance_id())
-    server = uvicorn.Server(
+    return uvicorn.Server(
         uvicorn.Config(
             app,
             host=host,
@@ -208,6 +203,42 @@ def serve(
             timeout_graceful_shutdown=5,
         )
     )
+
+
+def run_runtime(
+    host: str,
+    port: int,
+    *,
+    host_home: Path,
+    user_id: str,
+    env_file: Path | None,
+) -> int:
+    from dataagent.server.app import create_runtime_app
+
+    check_port(host, port)
+    app = create_runtime_app(
+        host_home=host_home,
+        user_id=user_id,
+        env_file=env_file,
+        instance_id=_instance_id(),
+        home_locked=True,
+    )
+    server = _http_server(app, host, port)
+    server.run()
+    return 0 if server.started else 1
+
+
+def serve(
+    runtime: PreparedRuntime | None, host: str, port: int, *, stdio_ready: bool = False
+) -> int:
+    from dataagent.server.app import create_app
+
+    if stdio_ready and not os.environ.get("DATAAGENT_INSTANCE_ID"):
+        raise ValueError("A launch instance identity is required for the startup protocol")
+    check_port(host, port)
+    configure_logging(runtime)
+    app = create_app(runtime, instance_id=_instance_id(), home_locked=True)
+    server = _http_server(app, host, port)
     stopped = threading.Event()
 
     def announce_ready():
@@ -262,6 +293,7 @@ def serve_a2a(runtime: PreparedRuntime, args) -> int:
         host=host,
         port=port,
         auth_token=args.auth_token or runtime.a2a_auth_token,
+        home_locked=True,
     )
     return 0
 
@@ -301,20 +333,42 @@ def main(argv=None) -> int:
     if args.command == "history-sql":
         return import_module("dataagent.plugins.de-agent.scripts.history_sql").run(args)
     runtime = None
+    rest_address = None
     try:
-        runtime = _prepare(args)
-        if args.command == "serve-a2a":
-            if runtime is None:
+        from dataagent.server.sessions import home_lock
+
+        home = host_home()
+        # Lock before initialization. The reload supervisor holds it across child restarts.
+        with home_lock(home, multi_agent=args.command == "runtime"):
+            if args.command == "runtime":
+                opaque_id(args.user, "user id")
+                rest_address = _listen(None, env_file=args.env_file)
+                return run_runtime(
+                    *rest_address,
+                    host_home=home,
+                    user_id=args.user,
+                    env_file=Path(args.env_file).expanduser().resolve() if args.env_file else None,
+                )
+            runtime = _prepare(args)
+            if args.command == "serve-a2a":
+                if runtime is None:
+                    return 1
+                return serve_a2a(runtime, args)
+            if args.stdio_ready and runtime is None:
                 return 1
-            return serve_a2a(runtime, args)
-        if args.stdio_ready and runtime is None:
-            return 1
-        host, port = _listen(runtime, args.config, args.env_file)
-        if args.reload:
-            return _run_reload(argv, host, port)
-        return serve(runtime, host, port, stdio_ready=args.stdio_ready)
+            rest_address = _listen(runtime, args.config, args.env_file)
+            if args.reload:
+                return _run_reload(argv, *rest_address)
+            return serve(runtime, *rest_address, stdio_ready=args.stdio_ready)
     except KeyboardInterrupt:
         return 130
+    except SystemExit as error:
+        if rest_address is None or not error.code:
+            raise
+        logging.getLogger("dataagent.startup").error(
+            "REST listener failed to start on %s", http_origin(*rest_address)
+        )
+        return 1
     except Exception as error:
         secrets = runtime.redaction_secrets if runtime is not None else ()
         logging.getLogger("dataagent.startup").error(

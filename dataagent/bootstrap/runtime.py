@@ -4,15 +4,26 @@ PreparedRuntime groups effective settings, filesystem paths, extension locations
 report. Each has one purpose; model display and host policy values derive from settings.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from dataagent.bootstrap.config_files import ENV_REFERENCE, ConfigSource
 from dataagent.bootstrap.discovery import ExtensionLocations
 from dataagent.bootstrap.paths import RuntimePaths
+from dataagent.config.declarations import PluginSpec
 from dataagent.config.settings import Settings
 from dataagent.diagnostics.render import is_secret_name
+
+
+@dataclass(frozen=True)
+class PluginEntry:
+    """The entry selected for one instance with an explicit plugin owner."""
+
+    root: Path
+    manifest: PluginSpec = field(repr=False)
+    kind: Literal["compiled", "manifest"]
 
 
 @dataclass(frozen=True)
@@ -31,6 +42,11 @@ class PreparedRuntime:
     extensions: ExtensionLocations = field(default_factory=ExtensionLocations)
     model_environment: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
     a2a_auth_token: str | None = field(default=None, repr=False, compare=False)
+
+    plugin_entry: PluginEntry | None = None
+    refresh_registered: Callable[[], "PreparedRuntime"] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @property
     def model_name(self) -> str:

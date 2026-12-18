@@ -36,7 +36,7 @@ from dataagent.server.a2a.request_context import (
     route_path,
 )
 from dataagent.server.a2a.task_store import create_task_store
-from dataagent.server.sessions import SessionTurn, continuation_configurable
+from dataagent.server.sessions import SessionTurn, continuation_configurable, home_lock
 
 _FOREIGN_SESSION = (
     "Session {thread_id} does not belong to user {user_id}. "
@@ -353,6 +353,7 @@ def create_a2a_server(
     model=None,
     task_store: TaskStore | None = None,
     executor: AgentExecutor | None = None,
+    home_locked: bool = False,
 ) -> Starlette:
     """Build a standalone Starlette app. Tests and ``serve-a2a`` use this.
 
@@ -371,8 +372,9 @@ def create_a2a_server(
     async def lifespan(app: Starlette):
         from dataagent.server.app import conversation_lifespan
 
-        async with conversation_lifespan(app, runtime, model=model):
-            yield
+        with home_lock(runtime.paths.home, already_locked=home_locked):
+            async with conversation_lifespan(app, runtime, model=model):
+                yield
 
     middleware = [
         Middleware(
@@ -405,11 +407,14 @@ def run_a2a_server(
     host: str,
     port: int,
     auth_token: str | None = None,
+    home_locked: bool = False,
 ) -> None:
     """Serve until the process is interrupted. The caller checks the port first."""
     import uvicorn
 
-    app = create_a2a_server(runtime, host=host, port=port, auth_token=auth_token)
+    app = create_a2a_server(
+        runtime, host=host, port=port, auth_token=auth_token, home_locked=home_locked
+    )
     uvicorn.run(
         app,
         host=host,

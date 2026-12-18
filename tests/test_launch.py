@@ -146,7 +146,11 @@ def test_runtime_separates_settings_paths_extensions_and_report(tmp_path):
         "report",
         "model_environment",
         "a2a_auth_token",
+        "plugin_entry",
+        "refresh_registered",
     }
+    assert runtime.plugin_entry is None
+    assert runtime.refresh_registered is None
     assert {field.name for field in fields(runtime.report)} == {
         "configs",
         "plugin_origins",
@@ -158,15 +162,31 @@ def test_runtime_separates_settings_paths_extensions_and_report(tmp_path):
         "hooks",
         "run_hooks",
         "mcp_servers",
+        "include_home",
     }
     assert runtime.extensions.hooks == ()
     assert not runtime.extensions.run_hooks
+    assert runtime.extensions.include_home
     assert not hasattr(runtime, "sources")
     assert not hasattr(runtime, "resources")
     assert not hasattr(runtime, "provenance")
     assert not hasattr(runtime.paths, "project_dir")
     with pytest.raises(FrozenInstanceError):
         runtime.report.plugin_origins = ()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("system_prompt_file", "agent.md"),
+        ("skills", ["skills"]),
+        ("tools", {"tool": {"entrypoint": "tools.py:tool"}}),
+    ],
+)
+def test_product_configuration_uses_plugin_root_resources(tmp_path, field, value):
+    path = config(tmp_path / "explicit.yaml", {**MODEL, "dataagent": {field: value}})
+    with pytest.raises(ConfigurationLoadError, match=rf"dataagent\.{field}"):
+        prepare_runtime(LaunchOptions(config=path))
 
 
 def test_home_initialization_is_exclusive_and_non_overwriting(tmp_path):
