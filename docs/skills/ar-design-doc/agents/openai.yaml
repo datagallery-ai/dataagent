@@ -1,0 +1,4 @@
+interface:
+  display_name: "AR 设计文档"
+  short_description: "转换已有设计文档并说明润色改动，或从需求与开发材料生成 AR 设计文档"
+  default_prompt: "用 $ar-design-doc 整理我提供的材料，已有设计稿按模板转换并说明润色改动，原始需求经澄清后生成设计文档。"
