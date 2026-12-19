@@ -483,6 +483,14 @@ def _infer_golden_calliber_traits(golden_sql: str) -> dict:
     # 去重/序列拼接标志
     if re.search(r"\bdistinct\b", golden_sql, re.IGNORECASE):
         traits["has_distinct"] = True
+    # A sequence is explicitly deduplicated only when its aggregation has set
+    # semantics. ROW_NUMBER/ConcatWithRank alone merely orders and joins rows.
+    if re.search(r"\bcollect_set\s*\(", golden_sql, re.IGNORECASE):
+        traits["has_sequence_dedup"] = True
+    if re.search(r"\bcollect_list\s*\(|\bconcatwithrank\s*\(", golden_sql, re.IGNORECASE):
+        traits["has_sequence_preserve"] = True
+    # Ranking and concatenation describe ordering/serialization, not whether
+    # duplicate elements are removed. Sequence set semantics are tracked above.
     if re.search(r"row_number\s*\(\s*\)\s*over|concat\w*\s*\(", golden_sql, re.IGNORECASE):
         traits["has_row_number_or_concat"] = True
     return traits
@@ -743,7 +751,9 @@ def _extract_golden_schema_summary(golden_sql: str) -> str:
         concept = _FIELD_CONCEPT_MAP.get(key, "")
         parts.append(f"粒度：按{concept}一行" if concept else "粒度：单一主体一行")
     if traits.get("has_row_number_or_concat"):
-        parts.append("含序列类输出：通常需同对象去重并由近到远排序后再拼接")
+        parts.append("含序列类输出：按任务指定的排序依据排列后拼接；是否去重需由明确的去重语义决定")
+        if traits.get("has_sequence_dedup"):
+            parts.append("序列聚合使用集合语义，重复元素会去重")
     return "\n".join(parts)
 
 
@@ -776,7 +786,9 @@ def _build_caliber_review_reference(golden_sql: str) -> str:
         else:
             parts.append("时间口径：按任务约定的天分区读取，不做额外滚动窗口偏移")
     if traits.get("has_row_number_or_concat") and "序列类输出" not in schema:
-        parts.append("含序列拼接/排序号信号：同对象去重与由近到远排序通常需要保留")
+        parts.append(
+            "含序列拼接/排序号信号：按任务指定的排序依据排列后拼接；是否去重需由明确的去重语义决定"
+        )
     if re.search(r"\bpt_h\s*=\s*['\"]?\$hour", golden_sql, re.IGNORECASE):
         parts.append(
             "小时口径：同一天内只取任务指定的那一个小时"
@@ -1712,6 +1724,23 @@ def _answer_output_schema_programmatic(
     traits = _infer_golden_calliber_traits(golden_sql)
     agent_cols = _extract_agent_column_count(hil_question)
     golden_cols = _count_golden_output_columns(golden_sql)
+    # When an agent reports both the original metric count and a later target
+    # column count, the latter is an ambiguous correction, not permission to
+    # drop a key or change the grain. Prefer the independently parsed golden
+    # output contract and make that constraint explicit in the reply.
+    conflicting_counts = re.search(
+        r"原始需求[^。\n]{0,120}(?:包含|列出)[^0-9]{0,12}\d+[^。\n]{0,80}"
+        r"(?:希望|期望)(?:输出)?\s*\d+\s*列",
+        hil_question or "",
+    )
+    if conflicting_counts and golden_cols is not None:
+        return _with_caliber(
+            f"原始需求与后续列数反馈存在冲突。按参考输出结构应保留 {golden_cols} 列，"
+            "包括原始需求明确的全部主键列和指标列；不能因列数反馈自行删除主键、"
+            "改变聚合粒度或只保留单个主体。请按原始需求和该输出结构继续。",
+            golden_sql,
+            hil_question,
+        )
     # 1) 列数对比（agent 明说了列数且 golden 列数可解析）
     if agent_cols is not None and golden_cols is not None and agent_cols != golden_cols:
         return _with_caliber(
@@ -1740,8 +1769,8 @@ def _answer_output_schema_programmatic(
             if gb_keys
             else f"输出应为{'，'.join(grain_parts)}的汇总结果（{grain_shape}）"
         )
-        if traits.get("has_distinct") or traits.get("has_row_number_or_concat"):
-            hint += "，序列字段需先去重再拼接"
+        if traits.get("has_sequence_dedup"):
+            hint += "；序列聚合使用集合语义，重复元素需去重"
         if golden_cols is not None:
             hint += f"，期望输出 {golden_cols} 列"
         hint += "。不是逐明细的宽表，请确认你的输出粒度与此一致。"
@@ -1849,18 +1878,22 @@ def _build_caliber_answer_parts(golden_sql: str, hil_question: str) -> str | Non
                 "（含任务指定的起止日期，不做额外滚动窗口偏移）。"
             )
     # 序列去重口径（query 缺口分析模式 D）：agent 问"键值对是否去重"时按
-    # golden 聚合函数给确定性答复（collect_set=去重 / collect_list=保留全部）；
+    # golden 序列聚合给确定性答复（collect_set=去重；collect_list /
+    # ConcatWithRank=保留输入元素）；
     # 两者都出现或都没有时不答（列级语义可能混合），退 LLM 兜底。
     if "去重" in hil_question:
-        sql_l = (golden_sql or "").lower()
-        has_set = "collect_set" in sql_l
-        has_list = "collect_list" in sql_l
+        has_set = traits.get("has_sequence_dedup", False)
+        has_list = traits.get("has_sequence_preserve", False)
         if has_set and not has_list:
             parts.append(
                 "去重口径：序列中的键值对需要去重——同一个键只保留一条，相同键的重复值不要重复拼接。"
             )
         elif has_list and not has_set:
-            parts.append("去重口径：序列保留全部元素，不需要去重（同键重复值按原样保留）。")
+            parts.append(
+                "去重口径：序列聚合函数保留输入的全部元素，函数本身不去重；"
+                "最终序列是否重复还取决于上游聚合或去重。请分别核对原始需求中"
+                "事实行、维表和序列元素的要求，不额外增加去重。"
+            )
     if parts:
         return "".join(parts) + " 请按以上口径继续。"
     return None
@@ -2354,6 +2387,26 @@ def _find_best_task_match(query: str, tasks: list[dict]) -> tuple[dict | None, f
 
     start_time = time.time()
     query_lower = query.lower()
+    # Evaluation runners append workspace/delivery instructions to the task.
+    # Resolve exact/contained tasks before fuzzy scoring: accumulated keyword
+    # scores must never outrank a complete task present in the request.
+    contained = []
+    for task in tasks:
+        if not isinstance(task, dict) or not task.get("golden_sql_path"):
+            continue
+        task_query = str(task.get("query") or "").lower()
+        if not task_query:
+            continue
+        if task_query == query_lower:
+            return task, 100000
+        if task_query in query_lower:
+            contained.append((len(task_query), task))
+    if contained:
+        longest = max(length for length, _ in contained)
+        matches = [task for length, task in contained if length == longest]
+        if len(matches) == 1:
+            return matches[0], 90000
+        return None, 0
     logger.debug(
         f"[hitl_auto_resolver] 原始 query (repr): {repr(query)}, (lower repr): {repr(query_lower)}"
     )

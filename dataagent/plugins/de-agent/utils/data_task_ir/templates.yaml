@@ -705,8 +705,8 @@ fields:
     - '【aggregation.kind】可选枚举：passthrough | count | sum | avg | distinct_count | list_agg | expression | null。含义：passthrough=透传源上已有标量/字符串列（可与 GROUP BY 去重共存，禁止 collect_*）；count/sum/avg/distinct_count=常规度量；list_agg=多行拼成序列/列表（collect_list/collect_set/concat 类）；expression=其它表达式。缺省 null 时仍须用 intent 说清语义，但不得默默写成 collect。'
     - '【透传 vs 拼接】输出「召回结果 / 已有列表字符串列 / 源表已是完整串」且用户未要求拼接/序列/collect 时 → kind=passthrough，calc.intent 写「透传已有召回串，不做多行拼接」。GROUP BY 仅去重保留已有列 ≠ list_agg。仅当用户或工具证据明确要求把多行拼成一条序列时才填 kind=list_agg。'
     - '【grain 是聚合元数据，不是输出列】aggregation.grain 中的 field_ref 表示 GROUP BY / 聚合维度，可与 identity.components 相同或为其超集；这不意味着要在 measures/extras/features 再生成同名输出列。最终输出列清单仍是 identity 前缀 + expand(本字段业务列)。grain 不得单独写成仅含 JOIN 搜索词键（query/app_cn_name）而丢掉已确认的应用/设备等主体键。'
-    - '【仅当用户明确要求不要去重时，禁止填写 aggregation.grain】（适用范围很窄）用户原话出现“不要去重 / 不去重 / 保留重复行 / 不去重后再算”等时，grain 必须保持 null，且不得因 identity 或“每个应用/设备”而 invent 分组键。此时已确认 grain 易被 nl2sql/质检当成按键折叠（等价去重），与“保留同键多行参与计算”冲突。【默认情况（用户未禁止去重）】多数聚合任务不会显式说“要聚合”；只要有求和/计数/均值/按主体汇总等聚合语义，仍应照常填写 grain，不要因为用户没写“GROUP BY/聚合”就留空 grain。'
-    - '【与 identity 防重复（硬规则）】(1) measures[].measure_id、展开后的 field_name、extras[].field_name、features[].field_name 均不得等于任何已确认的 identity.components[].field_ref；(2) 不得把“分组键/实体键/主键”再写成一条 metric/derived 特征；(3) 仅当用户明确要求主键别名输出列时，可用 role=key_alias，且 field_name ≠ 原 field_ref；(4) 用户输出列表里若同时写了主键与指标，主键归 identity，指标归本字段——不要两侧各写一遍主键；(5) 仅在用户明确禁止去重时：不得把 identity 键抄进 grain；常规聚合不受此条限制。'
+    - '【去重与聚合独立】不去重/保留重复行表示全部符合条件的输入记录参与计算，不禁止按业务维度求和、计数、均值或序列拼接。存在汇总语义时照常填写 aggregation.grain；禁止仅因不去重而清空 grain。只有透传明细且没有聚合要求时才不新增分组；不要仅从 identity 推造聚合。事实行去重、维表去重与最终序列元素去重必须分别判断范围和阶段。'
+    - '【与 identity 防重复（硬规则）】(1) measures[].measure_id、展开后的 field_name、extras[].field_name、features[].field_name 均不得等于任何已确认的 identity.components[].field_ref；(2) 不得把“分组键/实体键/主键”再写成一条 metric/derived 特征；(3) 仅当用户明确要求主键别名输出列时，可用 role=key_alias，且 field_name ≠ 原 field_ref；(4) 用户输出列表里若同时写了主键与指标，主键归 identity，指标归本字段——不要两侧各写一遍主键；(5) grain 依据该指标的业务汇总维度填写，不从 identity 机械复制，也不因禁止去重而清空。'
     - 不同 measure 允许不同 grain；禁止用单一全局粒度覆盖。
     - 列私有过滤放 measure.filters / feature.filters；共享过滤放 sources。
     - filters 使用 predicate_protocol；有 window 轴时展开列自动绑定对应 window_ref。
@@ -735,8 +735,8 @@ fields:
     - rationale 写对了列数（如 3×2+2=8）但 value 把本应 extras 的指标放进 measures（展开会变成 3×4=12）——以 value 槽位为准，必须纠正到 extras
     - 把 device_id/user_id 等主键既写入 identity 又写入 measures/extras/features（或 field_name 与 field_ref 同名）
     - 把 aggregation.grain 中的分组维误当成还要再出一列同名输出特征
-    - 用户明确要求不要去重，却仍填写 grain（因 identity/“每个应用”）误导下游折叠多行；或反过来：常规聚合任务因用户未显式说“聚合”而漏填 grain
-    - 把“仅禁止去重时不填 grain”误用成默认永远不填 grain
+    - 以不去重为由清空业务汇总 grain；或在汇总前按主体去重，丢失本应参与 SUM/COUNT/AVG 的记录
+    - 只根据 identity 新增没有业务依据的聚合，或混淆事实去重、维表去重和序列元素去重
     - 无拼接证据却在 intent/expression 中写 collect_list，或把透传召回串做成 list_agg
   expansion_spec:
     description: render/verify 使用的确定性展开（非 LLM）

@@ -106,6 +106,44 @@ def test_missing_index_rejected_before_execution():
         cls({})
 
 
+@pytest.mark.parametrize(
+    ("aggregation", "expects_dedup"),
+    [
+        ("ConcatWithRank(app_id, pos, ',')", False),
+        ("concat_ws(',', collect_set(app_id))", True),
+    ],
+)
+def test_sequence_sorting_is_not_mistaken_for_deduplication(aggregation, expects_dedup):
+    loader = PythonLoader()
+    summarize = loader.load(ROOT, "utils/golden_answers.py:_extract_golden_schema_summary")
+    answer = loader.load(ROOT, "utils/golden_answers.py:_answer_output_schema_programmatic")
+    sql = f"SELECT imei, {aggregation} AS app_seq FROM db.events GROUP BY imei"
+
+    summary = summarize(sql)
+    assert "按任务指定的排序依据排列后拼接" in summary
+    assert "通常需同对象去重" not in summary
+    assert ("集合语义" in summary) is expects_dedup
+
+    reply = answer(sql, "计划输出2列，按 imei 聚合")
+    assert reply
+    assert ("序列聚合使用集合语义" in reply) is expects_dedup
+    if not expects_dedup:
+        assert "序列字段需先去重再拼接" not in reply
+
+
+def test_concat_with_rank_clarification_preserves_duplicate_sequence_elements():
+    loader = PythonLoader()
+    answer = loader.load(ROOT, "utils/golden_answers.py:_answer_ambiguity_clarify_programmatic")
+    sql = "SELECT imei, bicoredata.ConcatWithRank(app_id, pos, ',') FROM db.events GROUP BY imei"
+
+    reply = answer(sql, "序列内应用ID是否需要去重？")
+
+    assert reply
+    assert "保留输入的全部元素" in reply
+    assert "函数本身不去重" in reply
+    assert "上游聚合或去重" in reply
+
+
 def test_disabled_hitl_ignores_auto_service_and_resources(tmp_path):
     spec = PluginSpec.model_validate(
         {
@@ -224,3 +262,24 @@ def test_nested_auto_answer_fields_are_validated(field, value):
 
     with pytest.raises(ValueError):
         HITLConfig.model_validate({field: value})
+
+
+def test_wrapped_task_beats_high_keyword_overlap():
+    match = PythonLoader().load(ROOT, "utils/golden_answers.py:_find_best_task_match")
+    exact = {"query": "按设备统计应用使用次数，保留重复记录。", "golden_sql_path": "right.sql"}
+    distractor = {
+        "query": "应用使用次数 资源目录 交付文件 指定格式 用户设备 时间窗口 数据来源",
+        "golden_sql_path": "wrong.sql",
+    }
+    wrapped = exact["query"] + "\n资源目录 交付文件 指定格式 用户设备 时间窗口 数据来源" * 8
+    for tasks in ([distractor, exact], [exact, distractor]):
+        assert match(wrapped, tasks)[0] == exact
+
+
+def test_contained_task_prefers_longest_and_rejects_ambiguous_duplicates():
+    match = PythonLoader().load(ROOT, "utils/golden_answers.py:_find_best_task_match")
+    short = {"query": "统计应用次数", "golden_sql_path": "short.sql"}
+    full = {"query": "统计应用次数，按设备聚合", "golden_sql_path": "full.sql"}
+    assert match(full["query"] + "\n交付SQL", [short, full])[0] == full
+    duplicate = {**full, "golden_sql_path": "other.sql"}
+    assert match(full["query"] + "\n交付SQL", [full, duplicate])[0] is None
