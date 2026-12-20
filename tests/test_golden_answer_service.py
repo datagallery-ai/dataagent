@@ -283,3 +283,72 @@ def test_contained_task_prefers_longest_and_rejects_ambiguous_duplicates():
     assert match(full["query"] + "\n交付SQL", [short, full])[0] == full
     duplicate = {**full, "golden_sql_path": "other.sql"}
     assert match(full["query"] + "\n交付SQL", [full, duplicate])[0] is None
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        """WITH totals AS (
+            SELECT category, SUM(amount) AS amount FROM events GROUP BY category
+        ) SELECT u.user_id, u.category, t.amount
+          FROM (SELECT user_id, category FROM events GROUP BY user_id, category) u
+          LEFT JOIN totals t ON u.category = t.category""",
+        """INSERT INTO report
+           SELECT u.user_id, u.category, t.amount
+           FROM (SELECT user_id, category FROM events GROUP BY user_id, category) u
+           LEFT JOIN (SELECT category, SUM(amount) AS amount
+                      FROM events GROUP BY category) t ON u.category = t.category""",
+    ],
+)
+def test_inner_aggregation_does_not_define_final_output_grain(sql):
+    loader = PythonLoader()
+    infer = loader.load(ROOT, "utils/golden_answers.py:_infer_golden_calliber_traits")
+    summarize = loader.load(ROOT, "utils/golden_answers.py:_extract_golden_schema_summary")
+    answer = loader.load(ROOT, "utils/golden_answers.py:_answer_output_schema_programmatic")
+    assert not infer(sql).get("group_by_keys")
+    assert "中间聚合" in summarize(sql)
+    reply = answer(sql, "输出3列，user_id、category、amount，确认最终主键和列数")
+    assert reply
+    assert "单 key 单行" not in reply
+
+
+def test_output_group_uses_outer_scope_and_keeps_expression_together():
+    infer = PythonLoader().load(ROOT, "utils/golden_answers.py:_infer_golden_calliber_traits")
+    sql = """WITH totals AS (
+        SELECT category, SUM(amount) AS amount FROM events GROUP BY category
+    ) SELECT COALESCE(category, 'other'), COUNT(*) FROM totals
+      GROUP BY COALESCE(category, 'other') HAVING COUNT(*) > 1 ORDER BY 1"""
+    keys = infer(sql)["group_by_keys"]
+    assert len(keys) == 1
+    assert "COALESCE" in keys[0]
+    assert "HAVING" not in keys[0]
+
+
+def test_unparseable_grain_is_not_guessed_from_partial_group_by():
+    infer = PythonLoader().load(ROOT, "utils/golden_answers.py:_infer_golden_calliber_traits")
+    assert not infer("SELECT FROM ( GROUP BY category").get("group_by_keys")
+
+
+@pytest.mark.parametrize(
+    ("predicate", "filtered"),
+    [
+        ("WHERE NOT bicoredata.IsEmpty(d.category)", True),
+        ("WHERE f.enabled = 1 AND NOT bicoredata.IsEmpty(d.category)", True),
+        ("WHERE f.enabled = 1 OR NOT bicoredata.IsEmpty(d.category)", False),
+        ("WHERE NOT bicoredata.IsEmpty(f.category)", False),
+    ],
+)
+def test_join_null_description_only_uses_required_right_side_filter(predicate, filtered):
+    describe = PythonLoader().load(ROOT, "utils/golden_answers.py:_describe_left_join_null_filters")
+    sql = f"SELECT f.id, d.category FROM facts f LEFT JOIN dims d ON f.id = d.id {predicate}"
+    assert ("被过滤" in describe(sql)) is filtered
+
+
+def test_right_input_filter_is_not_post_join_filter():
+    describe = PythonLoader().load(ROOT, "utils/golden_answers.py:_describe_left_join_null_filters")
+    sql = """SELECT f.id, d.category FROM facts f
+        LEFT JOIN (SELECT id, category FROM dims WHERE NOT IsEmpty(category)) d
+        ON f.id = d.id"""
+    result = describe(sql)
+    assert "在该层保留" in result
+    assert "被过滤" not in result

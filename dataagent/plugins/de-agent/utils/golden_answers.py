@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from sqlglot import exp, parse
+from sqlglot.errors import SqlglotError
 
 from utils.golden_assets import (
     _ACTION_PROMPTS,
@@ -462,16 +464,28 @@ def _infer_golden_calliber_traits(golden_sql: str) -> dict:
     traits: dict[str, Any] = {}
     if not golden_sql:
         return traits
-    # GROUP BY 键（第一个 group by 后到语句边界）
-    gb = re.search(r"group\s+by\s+([^);]+)", golden_sql, re.IGNORECASE)
-    if gb:
-        keys = [k.strip() for k in gb.group(1).split(",") if k.strip()]
-        traits["group_by_keys"] = keys
-        # 聚合粒度里的标识字段（若有）
-        for key in keys:
-            for field in _IDENTIFIER_FIELD_CANDIDATES:
-                if re.search(rf"\b{re.escape(field)}\b", key, re.IGNORECASE):
-                    traits["grain_identifier"] = traits.get("grain_identifier") or field
+    # Only the output query's GROUP BY describes its grain. CTE/subquery
+    # aggregates may describe auxiliary statistics, not the output row.
+    try:
+        statements = [q for q in parse(golden_sql, read="hive") if q is not None]
+        queries = [q.expression if isinstance(q, exp.Insert) else q for q in statements]
+        queries = [q for q in queries if isinstance(q, exp.Query)]
+        if len(queries) == 1:
+            query = queries[0]
+            group = query.args.get("group")
+            if group is not None:
+                keys = [key.sql(dialect="hive") for key in group.expressions]
+                traits["group_by_keys"] = keys
+                for key in keys:
+                    for field in _IDENTIFIER_FIELD_CANDIDATES:
+                        if re.search(rf"\b{re.escape(field)}\b", key, re.IGNORECASE):
+                            traits["grain_identifier"] = traits.get("grain_identifier") or field
+            elif next(query.find_all(exp.Group), None) is not None:
+                traits["has_inner_aggregation"] = True
+    except SqlglotError:
+        # Unknown grain is safer than treating the first inner aggregate as
+        # the final output contract.
+        logger.debug("Cannot parse golden output grain")
     # 时间口径：分区字段与比较符
     time_field = ""
     for cand in ("pt_d", "dt", "day", "part_dt", "stat_date", "date"):
@@ -750,6 +764,8 @@ def _extract_golden_schema_summary(golden_sql: str) -> str:
         key = re.sub(r"^[a-z_][a-z0-9_]*\.", "", key)
         concept = _FIELD_CONCEPT_MAP.get(key, "")
         parts.append(f"粒度：按{concept}一行" if concept else "粒度：单一主体一行")
+    if traits.get("has_inner_aggregation"):
+        parts.append("包含中间聚合，不能用中间统计粒度代替最终输出主键；最终粒度按原始需求确认。")
     if traits.get("has_row_number_or_concat"):
         parts.append("含序列类输出：按任务指定的排序依据排列后拼接；是否去重需由明确的去重语义决定")
         if traits.get("has_sequence_dedup"):
@@ -762,11 +778,61 @@ def _extract_relevant_sql_snippet(golden_sql: str, hil_question: str) -> str:
     return _build_caliber_review_reference(golden_sql)
 
 
+def _describe_left_join_null_filters(golden_sql: str) -> str:
+    """Describe proven local LEFT JOIN behavior without exposing table/column names."""
+    try:
+        statements = parse(golden_sql, read="hive")
+    except SqlglotError:
+        return ""
+    notes: list[str] = []
+    for statement in statements:
+        if statement is None:
+            continue
+        for select in statement.find_all(exp.Select):
+            for join in select.args.get("joins") or []:
+                if join.side != "LEFT":
+                    continue
+                alias = join.this.alias_or_name.lower()
+                where = select.args.get("where")
+                note = ""
+                if where is None:
+                    note = "某处左关联在当前查询层未添加连接后过滤，未匹配行在该层保留"
+                else:
+                    # Only mandatory conjuncts prove rejection. A predicate
+                    # hidden inside OR or a nested query is not sufficient.
+                    predicates = (
+                        list(where.this.flatten())
+                        if isinstance(where.this, exp.And)
+                        else [where.this]
+                    )
+                    for predicate in predicates:
+                        if not isinstance(predicate, exp.Not):
+                            continue
+                        call = predicate.this
+                        if isinstance(call, exp.Dot):
+                            call = call.expression
+                        if not isinstance(call, exp.Anonymous) or call.name.lower() != "isempty":
+                            continue
+                        args = call.expressions
+                        if (
+                            len(args) == 1
+                            and isinstance(args[0], exp.Column)
+                            and args[0].table.lower() == alias
+                        ):
+                            note = "某处左关联明确在连接后要求右侧字段非空；未匹配或该字段为空的行在该层被过滤"
+                if note:
+                    notes.append(note + "。")
+    return "".join(dict.fromkeys(notes))
+
+
 def _build_caliber_review_reference(golden_sql: str) -> str:
     """口径/最终检视参考块：结构/粒度/时间的业务描述，不含 SQL 原文与英文字段。"""
     if not golden_sql:
         return ""
     parts: list[str] = []
+    join_notes = _describe_left_join_null_filters(golden_sql)
+    if join_notes:
+        parts.append(join_notes + "各层语义应分别核对，不能把一处的过滤推广到所有关联。")
     schema = _extract_golden_schema_summary(golden_sql)
     if schema:
         parts.append(schema)
@@ -1894,6 +1960,12 @@ def _build_caliber_answer_parts(golden_sql: str, hil_question: str) -> str | Non
                 "最终序列是否重复还取决于上游聚合或去重。请分别核对原始需求中"
                 "事实行、维表和序列元素的要求，不额外增加去重。"
             )
+    if any(
+        word in hil_question for word in ("未匹配", "未命中", "空分类", "未知分类", "空值", "NULL")
+    ):
+        join_notes = _describe_left_join_null_filters(golden_sql)
+        if join_notes:
+            parts.append(join_notes + "请逐层核对；保留空值不表示允许将空键改成相等连接。")
     if parts:
         return "".join(parts) + " 请按以上口径继续。"
     return None
