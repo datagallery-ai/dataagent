@@ -215,6 +215,7 @@ fields:
     - '【小时分区表】元数据/表名表明源表含 pt_h（或 _hm 小时表）时：须先确认切片口径。① 单小时切片：facts[].filters 写 pt_d eq [\"$date\"] 且 pt_h eq [\"$hour\"]，写入 PARTITION 同时带 pt_d+pt_h。② 当天全部小时再聚合（已确认）：filters 只写 pt_d eq [\"$date\"]、不要写 pt_h，写入 PARTITION 仅 pt_d；须在 rationale 或 time_context.custom_definition 写明「当天全部小时聚合」。未确认前不得静默选①或②。'
     - 维表关联键不唯一时 cardinality 必须标 one_to_many / many_to_many，不得掩盖扇出。
     - 事实层 dedup 作用于 JOIN 前事实行；是否先去重再 JOIN 由 pipeline.deduplication_before_join 决定。
+    - 事实 dedup 的键须记录原始字段或派生表达式的来源，与最终 identity 分开确认。输出标识的回退/归一化规则不自动改写事实去重键；仅有派生关系不能证明分组等价。同名别名覆盖时须明确保留原始键，歧义影响分组时提出澄清。
     - 仅当用户明确要求不要去重时：facts/dimensions 的 dedup 必须为 null，禁止 invent 去重键或 record_selection。
       常规任务有去重证据时仍可按证据填写；不要把本条理解成默认禁止 dedup。
     - 无维度关联时 dimensions 填空数组。
