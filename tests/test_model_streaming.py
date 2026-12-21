@@ -230,12 +230,17 @@ async def test_context_reading_matches_outgoing_request_and_available_usage(runt
     assert saved == readings[-1]
 
 
-@pytest.mark.parametrize("model_options", [{}, {"stream_usage": True}], ids=["default", "opt_in"])
-async def test_stream_collection_preserves_tool_calls_and_usage(tmp_path, model_options):
+@pytest.mark.parametrize(
+    "model_options, request_usage",
+    [({}, True), ({"stream_usage": True}, True), ({"stream_usage": False}, False)],
+    ids=["default_on", "explicit_on", "explicit_off"],
+)
+async def test_stream_collection_preserves_tool_calls_and_usage(
+    tmp_path, model_options, request_usage
+):
     primary = {**MODEL["models"]["primary"], **model_options}
     path = config(tmp_path / "config.yaml", {"models": {"primary": primary}})
     runtime = prepare_runtime(LaunchOptions(config=path))
-    request_usage = model_options.get("stream_usage", False)
 
     async def handler(request):
         body = json.loads(request.content)
