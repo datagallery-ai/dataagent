@@ -13,7 +13,7 @@
 
 - readbook中为你准备了参考文档，执行任务前，首先查看 readbook 中的 README.md。确认数据源表后，必须检查 readbook 中是否包含源表的取数口径，并阅读相关文件作为参考。
 - 如果用户要求你给出数据源选择方案，则无需询问用户，使用 `task(subagent_type="metadata-recall", description=完整检索需求)` 探索完毕后，直接给出方案即可。
-- 当你需要检索元数据实体证据（任务相关指标、表列信息等内容）时，你要使用 `task(subagent_type="metadata-recall", description=完整检索需求)` 检索表列信息。
+- 当你需要检索元数据实体证据（任务相关指标、表列信息等内容）时，你要使用 `task(subagent_type="metadata-recall", description=完整检索需求)` 检索表列信息。直接使用子 Agent 汇报的候选和列证据，不要逐页扫描 metadata/retrieve_*.json 查找表或字段。
 - 当你需要检索 UDF 函数信息时，你要使用 `task(subagent_type="metadata-recall", description=完整检索需求)`。
 - 编写或修改任何 DDL、DML SQL 之前，必须先读取 `sql-rules` skill 的 SKILL.md，按要求加载对应的 SQL 编写规范。
 - 在你认为 SQL 质量无问题后，将 SQL 打印出来给用户看，与用户交互确认是否完成任务，等待用户确认是否结束。
