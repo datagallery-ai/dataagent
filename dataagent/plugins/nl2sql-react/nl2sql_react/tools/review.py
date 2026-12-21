@@ -46,6 +46,13 @@ two largest stores" asks for two revenue rows, while "names and revenues" asks f
 columns. Remove extra labeling columns from the SQL when they were not requested.
 Do not invent NULL exclusions or entity filters. Retain NULL values on the requested
 joined records; do not invent outer joins or zero-valued populations unless requested.
+Preserve aggregate NULL semantics: SUM/MAX over all-NULL inputs remains NULL, and do not
+add COALESCE-to-zero unless requested or established by evidence. Keep conditional
+non-NULL row counts separate from aggregate value semantics. Carry explicitly requested
+grouping keys consistently through aggregation, ranking and joins; change grain only
+when the request or observed evidence supports it. For sequence identifiers, filter
+NULL/empty values only when their missing-value meaning is established by the request
+or observed evidence.
 Preserve stored component/slot fields as columns unless reshaping is requested.
 A request for rates of multiple selected entities normally needs a rate per entity,
 not a combined ratio. A singular winner normally needs the top row, not every ranking.
