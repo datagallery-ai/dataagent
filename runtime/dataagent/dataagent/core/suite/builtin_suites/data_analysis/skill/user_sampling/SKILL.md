@@ -51,7 +51,7 @@ step1_0 一开始用上面选出的文件名运行 `python skill/user_sampling/s
 | step1_0 | `scripts/step1_0_sampling_plan.md` | `step1_0_table_schema.json`、`step1_0_sampling_plan.json` |
 | step1_1 | `scripts/step1_1_build_training_set.md` | `step1_temp_sampled_pool`。上限是 `sample_size + floor(sample_size / 4)` |
 | step1_2 | `scripts/step1_2_build_test_set.md` | `step1_temp_sampled_users`（原配额）、`step1_test_users`（多出的部分） |
-| step1_3 | `scripts/step1_3_project_tables.md` | 每张源表在产物库中的同名表，只用训练集过滤 |
+| step1_3 | `scripts/step1_3_project_tables.md` | 每张源表在产物库中的同名表。默认只用训练集过滤；下游要 holdout 测试宽表时改为训练 ∪ 测试用户投影 |
 | step1_4 | `scripts/step1_4_stats.md` | `step1_sample_stats.json` |
 | step1_5 | `scripts/step1_5_finalize.md` | `step1_output_meta.json`、`receipt.json` |
 
@@ -59,7 +59,7 @@ step1_0 一开始用上面选出的文件名运行 `python skill/user_sampling/s
 
 投影类型有三种：`user_table`、`user_keyed`、`entity_keyed`。一张表只标一种。`entity_keyed` 用 plan 里的 `entity_filter` 保留目标实体的行。
 
-训练投影读取 `step1_temp_sampled_users`。`step1_test_users` 保存 `user_key` 和 `label`，并单独登记进 receipt。
+默认投影读取 `step1_temp_sampled_users`。下游要导出 `step2_4_wide_test.csv` 时，step1_3 改为投影 `step1_temp_sampled_users` 与 `step1_test_users` 的并集，核对口径见 `scripts/step1_3_project_tables.md`。`step1_test_users` 保存 `user_key` 和 `label`，并单独登记进 receipt。
 
 `step1_sample_stats.json` 记录查询得到的 `test_set_stats.train_overlap`。定稿条件是这个值为 0。
 

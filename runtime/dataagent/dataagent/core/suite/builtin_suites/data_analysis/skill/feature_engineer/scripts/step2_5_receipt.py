@@ -8,6 +8,8 @@ stages produced, so the Agent never hand-assembles the JSON:
   * the artifact list is fixed by the pipeline contract
   * ``step2_4_wide_userfiltered.csv`` supplies row count and column count (header)
   * the label ratio comes from ``step2_4_user_filter_report.json`` (``n_pos`` / ``n_neg``)
+    when holdout is off; holdout on means the gate report is the train∪test warehouse
+    table, so the summary instead counts labels on the training CSV
   * the source-table count comes from ``schema_resolution.json``
 
 The deployment contract is registered only when ``validate_deployment_contract.py`` set
@@ -25,6 +27,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -36,6 +39,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 from step2_driver_common import load_data_source  # noqa: E402
 
 WIDE_CSV = "step2_4_wide_userfiltered.csv"
+WIDE_TEST_CSV = "step2_4_wide_test.csv"
+SAMPLE_STATS = "step1_sample_stats.json"
 CONTRACT = "step2_2_deployment_feature_contract.json"
 DERIVATION = "step2_2_feature_derivation.md"
 SCHEMA = "schema_resolution.json"
@@ -72,11 +77,53 @@ def _csv_shape(path: Path) -> tuple[int, int]:
         return sum(1 for _ in reader), len(header)
 
 
+def _csv_label_counts(path: Path, label_col: str) -> tuple[int, int]:
+    """Return ``(n_pos, n_neg)`` counted on the exported training CSV."""
+    if not label_col:
+        raise SystemExit("schema_resolution.json 缺少 label 列名，无法从训练 CSV 统计正负样本")
+    n_pos = 0
+    n_neg = 0
+    with path.open("r", encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames is None or label_col not in reader.fieldnames:
+            raise SystemExit(f"{path} 缺少标签列 {label_col!r}，无法统计训练 CSV 正负样本")
+        for row in reader:
+            raw = str(row.get(label_col) or "").strip()
+            try:
+                value = int(float(raw)) if raw else None
+            except ValueError:
+                value = None
+            if value == 1:
+                n_pos += 1
+            elif value == 0:
+                n_neg += 1
+            else:
+                raise SystemExit(
+                    f"{path} 标签列 {label_col!r} 出现非 0/1 值 {raw!r}，无法统计训练 CSV 正负样本"
+                )
+    return n_pos, n_neg
+
+
 def _as_int(value: Any) -> int | None:
     try:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _holdout_expected(out_dir: Path) -> bool:
+    stats = _read_json(out_dir / SAMPLE_STATS)
+    if not stats:
+        return False
+    test = stats.get("test_set_stats")
+    if not isinstance(test, dict):
+        return False
+    try:
+        overlap = int(test.get("train_overlap"))
+        total = int(test.get("total"))
+    except (TypeError, ValueError):
+        return False
+    return overlap == 0 and total > 0
 
 
 def _ratio_text(n_pos: int, n_neg: int) -> str:
@@ -154,6 +201,63 @@ def _semantic_artifacts(out_dir: Path, output_database: str) -> tuple[list[dict[
     return artifacts, suffix
 
 
+def workspace_root_for(out_dir: Path) -> Path:
+    """Resolve the job workspace root that acceptance reads.
+
+    ``RECEIPT_PATH`` and ``WORKSPACE_ROOT`` win. A cwd named ``work`` or
+    ``OUTPUT_DIR`` is treated as a child of that root.
+    """
+    receipt_env = os.environ.get("RECEIPT_PATH", "").strip()
+    if receipt_env:
+        return Path(receipt_env).expanduser().resolve().parent
+    root_env = os.environ.get("WORKSPACE_ROOT", "").strip()
+    if root_env:
+        return Path(root_env).expanduser().resolve()
+    resolved = out_dir.expanduser().resolve()
+    if resolved.name in {"work", "OUTPUT_DIR"}:
+        return resolved.parent
+    return resolved
+
+
+def default_receipt_output(out_dir: Path) -> Path:
+    """Return the receipt path acceptance can see, defaulting to the workspace root."""
+    receipt_env = os.environ.get("RECEIPT_PATH", "").strip()
+    if receipt_env:
+        return Path(receipt_env).expanduser()
+    return workspace_root_for(out_dir) / RECEIPT
+
+
+def _rewrite_file_artifacts(
+    artifacts: list[dict[str, str]],
+    *,
+    out_dir: Path,
+    receipt_parent: Path,
+) -> list[dict[str, str]]:
+    """Make file paths relative to the receipt parent instead of ``out_dir``."""
+    rewritten: list[dict[str, str]] = []
+    parent = receipt_parent.expanduser().resolve()
+    for item in artifacts:
+        path = str(item.get("path") or "").strip()
+        if str(item.get("kind") or "file") != "file" or not path:
+            rewritten.append(item)
+            continue
+        source = (out_dir / path).resolve()
+        try:
+            relative = source.relative_to(parent).as_posix()
+        except ValueError:
+            relative = path
+        rewritten.append({**item, "path": relative})
+    return rewritten
+
+
+def _write_receipt(path: Path, summary: str, artifacts: list[dict[str, str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"summary": summary, "artifacts": artifacts}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="generate step2_5 receipt.json")
     parser.add_argument("--out-dir", type=Path, default=Path("."))
@@ -177,7 +281,7 @@ def main() -> None:
     derivation_path = args.derivation or out_dir / DERIVATION
     contract_path = args.contract or out_dir / CONTRACT
     filter_path = args.user_filter_report or out_dir / USER_FILTER_REPORT
-    output = args.output or out_dir / RECEIPT
+    output = args.output or default_receipt_output(out_dir)
 
     if not wide_csv.is_file() or wide_csv.stat().st_size == 0:
         raise SystemExit(f"未找到非空 {wide_csv}；先完成 step2_4 CSV 导出再生成 receipt")
@@ -199,6 +303,11 @@ def main() -> None:
     n_neg = _as_int(filter_report.get("n_neg"))
     if n_pos is None or n_neg is None:
         raise SystemExit(f"{filter_path} 缺少 n_pos/n_neg，无法生成 summary 的正负样本比")
+    if _holdout_expected(out_dir):
+        # Gate counts the warehouse table, which is train ∪ test under holdout.
+        # The summary describes the training CSV, so recount labels there.
+        label_col = str(schema.get("label") or "").strip()
+        n_pos, n_neg = _csv_label_counts(wide_csv, label_col)
 
     artifacts: list[dict[str, str]] = [
         {"kind": "file", "path": SCHEMA, "type": "json"},
@@ -216,20 +325,43 @@ def main() -> None:
 
     artifacts.append({"kind": "file", "path": WIDE_CSV, "type": "csv"})
 
+    holdout_suffix = ""
+    test_csv = out_dir / WIDE_TEST_CSV
+    if _holdout_expected(out_dir):
+        if test_csv.is_file() and test_csv.stat().st_size > 0:
+            test_rows, test_cols = _csv_shape(test_csv)
+            artifacts.append({"kind": "file", "path": WIDE_TEST_CSV, "type": "csv"})
+            holdout_suffix = f"；holdout 测试宽表 {test_rows} 行 {test_cols} 列"
+        else:
+            print(
+                f"警告：step1 holdout 已启用但缺少非空 {WIDE_TEST_CSV}；"
+                "receipt 未登记测试宽表（请完成 step2_4 holdout 导出）。",
+                file=sys.stderr,
+            )
+
     summary = args.summary or (
         f"特征工程完成：基于 {table_count} 张交付表，产出 {row_count} 行 {column_count} 列宽表。"
         f"正 {n_pos} : 负 {n_neg} = {_ratio_text(n_pos, n_neg)}，库 {output_database}"
+        + holdout_suffix
         + (f"；{semantic_suffix}" if semantic_suffix else "")
     )
 
-    output.write_text(
-        json.dumps({"summary": summary, "artifacts": artifacts}, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+    local_receipt = (out_dir / RECEIPT).resolve()
+    canonical_receipt = output.expanduser().resolve()
+    if local_receipt != canonical_receipt:
+        _write_receipt(local_receipt, summary, artifacts)
+    root_artifacts = _rewrite_file_artifacts(
+        artifacts,
+        out_dir=out_dir,
+        receipt_parent=canonical_receipt.parent,
     )
+    _write_receipt(canonical_receipt, summary, root_artifacts)
 
-    print(f"已写出 {output}")
+    print(f"已写出 {canonical_receipt}")
+    if local_receipt != canonical_receipt:
+        print(f"已写出 {local_receipt}（供 out-dir 自检，路径相对该目录）")
     print(f"  summary: {summary}")
-    for item in artifacts:
+    for item in root_artifacts:
         location = item.get("path") or item.get("uri") or ""
         print(f"  - {item['kind']}: {location}")
     if contract is None:

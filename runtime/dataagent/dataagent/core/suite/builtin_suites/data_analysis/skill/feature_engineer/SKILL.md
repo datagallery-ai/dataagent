@@ -393,7 +393,7 @@ python skill/feature-engineer/scripts/step2_4_driver.py gate \
 
 ### CSV 导出（`gate` 通过后，独立 todo，不可跳过）
 
-`read_file("skill/feature-engineer/scripts/step2_4_export_csv.md")`，按清单里的 `export` 命令执行：`export-plan --raw-count raw_step2_4_count.json --batch-size 999`（**默认 999**，MCP 单次 collect 结果行数硬上限约 1000；更大值会告警）生成分批 SELECT 清单 → 逐批 `submit_resource_job` / `poll_job` / `collect_job` → **`save-collect --batch` 一次落盘全部批** → 跑清单 `after_collect` 的 `append-csv` 组装 `step2_4_wide_userfiltered.csv`。导出批次由 `export-plan` 一次生成，`save-collect --batch` 一次落盘；**禁止逐批手动 `save-collect`，禁止手写导出 SQL 与手写 CSV。**
+`read_file("skill/feature-engineer/scripts/step2_4_export_csv.md")`，按清单里的 `export` 命令执行：`export-plan`（holdout 时清单已指向 `raw_step2_4_count_train.json` 且训练批次自动 JOIN 训练用户）`--batch-size 999`（**默认 999**，MCP 单次 collect 结果行数硬上限约 1000；更大值会告警）生成分批 SELECT 清单 → 逐批 `submit_resource_job` / `poll_job` / `collect_job` → **`save-collect --batch` 一次落盘全部批** → 跑清单 `after_collect` 的 `append-csv` 组装 `step2_4_wide_userfiltered.csv`。若 `step1_sample_stats.json` 的 `test_set_stats.train_overlap=0` 且 `total>0`，prepare 会打开 holdout：训练 CSV 导出完成后按 `step2_4_run.json` 的 `holdout` 段与 `read_file("skill/feature-engineer/scripts/step2_4_export_test_holdout.md")` 物化并导出 **`step2_4_wide_test.csv`**（`holdout-export-plan` + `append-csv --csv step2_4_wide_test.csv`）。导出批次由驱动生成，`save-collect --batch` 一次落盘；**禁止逐批手动 `save-collect`，禁止手写导出 SQL 与手写 CSV。**
 
 ### 契约校验（CSV 导出后）
 
@@ -412,7 +412,11 @@ python skill/feature-engineer/scripts/step2_5_driver.py validate-contract --out-
 按 `skill/feature-engineer/scripts/step2_5_finalize.md` 验收。**定稿唯一入口**为 `step2_5_driver.py finalize`（依次 validate-contract → receipt → verify-all；都执行、失败不中断、汇总退出码）。receipt.json 由脚本从既有产物确定性生成，**禁止手写**。允许单独跑驱动子命令排障，但**禁止**绕过驱动直接调底层脚本：
 
 ```bash
-python skill/feature-engineer/scripts/step2_5_driver.py finalize --out-dir .
+export WORKSPACE_ROOT="$(pwd)"
+export RECEIPT_PATH="${WORKSPACE_ROOT}/receipt.json"
+python skill/feature-engineer/scripts/step2_5_driver.py finalize \
+  --out-dir "${WORKSPACE_ROOT}" \
+  --output "${RECEIPT_PATH}"
 
 # 单独排障（入口一致，仍走 driver）：
 python skill/feature-engineer/scripts/step2_5_driver.py validate-contract --out-dir . [--cleaning-report step2_3_cleaning_report.json] [--enforce]
@@ -421,7 +425,7 @@ python skill/feature-engineer/scripts/step2_5_driver.py verify-all --out-dir .
 
 `--cleaning-report` / `--report-json` **仅当显式传入**时才前传（不因磁盘上已有文件而自动附加）。`validate-contract --enforce` 缺 cleaning-report 时报错时，重跑 finalize 并补 `--cleaning-report step2_3_cleaning_report.json`。
 
-行数/列数取 `step2_4_wide_userfiltered.csv`，正负比取 `step2_4_user_filter_report.json`，表数取 `schema_resolution.json`。契约条目仅在 `validation.structural_validation.passed=true` 时登记。不写 SQL、不连 `<warehouse>`。
+行数/列数取 `step2_4_wide_userfiltered.csv`，表数取 `schema_resolution.json`。正负比默认取 `step2_4_user_filter_report.json`；holdout 启用时仓内宽表是训练 ∪ 测试并集，摘要改按训练 CSV 标签列统计。契约条目仅在 `validation.structural_validation.passed=true` 时登记。不写 SQL、不连 `<warehouse>`。
 
 ---
 

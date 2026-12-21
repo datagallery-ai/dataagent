@@ -57,6 +57,42 @@ def current_profile() -> sql_dialect.WarehouseProfile:
 OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", DATA_DIR / "output")).resolve()
 SQL_DIR = Path(os.environ.get("SQL_DIR", OUTPUT_DIR / "sql")).resolve()
 
+
+def resolve_receipt_path(output_dir: Path | None = None) -> Path:
+    """Return the receipt path, preferring ``RECEIPT_PATH`` over ``OUTPUT_DIR``."""
+    raw = os.environ.get("RECEIPT_PATH", "").strip()
+    base = OUTPUT_DIR if output_dir is None else output_dir
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (base / "receipt.json").resolve()
+
+
+def receipt_relative_artifact_path(
+    relative: str,
+    *,
+    output_dir: Path | None = None,
+    receipt_path: Path | None = None,
+) -> str:
+    """Rewrite an OUTPUT_DIR-relative artifact path so it is relative to the receipt parent."""
+    text = str(relative or "").strip()
+    rel = Path(text)
+    if not text or rel.is_absolute():
+        return text
+    output = (OUTPUT_DIR if output_dir is None else output_dir).resolve()
+    receipt = resolve_receipt_path(output) if receipt_path is None else receipt_path
+    source = (output / rel).resolve()
+    receipt_parent = receipt.parent.resolve()
+    try:
+        return source.relative_to(receipt_parent).as_posix()
+    except ValueError as exc:
+        raise SystemExit(
+            "无法把产物路径改写为相对 receipt 父目录的路径："
+            f"artifact={source} receipt_parent={receipt_parent}。"
+            "RECEIPT_PATH 必须位于 OUTPUT_DIR 本身或其祖先目录，"
+            "禁止写到兄弟目录或 OUTPUT_DIR 的子目录。"
+        ) from exc
+
+
 PRIMARY_K = float(os.environ.get("NL2SQL_PRIMARY_K", "0.10"))
 BOOTSTRAP_ITERATIONS = int(os.environ.get("NL2SQL_BOOTSTRAP_ITERATIONS", "500"))
 CONFIDENCE_LEVEL = float(os.environ.get("NL2SQL_CONFIDENCE_LEVEL", "0.95"))
@@ -3449,8 +3485,12 @@ def main() -> None:
         )
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     SQL_DIR.mkdir(parents=True, exist_ok=True)
-    receipt_path = OUTPUT_DIR / "receipt.json"
+    receipt_path = resolve_receipt_path()
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
     receipt_path.unlink(missing_ok=True)
+    default_receipt = OUTPUT_DIR / "receipt.json"
+    if default_receipt.resolve() != receipt_path:
+        default_receipt.unlink(missing_ok=True)
     _require_inputs()
 
     _ensure_executed_generator_artifact()
@@ -3712,6 +3752,12 @@ def main() -> None:
             },
         ],
     }
+    for artifact in receipt["artifacts"]:
+        if str(artifact.get("kind") or "file") == "file" and artifact.get("path"):
+            artifact["path"] = receipt_relative_artifact_path(
+                str(artifact["path"]),
+                receipt_path=receipt_path,
+            )
     _write_json(receipt_path, receipt)
     print(f"Generated: {sql_path}")
     print(f"Final strategy: {strategy}")

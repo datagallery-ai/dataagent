@@ -4,8 +4,22 @@
 
 ## 唯一入口（强制）
 
+在当前 job workspace 根目录执行，不要 `cd` 到 `work/` 或名为 `OUTPUT_DIR` 的子目录。`RECEIPT_PATH` 指向工作区根的 `receipt.json`。
+
 ```bash
-python skill/feature-engineer/scripts/step2_5_driver.py finalize --out-dir .
+export WORKSPACE_ROOT="$(pwd)"
+export RECEIPT_PATH="${WORKSPACE_ROOT}/receipt.json"
+python skill/feature-engineer/scripts/step2_5_driver.py finalize \
+  --out-dir "${WORKSPACE_ROOT}" \
+  --output "${RECEIPT_PATH}"
+```
+
+若前面的产物已经落在 `work/`，仍把回执写到工作区根，`--out-dir` 指向产物目录即可：
+
+```bash
+python skill/feature-engineer/scripts/step2_5_driver.py finalize \
+  --out-dir work \
+  --output "${RECEIPT_PATH}"
 ```
 
 **禁止**直接调用下列脚本绕过入口（参数容易漏填、三步语义会被拆散）：
@@ -18,7 +32,7 @@ python skill/feature-engineer/scripts/step2_5_driver.py finalize --out-dir .
 
 ```bash
 python skill/feature-engineer/scripts/step2_5_driver.py validate-contract --out-dir . [--cleaning-report step2_3_cleaning_report.json] [--enforce]
-python skill/feature-engineer/scripts/step2_5_driver.py receipt --out-dir .
+python skill/feature-engineer/scripts/step2_5_driver.py receipt --out-dir "${WORKSPACE_ROOT:-.}" --output "${RECEIPT_PATH:-${WORKSPACE_ROOT:-.}/receipt.json}"
 python skill/feature-engineer/scripts/step2_5_driver.py verify-all --out-dir .
 ```
 
@@ -50,7 +64,7 @@ python skill/feature-engineer/scripts/step2_5_driver.py finalize \
 
 - 行数 / 列数 ← `step2_4_wide_userfiltered.csv`（列数取表头）
 - 表数 ← `schema_resolution.json` 的 `source_tables`
-- 正负样本比 ← `step2_4_user_filter_report.json` 的 `n_pos` / `n_neg`
+- 正负样本比 ← 默认取 `step2_4_user_filter_report.json` 的 `n_pos` / `n_neg`；若 step1 holdout 已启用（仓内宽表为训练 ∪ 测试并集），改为按训练 CSV `step2_4_wide_userfiltered.csv` 的标签列统计，避免把并集口径写进训练数据摘要
 - 契约条目 ← 仅当 `validation.structural_validation.passed=true` 时登记（否则省略并在 stderr 说明）
 
 ## 前置

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from tune_space import load_active
 from sklearn.preprocessing import KBinsDiscretizer
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", ".")).resolve()
@@ -282,6 +283,10 @@ for r in feature_results:
         r['PSI'] = np.nan
 
 print("\n[3_2_4] 生成建议并保存合并结果...")
+tune = load_active(OUTPUT_DIR)
+iv_min = float(tune["iv_min"])
+psi_max = float(tune["psi_max"])
+print(f"  试验 {tune['trial_id']}: IV<{iv_min:g} 或 PSI>{psi_max:g} 标成考虑删")
 merged_rows = []
 for r in feature_results:
     rec = 'KEEP'
@@ -293,12 +298,12 @@ for r in feature_results:
     elif r.get('n_unique', -1) == 1:
         rec = 'DROP'
         reason = 'constant feature'
-    elif r.get('IV', 0) is not None and r['IV'] < 0.02:
+    elif r.get('IV', 0) is not None and r['IV'] < iv_min:
         rec = 'CONSIDER_DROP'
-        reason = f"IV={r['IV']:.4f}<0.02 weak predictive power"
-    elif r.get('PSI', np.nan) is not None and not np.isnan(r['PSI']) and r['PSI'] > 0.2:
+        reason = f"IV={r['IV']:.4f}<{iv_min:g} weak predictive power"
+    elif r.get('PSI', np.nan) is not None and not np.isnan(r['PSI']) and r['PSI'] > psi_max:
         rec = 'CONSIDER_DROP'
-        reason = f"PSI={r['PSI']:.4f}>0.2 distribution unstable"
+        reason = f"PSI={r['PSI']:.4f}>{psi_max:g} distribution unstable"
 
     merged_rows.append({
         'feature': r['feature'],

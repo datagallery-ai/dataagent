@@ -54,7 +54,7 @@ ACTOR_LOOP:
             - 当前任务工作区是你可以创建、修改、复制或移动文件的唯一位置。所有最终产物必须写入此处。
             - 禁止在 `.metadata/`、其他 `subagents/<session>` 目录或只读共享输出区下创建、修改、复制或移动文件。平台会在完成后将验收通过的产物发布到共享输出区。
             - 如果输入路径、前序步骤产物、任务指令或脚本默认值指向了其他输出目录，将该路径视为只读输入，将所有生成的输出重定向到当前任务工作区。
-            - 在当前任务工作区写入 `receipt.json`，仅包含两个顶层字段：`summary` 和 `artifacts`。
+            - 在当前任务工作区根目录写入 `receipt.json`，仅包含两个顶层字段：`summary` 和 `artifacts`。禁止把回执写入名为 `OUTPUT_DIR` 或 `work` 的子目录；`OUTPUT_DIR` 必须导出为工作区根目录本身。
             - 禁止添加 `results`、`metrics`、`next_steps`、`key_insights` 等其他顶层字段到 `receipt.json`。
             - 每个 `receipt.json` 产物条目使用以下格式之一：
               - 本地文件：`{"kind":"file","path":"relative/path/to/file.json","type":"json"}`。路径必须指向工作区内真实存在的文件。
@@ -76,7 +76,9 @@ ACTOR_LOOP:
             - 仅通过 `bash skill/model-engineer/scripts/run_step3_pipeline.sh` 运行；Bash 调用六个固定的 `step3_*.py` 算子。
             - **运行时 Python 不可变**：job 执行期间禁止创建/生成/编辑 `.py` 文件；禁止 `python -c` / heredoc Python。
             - 仅通过 Bash 环境变量调整：`OUTPUT_DIR`、`USER_ID_COL`、`LABEL_COL`、`PYTHON_BIN`、`STEP_START`、`STEP_END`。
-            - **特征工程交接**：从只读共享产物区的 `manifest.json` 中定位上一步已发布产物，将 `step1_output_meta.json` 和 `step2_4_wide_userfiltered.csv` 复制到当前任务工作区根目录（环境变量 `OUTPUT_DIR` 指向该目录；不要创建名为 `OUTPUT_DIR` 的子目录）。
+            - 调参不改 Python，也不要手写 `step3_tune_trials.json`。直接跑完整流水线（`STEP_START=1`、`STEP_END=6`）。固定 6 组提升树配方，每组登记浅层树深度 4、6、8。五折 fast-search（KEEP、400 轮上限）可断点续跑；正式 80/20 再做全量 A/B 与白盒。流水线结束写出 `receipt.json`。
+            - 每一组做 5 折。五次验证集 AUC 的平均最高的一组获胜；平均分相差不到 0.001 时，留训练和验证平均差距更小的一组。流水线再用获胜参数在 80/20 上重新训练一次，写出正式的 `step3_*` 产物和 `step3_tune_report.json`。不要自己循环训练，也不要改比较规则。这一步会比较久。
+            - **特征工程交接**：从只读共享产物区的 `manifest.json` 中定位上一步已发布产物，将 `step1_output_meta.json` 和 `step2_4_wide_userfiltered.csv` 复制到当前任务工作区根目录；若存在则一并复制 `step2_4_wide_test.csv`（step1 holdout，供流水线末尾 `holdout_eval.py` 评估）。环境变量 `OUTPUT_DIR` 指向该目录；不要创建名为 `OUTPUT_DIR` 的子目录。
             - 从 `step1_output_meta.json` 的 `user_id_columns`（取其中在 CSV 列名中命中的第一列）和 `label_column` 设置 `USER_ID_COL` 和 `LABEL_COL`，然后从 `OUTPUT_DIR/step2_4_wide_userfiltered.csv` 训练。
             - **纯本地数据平面**：模型工程不得以任何方式连接仓（数据库）。禁止使用仓 MCP、Bash/Shell 客户端、`curl`、数据库驱动或共享仓 I/O 辅助工具。禁止创建、执行或提交 SQL 脚本及 SQL 语句。
             - 直接用本地 Python（`pandas.read_csv`）读取最终 FE CSV。所有生成的产出物只写入当前 job workspace（`OUTPUT_DIR`）；禁止写入其他 workspace 或数据库。
@@ -87,7 +89,7 @@ ACTOR_LOOP:
 
             ## 职责
 
-            - 产出全部 `step3_*` 本地产物，包括供 NL2SQL 使用的 `step3_5_rule_card.csv` 和 `step3_6_score_rule.csv`；记录 `receipt.json`。
+            - 产出全部 `step3_*` 本地产物，包括供 NL2SQL 使用的 `step3_5_rule_card.csv` 和 `step3_6_score_rule.csv`。`receipt.json` 只能由 `scripts/write_step3_receipt.py` 写到工作区根，禁止手写。
 
             ## 原生套件运行时适配
 

@@ -295,6 +295,39 @@ def check_step2_4(check: Checklist, out_dir: Path) -> None:
         check.add("step2_4", "label 仅含 0/1", invalid_count == 0, f"n_label_invalid={invalid}")
         check.add("step2_4", "用户键唯一", bool(report.get("user_key_unique", True)), "")
 
+    stats = _read_json(out_dir / "step1_sample_stats.json")
+    holdout = False
+    if isinstance(stats, dict):
+        test = stats.get("test_set_stats")
+        if isinstance(test, dict):
+            try:
+                holdout = int(test.get("train_overlap")) == 0 and int(test.get("total")) > 0
+            except (TypeError, ValueError):
+                holdout = False
+    if holdout or bool((report or {}).get("holdout_export")):
+        test_csv = out_dir / "step2_4_wide_test.csv"
+        if _check_present(check, "step2_4", test_csv, "step2_4_wide_test.csv (holdout)"):
+            try:
+                with test_csv.open("r", encoding="utf-8-sig", newline="") as stream:
+                    reader = csv.reader(stream)
+                    test_header = next(reader, None)
+                    test_rows = list(reader)
+                check.add(
+                    "step2_4",
+                    "holdout CSV 含数据行",
+                    bool(test_header) and len(test_rows) > 0,
+                    f"{len(test_rows)} 行",
+                )
+                if header and test_header:
+                    check.add(
+                        "step2_4",
+                        "holdout CSV 表头与训练宽表一致",
+                        header == test_header,
+                        "" if header == test_header else "表头不一致",
+                    )
+            except (OSError, csv.Error) as exc:
+                check.add("step2_4", "holdout CSV 可读", False, str(exc))
+
 
 def check_receipt(check: Checklist, out_dir: Path) -> None:
     receipt = _read_json(out_dir / "receipt.json")

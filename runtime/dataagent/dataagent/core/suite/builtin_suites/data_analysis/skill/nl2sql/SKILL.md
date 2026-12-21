@@ -215,7 +215,8 @@ LightGBM 教师参照：
 不得因模型质量门槛停止流程。
 
 ```bash
-export OUTPUT_DIR="<current workspace>"
+export OUTPUT_DIR="<current workspace 的绝对路径>"
+export RECEIPT_PATH="${OUTPUT_DIR}/receipt.json"
 export SQL_DIR="${OUTPUT_DIR}/sql"
 export NL2SQL_PREPROCESS_TEMPLATE_PATH="skill/nl2sql/scripts/step4_0_reconstruct_tree_preprocessing.py"
 export NL2SQL_TEMPLATE_PATH="skill/nl2sql/scripts/step4_1_generate_sql.py"

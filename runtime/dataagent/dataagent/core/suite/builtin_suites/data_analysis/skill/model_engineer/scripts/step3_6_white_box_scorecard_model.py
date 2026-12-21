@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from tune_space import load_active
 from scipy.stats import spearmanr
 from sklearn.metrics import roc_auc_score
 from sklearn.preprocessing import KBinsDiscretizer
@@ -54,9 +55,11 @@ y_valid_score = valid_pred['score'].values
 baseline_pos_rate = y_valid_label.mean()
 print(f"  基准正样本率: {baseline_pos_rate:.4f}")
 
-print("\n[3_6_2] 特征筛选（Top 20% + 重要性分层权重）...")
+tune = load_active(OUTPUT_DIR)
+scorecard_top_fraction = float(tune["scorecard_top_fraction"])
+print(f"\n[3_6_2] 特征筛选（Top {scorecard_top_fraction:.0%} + 重要性分层权重）...")
 total_features = len(feature_importance)
-N_TOP = int(np.ceil(total_features * 0.20))
+N_TOP = int(np.ceil(total_features * scorecard_top_fraction))
 WOE_SCALE = 10
 SCORE_CLIP_MIN = -30
 SCORE_CLIP_MAX = 30
@@ -81,7 +84,7 @@ def get_weight(rank):
         return 0.4
 
 top_feats['feature_weight'] = top_feats['rank'].apply(get_weight)
-print(f"  总特征数: {total_features}, Top20% = {N_TOP}")
+print(f"  总特征数: {total_features}, Top {scorecard_top_fraction:.0%} = {N_TOP}")
 print(f"  阈值: Top5%<=rank{thresh_5} 权重1.0, 5-10% 权重0.8, 10-15% 权重0.6, 15-20% 权重0.4")
 print(
     f"  权重分布: 1.0→{(top_feats['rank']<=thresh_5).sum()}, "

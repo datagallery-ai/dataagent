@@ -16,6 +16,8 @@ from scipy.stats import spearmanr
 from sklearn.metrics import roc_auc_score
 from sklearn.preprocessing import KBinsDiscretizer, LabelEncoder
 from sklearn.tree import DecisionTreeRegressor, export_text
+from object_encoding import encode_object_series, stringify_object_series
+from tune_space import load_active
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", ".")).resolve()
 OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", DATA_DIR / "output")).resolve()
@@ -53,9 +55,16 @@ univariate_analysis = pd.read_csv(OUTPUT_DIR / "step3_3_univariate_analysis.csv"
 print(f"  验证集预测: {len(valid_pred)} rows")
 print(f"  特征重要性: {len(feature_importance)} features")
 
-print("\n[3_5_2] 特征筛选（Top30 或累计重要性 > 80%）...")
+tune = load_active(OUTPUT_DIR)
+tree_top_features = int(tune["tree_top_features"])
+tree_max_depth = int(tune["tree_max_depth"])
+tree_min_samples_leaf = int(tune["tree_min_samples_leaf"])
+print(
+    f"\n[3_5_2] 特征筛选（Top{tree_top_features}，深度 {tree_max_depth}，"
+    f"叶子至少 {tree_min_samples_leaf} 人）..."
+)
 cum_imp = feature_importance['gain_importance'].cumsum() / feature_importance['gain_importance'].sum()
-n_features = min(30, len(feature_importance))
+n_features = min(tree_top_features, len(feature_importance))
 top_features = feature_importance.head(n_features)['feature'].tolist()
 print(f"  选取 Top {n_features} 特征: {top_features}")
 
@@ -93,19 +102,23 @@ for col in num_cols:
 
 for col in object_cols:
     le = LabelEncoder()
-    all_vals = pd.concat([X_train_raw[col].astype(str), X_valid_raw[col].astype(str)]).fillna('__MISSING__')
+    all_vals = pd.concat(
+        [stringify_object_series(X_train_raw[col]), stringify_object_series(X_valid_raw[col])],
+        ignore_index=True,
+    )
     le.fit(all_vals)
-    X_train_binned[col] = le.transform(X_train_raw[col].astype(str).fillna('__MISSING__'))
-    X_valid_binned[col] = le.transform(X_valid_raw[col].astype(str).fillna('__MISSING__'))
+    classes = [str(value) for value in le.classes_]
+    X_train_binned[col] = encode_object_series(X_train_raw[col], classes)
+    X_valid_binned[col] = encode_object_series(X_valid_raw[col], classes)
 
 X_train_binned = X_train_binned.astype(float).fillna(-1)
 X_valid_binned = X_valid_binned.astype(float).fillna(-1)
 print(f"  分箱完成: {len(top_features)} features ({len(num_cols)} numeric, {len(object_cols)} object)")
 
-print("\n[3_5_4] 训练浅层决策树（深度=6）...")
+print(f"\n[3_5_4] 训练浅层决策树（深度={tree_max_depth}）...")
 tree_model = DecisionTreeRegressor(
-    max_depth=6,
-    min_samples_leaf=50,
+    max_depth=tree_max_depth,
+    min_samples_leaf=tree_min_samples_leaf,
     random_state=RANDOM_STATE
 )
 tree_model.fit(X_train_binned, y_train_score)
@@ -121,7 +134,7 @@ print(f"  Spearman 相关系数: {spearman_corr:.4f}")
 print(f"  白盒 AUC: {valid_auc:.4f}, LGBM AUC: {lgb_auc:.4f}, 差距: {auc_gap:+.4f}")
 
 print("\n[3_5_5] 提取打分规则...")
-tree_rules_text = export_text(tree_model, feature_names=top_features, max_depth=6)
+tree_rules_text = export_text(tree_model, feature_names=top_features, max_depth=tree_max_depth)
 
 
 def extract_rules_from_tree(tree, feature_names):

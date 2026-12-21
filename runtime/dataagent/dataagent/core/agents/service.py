@@ -185,7 +185,12 @@ class AgentService:
         envelope["agent_id"] = normalized_agent_id
         resolved_timeout_sec = int(envelope.get("timeout_sec") or DEFAULT_SUBMIT_SUBAGENT_TIMEOUT_SEC)
         resolved_parent_tool_call_id = str(envelope.get("parent_tool_call_id") or "")
-        reused = bool(resolved_workspace_rel_path)
+        # A freshly allocated workspace is passed by path so the task can name
+        # the receipt file, but it must not hydrate prior messages.
+        if "reuse_workspace" in envelope:
+            reused = bool(envelope.get("reuse_workspace"))
+        else:
+            reused = bool(resolved_workspace_rel_path)
         job_id = JobService.new_job_id()
 
         # Snapshot OTel config at submit time so the sub-agent's parent_span_id

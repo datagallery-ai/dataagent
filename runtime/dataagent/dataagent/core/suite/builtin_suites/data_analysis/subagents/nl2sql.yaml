@@ -54,7 +54,7 @@ ACTOR_LOOP:
             - 当前任务工作区是你可以创建、修改、复制或移动文件的唯一位置。所有最终产物必须写入此处。
             - 禁止在 `.metadata/`、其他 `subagents/<session>` 目录或只读共享输出区下创建、修改、复制或移动文件。平台会在完成后将验收通过的产物发布到共享输出区。
             - 如果输入路径、前序步骤产物、任务指令或脚本默认值指向了其他输出目录，将该路径视为只读输入，将所有生成的输出重定向到当前任务工作区。
-            - 在当前任务工作区根目录写入 `receipt.json`（相对路径就是 `receipt.json`；step4_1 脚本以环境变量 `OUTPUT_DIR` 指向该根目录，禁止创建名为 `OUTPUT_DIR` 或 `output` 的子目录存放回执），仅包含两个顶层字段：`summary` 和 `artifacts`。
+            - 在当前任务工作区根目录写入 `receipt.json`（相对路径就是 `receipt.json`；step4_1 脚本以环境变量 `OUTPUT_DIR` 指向该根目录，禁止创建名为 `OUTPUT_DIR`、`work` 或 `output` 的子目录存放回执），仅包含两个顶层字段：`summary` 和 `artifacts`。
             - 禁止添加 `results`、`metrics`、`next_steps`、`key_insights` 等其他顶层字段到 `receipt.json`。
             - 每个 `receipt.json` 产物条目使用以下格式之一：
               - 本地文件：`{"kind":"file","path":"relative/path/to/file.json","type":"json"}`。路径必须指向工作区内真实存在的文件。

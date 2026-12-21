@@ -19,6 +19,10 @@ python skill/feature-engineer/scripts/step2_4_driver.py append-csv \
 
 写出非空 `step2_4_wide_userfiltered.csv` 后才能做契约校验 / step2_5。
 
+**训练 CSV 只能含训练用户**：若 `step1_sample_stats.json` 启用 holdout，`prepare` 会多出 `step2_4_count_train`，清单 `export` 指向
+`raw_step2_4_count_train.json`，`export-plan` 生成的批次已 `INNER JOIN step1_temp_sampled_users`。
+测试宽表按 `step2_4_export_test_holdout.md` 走清单 `holdout` 段（`holdout-export-plan` + `step2_4_wide_test.csv`）。
+
 ## 导出方式
 
 **默认**：MCP 分批 `SELECT`（不需要密码，**不要** `curl` 直连）。
