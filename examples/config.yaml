@@ -32,7 +32,7 @@ models:
     api_key: $env{LLM_API_KEY}
     timeout_seconds: 300
     max_retries: 2
-    stream_usage: false
+    stream_usage: true
     temperature: null
     max_tokens: null
     max_input_tokens: null

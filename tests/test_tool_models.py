@@ -58,7 +58,7 @@ def test_native_model_configuration_and_unknown_alias(tool_runtime):
             "base_url": settings.models["fast"].base_url,
             "api_key": settings.models["fast"].api_key,
             "use_responses_api": False,
-            "stream_usage": False,
+            "stream_usage": settings.models["fast"].stream_usage,
             "max_retries": 0,
             "timeout": settings.models["fast"].timeout_seconds,
         }
