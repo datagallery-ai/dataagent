@@ -43,11 +43,6 @@ import sql_dialect  # noqa: E402
 _PROFILE: sql_dialect.WarehouseProfile | None = None
 
 
-def current_profile() -> sql_dialect.WarehouseProfile:
-    global _PROFILE
-    if _PROFILE is None:
-        _PROFILE = sql_dialect.profile_from_data_source(load_data_source(Path(".")))
-    return _PROFILE
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -59,6 +54,13 @@ from step2_driver_common import (  # noqa: E402
     unbound_placeholders,
     write_manifest,
 )
+
+
+def current_profile() -> sql_dialect.WarehouseProfile:
+    global _PROFILE
+    if _PROFILE is None:
+        _PROFILE = sql_dialect.profile_from_data_source(load_data_source(Path(".")))
+    return _PROFILE
 from step2_3_expand_sql import (  # noqa: E402
     _extract_results,
     _load_payloads,
@@ -73,6 +75,10 @@ STATS_TEMPLATE = SCRIPTS_DIR / "step2_4_stats_validation.sql"
 COLUMNS_TEMPLATE = SCRIPTS_DIR / "step2_4_columns_validation.sql"
 
 COUNT_TEMPLATE = SCRIPTS_DIR / "step2_4_count.sql"
+COUNT_TRAIN_TEMPLATE = SCRIPTS_DIR / "step2_4_count_train.sql"
+HOLDOUT_MATERIALIZE_TEMPLATE = SCRIPTS_DIR / "step2_4_holdout_materialize.sql"
+HOLDOUT_COUNT_TEMPLATE = SCRIPTS_DIR / "step2_4_holdout_count.sql"
+SAMPLE_STATS = "step1_sample_stats.json"
 
 CLEANING_SQL = "step2_4_user_cleaning_expanded.sql"
 CLEANING_DROP_SQL = "step2_4_user_cleaning_drop.sql"
@@ -82,11 +88,19 @@ COUNT_SQL = "step2_4_count_expanded.sql"
 RAW_STATS = "raw_step2_4_stats.json"
 RAW_COLUMNS = "raw_step2_4_columns.json"
 RAW_COUNT = "raw_step2_4_count.json"
+RAW_COUNT_TRAIN = "raw_step2_4_count_train.json"
+RAW_HOLDOUT_COUNT = "raw_step2_4_holdout_count.json"
 RAW_EXPORT_COUNT = "raw_export_count.json"
 REPORT_JSON = "step2_4_user_filter_report.json"
 MARKER = "gate_data_verified_2_4.txt"
 WIDE_CSV = "step2_4_wide_userfiltered.csv"
+WIDE_TEST_CSV = "step2_4_wide_test.csv"
 BATCH_FILE = "step2_4_export_batch_{index:04d}.sql"
+HOLDOUT_BATCH_FILE = "step2_4_holdout_export_batch_{index:04d}.sql"
+COUNT_TRAIN_SQL = "step2_4_count_train_expanded.sql"
+HOLDOUT_MATERIALIZE_SQL = "step2_4_holdout_materialize_expanded.sql"
+HOLDOUT_MATERIALIZE_DROP_SQL = "step2_4_holdout_materialize_drop.sql"
+HOLDOUT_COUNT_SQL = "step2_4_holdout_count_expanded.sql"
 
 # step2_4 的输入宽表：默认 step2_3_wide_cleaned；step2_3b（语义特征）生效时切换为
 # step2_3b_wide_semantic（以 progress_step2_3b.txt 为准，由 step2_3b gate 写出）。
@@ -101,6 +115,26 @@ BATCH_SQL = (
     "-- 本文件禁止手工改写；OFFSET 由驱动按 total_rows / batch_size 递增。\n"
     "SELECT *\n"
     "FROM {{output_database}}.step2_4_wide_userfiltered\n"
+    "ORDER BY <user_id>\n"
+    "LIMIT @LIMIT@ OFFSET @OFFSET@;\n"
+)
+
+BATCH_SQL_TRAIN_ONLY = (
+    "-- step2_4 训练 CSV 导出批次（holdout：仅 step1_temp_sampled_users）\n"
+    "-- 本文件禁止手工改写；OFFSET 由驱动按 total_rows / batch_size 递增。\n"
+    "SELECT w.*\n"
+    "FROM {{output_database}}.step2_4_wide_userfiltered AS w\n"
+    "INNER JOIN {{output_database}}.step1_temp_sampled_users AS s\n"
+    "  ON w.<user_id> = s.user_key\n"
+    "ORDER BY w.<user_id>\n"
+    "LIMIT @LIMIT@ OFFSET @OFFSET@;\n"
+)
+
+HOLDOUT_BATCH_SQL = (
+    "-- step2_4 holdout CSV 导出批次（step1 测试用户）\n"
+    "-- 本文件禁止手工改写；OFFSET 由驱动按 total_rows / batch_size 递增。\n"
+    "SELECT *\n"
+    "FROM {{output_database}}.step2_4_wide_test_holdout\n"
     "ORDER BY <user_id>\n"
     "LIMIT @LIMIT@ OFFSET @OFFSET@;\n"
 )
@@ -167,6 +201,11 @@ def _bind(
         "/*__N_NEG__*/": profile.count_if(f"{string_label} = '0'"),
         "/*__MATERIALIZE_HEAD__*/": profile.materialize_head_text(
             "{{output_database}}.step2_4_wide_userfiltered",
+            order_by=("<user_id>",),
+            settings=("allow_nullable_key = 1",),
+        ),
+        "/*__HOLDOUT_MATERIALIZE_HEAD__*/": profile.materialize_head_text(
+            "{{output_database}}.step2_4_wide_test_holdout",
             order_by=("<user_id>",),
             settings=("allow_nullable_key = 1",),
         ),
@@ -243,8 +282,29 @@ def _profile_filter_clause(roles: dict[str, str]) -> str:
         if not column:
             continue
         conditions.append(f"<{role}> IS NOT NULL")
-        conditions.append(f"toString(<{role}>) != ''")
+        conditions.append(f"{current_profile().string_cast(f'<{role}>')} != ''")
     return "\n  AND ".join(conditions)
+
+
+def _materialize_jobs(
+    out_dir: Path,
+    bound_sql: str,
+    *,
+    sql_name: str,
+    drop_sql_name: str,
+    job_name: str,
+) -> list[dict[str, Any]]:
+    """Write create(/drop) SQL and return submit jobs for a dialect-aware materialize."""
+    if current_profile().capabilities.create_or_replace:
+        _write(out_dir / sql_name, bound_sql, sql_name)
+        return [{"name": job_name, "command_file": sql_name, "collect_as": None}]
+    drop_sql, create_sql = split_materialize_statements(_non_comment_text(bound_sql))
+    _write(out_dir / drop_sql_name, drop_sql, drop_sql_name)
+    _write(out_dir / sql_name, create_sql, sql_name)
+    return [
+        {"name": f"{job_name}_drop", "command_file": drop_sql_name, "collect_as": None},
+        {"name": job_name, "command_file": sql_name, "collect_as": None},
+    ]
 
 
 def _resolve_input_table(out_dir: Path, override: str | None = None) -> str:
@@ -254,6 +314,33 @@ def _resolve_input_table(out_dir: Path, override: str | None = None) -> str:
     if (out_dir / SEMANTIC_MARKER).is_file():
         return SEMANTIC_TABLE
     return BASE_INPUT_TABLE
+
+
+def _holdout_enabled(out_dir: Path) -> bool:
+    """True when step1 holdout is active (test users exist and do not overlap train)."""
+    stats = _read_json(out_dir / SAMPLE_STATS)
+    if not stats:
+        return False
+    test = stats.get("test_set_stats")
+    if not isinstance(test, dict):
+        return False
+    overlap = _as_int(test.get("train_overlap"))
+    total = _as_int(test.get("total"))
+    if overlap != 0:
+        return False
+    return total is not None and total > 0
+
+
+def _manifest_holdout_enabled(out_dir: Path) -> bool:
+    manifest_path = out_dir / MANIFEST
+    if manifest_path.is_file():
+        try:
+            payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            payload = None
+        if isinstance(payload, dict) and payload.get("holdout_export") is True:
+            return True
+    return _holdout_enabled(out_dir)
 
 
 def _manifest_input_table(out_dir: Path) -> str:
@@ -284,20 +371,13 @@ def _prepare(args: argparse.Namespace) -> None:
     cleaning_bound = _bind(
         CLEANING_TEMPLATE.read_text(encoding="utf-8"), schema, data_source, extra
     )
-    cleaning_jobs: list[dict] = []
-    if current_profile().capabilities.create_or_replace:
-        _write(out_dir / CLEANING_SQL, cleaning_bound, CLEANING_SQL)
-        cleaning_jobs = [
-            {"name": "step2_4_wide_userfiltered", "command_file": CLEANING_SQL, "collect_as": None},
-        ]
-    else:
-        drop_sql, create_sql = split_materialize_statements(_non_comment_text(cleaning_bound))
-        _write(out_dir / CLEANING_DROP_SQL, drop_sql, CLEANING_DROP_SQL)
-        _write(out_dir / CLEANING_SQL, create_sql, CLEANING_SQL)
-        cleaning_jobs = [
-            {"name": "step2_4_wide_userfiltered_drop", "command_file": CLEANING_DROP_SQL, "collect_as": None},
-            {"name": "step2_4_wide_userfiltered", "command_file": CLEANING_SQL, "collect_as": None},
-        ]
+    cleaning_jobs = _materialize_jobs(
+        out_dir,
+        cleaning_bound,
+        sql_name=CLEANING_SQL,
+        drop_sql_name=CLEANING_DROP_SQL,
+        job_name="step2_4_wide_userfiltered",
+    )
     _write(out_dir / STATS_SQL, _bind(STATS_TEMPLATE.read_text(encoding="utf-8"), schema, data_source, extra), STATS_SQL)
     _write(
         out_dir / COLUMNS_SQL,
@@ -306,17 +386,45 @@ def _prepare(args: argparse.Namespace) -> None:
     )
     _write(out_dir / COUNT_SQL, _bind(COUNT_TEMPLATE.read_text(encoding="utf-8"), schema, data_source, extra), COUNT_SQL)
 
+    holdout = _holdout_enabled(out_dir)
+    jobs: list[dict[str, Any]] = [
+        *cleaning_jobs,
+        {"name": "step2_4_stats_validation", "command_file": STATS_SQL, "collect_as": RAW_STATS},
+        {"name": "step2_4_columns_validation", "command_file": COLUMNS_SQL, "collect_as": RAW_COLUMNS},
+        {"name": "step2_4_count", "command_file": COUNT_SQL, "collect_as": RAW_COUNT},
+    ]
+    export_raw_count = RAW_COUNT
+    holdout_materialize_jobs: list[dict[str, Any]] = []
+    if holdout:
+        _write(
+            out_dir / COUNT_TRAIN_SQL,
+            _bind(COUNT_TRAIN_TEMPLATE.read_text(encoding="utf-8"), schema, data_source, extra),
+            COUNT_TRAIN_SQL,
+        )
+        jobs.append(
+            {"name": "step2_4_count_train", "command_file": COUNT_TRAIN_SQL, "collect_as": RAW_COUNT_TRAIN}
+        )
+        holdout_materialize_jobs = _materialize_jobs(
+            out_dir,
+            _bind(HOLDOUT_MATERIALIZE_TEMPLATE.read_text(encoding="utf-8"), schema, data_source, extra),
+            sql_name=HOLDOUT_MATERIALIZE_SQL,
+            drop_sql_name=HOLDOUT_MATERIALIZE_DROP_SQL,
+            job_name="step2_4_wide_test_holdout",
+        )
+        _write(
+            out_dir / HOLDOUT_COUNT_SQL,
+            _bind(HOLDOUT_COUNT_TEMPLATE.read_text(encoding="utf-8"), schema, data_source, extra),
+            HOLDOUT_COUNT_SQL,
+        )
+        export_raw_count = RAW_COUNT_TRAIN
+
     manifest = {
         "step": "step2_4",
         "stage": "prepare",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "input_table": input_table,
-        "jobs": [
-            *cleaning_jobs,
-            {"name": "step2_4_stats_validation", "command_file": STATS_SQL, "collect_as": RAW_STATS},
-            {"name": "step2_4_columns_validation", "command_file": COLUMNS_SQL, "collect_as": RAW_COLUMNS},
-            {"name": "step2_4_count", "command_file": COUNT_SQL, "collect_as": RAW_COUNT},
-        ],
+        "holdout_export": holdout,
+        "jobs": jobs,
         "after_collect": _collect_guard(
             f"python skill/feature-engineer/scripts/step2_4_driver.py gate "
             f"--stats {RAW_STATS} --columns {RAW_COLUMNS} --out-dir {out_dir}",
@@ -324,13 +432,15 @@ def _prepare(args: argparse.Namespace) -> None:
         ),
         "export": (
             f"python skill/feature-engineer/scripts/step2_4_driver.py export-plan "
-            f"--raw-count {RAW_COUNT} --schema {args.schema} --out-dir {out_dir}"
+            f"--raw-count {export_raw_count} --schema {args.schema} --out-dir {out_dir}"
         ),
         "save_note": (
             "collect_job 后必须用 step2_driver_common.py save-collect 落盘为清单 collect_as；"
             "禁止手工复制 payload。"
         ),
     }
+    if holdout:
+        manifest["holdout_materialize_jobs"] = holdout_materialize_jobs
     write_manifest(out_dir / MANIFEST, manifest)
 
 
@@ -445,6 +555,7 @@ def _gate(args: argparse.Namespace) -> None:
         "actual_cols": _as_int(columns.get("actual_cols")),
         "expected_cols": _as_int(columns.get("expected_cols")),
         "column_reconciled": True,
+        "holdout_export": _holdout_enabled(out_dir),
     }
     out_report = args.report_json or (out_dir / REPORT_JSON)
     out_report.parent.mkdir(parents=True, exist_ok=True)
@@ -502,6 +613,8 @@ def _export_plan(args: argparse.Namespace) -> None:
     schema = _read_json(args.schema)
     _role_columns(schema)
     data_source = load_data_source(out_dir)
+    holdout = _manifest_holdout_enabled(out_dir)
+    batch_template = BATCH_SQL_TRAIN_ONLY if holdout else BATCH_SQL
 
     jobs: list[dict[str, Any]] = []
     count = 0
@@ -510,7 +623,7 @@ def _export_plan(args: argparse.Namespace) -> None:
         limit = min(args.batch_size, n_rows - offset)
         count += 1
         name = BATCH_FILE.format(index=count)
-        sql = BATCH_SQL.replace("@LIMIT@", str(limit)).replace("@OFFSET@", str(offset))
+        sql = batch_template.replace("@LIMIT@", str(limit)).replace("@OFFSET@", str(offset))
         sql = _bind(sql, schema, data_source)
         path = out_dir / name
         _assert_expanded(path, sql)
@@ -536,6 +649,7 @@ def _export_plan(args: argparse.Namespace) -> None:
         "step": "step2_4",
         "stage": "export",
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "holdout_export": holdout,
         "n_rows": n_rows,
         "batch_size": args.batch_size,
         "jobs": jobs,
@@ -550,8 +664,47 @@ def _export_plan(args: argparse.Namespace) -> None:
             "可用 --batch / --source-glob 批量模式。"
         ),
     }
+    if holdout:
+        materialize_jobs = previous.get("holdout_materialize_jobs")
+        if not isinstance(materialize_jobs, list) or not materialize_jobs:
+            materialize_jobs = _materialize_jobs(
+                out_dir,
+                _bind(
+                    HOLDOUT_MATERIALIZE_TEMPLATE.read_text(encoding="utf-8"),
+                    schema,
+                    data_source,
+                ),
+                sql_name=HOLDOUT_MATERIALIZE_SQL,
+                drop_sql_name=HOLDOUT_MATERIALIZE_DROP_SQL,
+                job_name="step2_4_wide_test_holdout",
+            )
+        create_job = materialize_jobs[-1]
+        manifest["holdout"] = {
+            "materialize_sql": HOLDOUT_MATERIALIZE_SQL,
+            "count_sql": HOLDOUT_COUNT_SQL,
+            "count_collect_as": RAW_HOLDOUT_COUNT,
+            "materialize_jobs": materialize_jobs,
+            # 兼容旧文档：单 job 指向最终 CREATE
+            "materialize_job": create_job,
+            "count_job": {
+                "name": "step2_4_holdout_count",
+                "command_file": HOLDOUT_COUNT_SQL,
+                "collect_as": RAW_HOLDOUT_COUNT,
+            },
+            "export_plan": (
+                f"python skill/feature-engineer/scripts/step2_4_driver.py holdout-export-plan "
+                f"--raw-count {RAW_HOLDOUT_COUNT} --schema {args.schema} --out-dir {out_dir}"
+            ),
+            "note": (
+                "训练 CSV 导出完成后：按序提交 materialize_jobs → count_job 并 collect → 跑 export_plan "
+                f"→ 提交 holdout 批次 → 执行 holdout.after_collect 写出 {WIDE_TEST_CSV}"
+            ),
+        }
     write_manifest(manifest_path, manifest)
-    print(f"已生成 {len(jobs)} 个导出批次（n_rows={n_rows}, batch_size={args.batch_size}）")
+    train_label = "训练" if holdout else ""
+    print(f"已生成 {len(jobs)} 个{train_label}导出批次（n_rows={n_rows}, batch_size={args.batch_size}）")
+    if holdout:
+        print(f"holdout：见 {MANIFEST} 的 holdout 段（物化→计数→holdout-export-plan→append {WIDE_TEST_CSV}）")
 
 
 def _append_csv(args: argparse.Namespace) -> None:
@@ -616,6 +769,80 @@ def _append_csv(args: argparse.Namespace) -> None:
     print(f"已写出 {out_path}：{total_rows} 行，{batches} 批")
 
 
+def _holdout_export_plan(args: argparse.Namespace) -> None:
+    out_dir: Path = args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if not _manifest_holdout_enabled(out_dir):
+        raise SystemExit("holdout 未启用；无需 holdout-export-plan")
+
+    rows: list[dict[str, Any]] = []
+    for path in args.raw_count:
+        if not path.is_file():
+            raise SystemExit(f"未找到 holdout 总行数 payload：{path}")
+        rows.extend(_rows(path))
+    if not rows:
+        raise SystemExit("holdout 总行数 payload 为空，无法生成导出批次")
+    n_rows = _as_int(rows[0].get("n_rows"))
+    if n_rows is None or n_rows <= 0:
+        raise SystemExit(f"holdout n_rows 必须为正整数，实际 {rows[0].get('n_rows')!r}")
+
+    if args.batch_size <= 0:
+        raise SystemExit(f"--batch-size 必须为正整数，实际 {args.batch_size}")
+
+    schema = _read_json(args.schema)
+    _role_columns(schema)
+    data_source = load_data_source(out_dir)
+
+    jobs: list[dict[str, Any]] = []
+    count = 0
+    offset = 0
+    while offset < n_rows:
+        limit = min(args.batch_size, n_rows - offset)
+        count += 1
+        name = HOLDOUT_BATCH_FILE.format(index=count)
+        sql = HOLDOUT_BATCH_SQL.replace("@LIMIT@", str(limit)).replace("@OFFSET@", str(offset))
+        sql = _bind(sql, schema, data_source)
+        path = out_dir / name
+        _assert_expanded(path, sql)
+        path.write_text(_non_comment_text(sql).rstrip() + "\n", encoding="utf-8")
+        jobs.append(
+            {
+                "name": f"step2_4_holdout_export_batch_{count:04d}",
+                "command_file": name,
+                "collect_as": f"raw_step2_4_holdout_export_batch_{count:04d}.json",
+            }
+        )
+        offset += limit
+
+    manifest_path = out_dir / MANIFEST
+    previous: dict[str, Any] = {}
+    if manifest_path.is_file():
+        try:
+            previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            previous = {}
+    holdout_block = previous.get("holdout") if isinstance(previous.get("holdout"), dict) else {}
+    holdout_block = {
+        **holdout_block,
+        "n_rows": n_rows,
+        "batch_size": args.batch_size,
+        "export_jobs": jobs,
+        "after_collect": _collect_guard(
+            "python skill/feature-engineer/scripts/step2_4_driver.py append-csv "
+            + " ".join(f"--raw-batch {job['collect_as']}" for job in jobs)
+            + f" --csv {WIDE_TEST_CSV} --out-dir {out_dir}",
+            out_dir,
+        ),
+    }
+    manifest = {
+        **previous,
+        "holdout": holdout_block,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    write_manifest(manifest_path, manifest)
+    print(f"已生成 {len(jobs)} 个 holdout 导出批次（n_rows={n_rows}, batch_size={args.batch_size}）")
+
+
 def _check_collect(args: argparse.Namespace) -> int:
     return check_collect(args.manifest, expect_rows=args.expect_rows, out_dir=args.out_dir)
 
@@ -655,6 +882,16 @@ def main() -> None:
     append.add_argument("--out-dir", type=Path, default=Path("."))
     append.add_argument("--csv", type=Path, default=None)
     append.set_defaults(func=_append_csv)
+
+    holdout_export = sub.add_parser(
+        "holdout-export-plan",
+        help="after holdout table materialized: turn holdout row count into export batches",
+    )
+    holdout_export.add_argument("--raw-count", type=Path, action="append", required=True)
+    holdout_export.add_argument("--schema", type=Path, default=Path("schema_resolution.json"))
+    holdout_export.add_argument("--batch-size", type=int, default=999)
+    holdout_export.add_argument("--out-dir", type=Path, default=Path("."))
+    holdout_export.set_defaults(func=_holdout_export_plan)
 
     check = sub.add_parser("check-collect", help="forward to step2_driver_common.check_collect")
     check.add_argument("--manifest", type=Path, required=True)

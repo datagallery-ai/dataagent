@@ -2,7 +2,29 @@
 
 `prelabeled` 和 `regular` 都执行本步。读取 schema 和 plan。先把当前仓的表清单与 `source_table_inventory.tables` 对齐：仓里多出的表补进 schema 和 plan；plan 里有而仓里没有的表，写阻塞说明并停下。
 
-然后为 `projections[]` 的每一张源表，在 `output_database` 建立同名表。过滤用户时只读 `step1_temp_sampled_users`。下面三个模板按 `projections[].type` 选用，编译后再提交。
+然后为 `projections[]` 的每一张源表，在 `output_database` 建立同名表。
+
+**训练投影（默认）**：过滤用户时只读 `step1_temp_sampled_users`。
+
+**Holdout 特征（下游要导出 `step2_4_wide_test.csv` 时）**：投影用户改为训练与测试的并集，且两段用户不交叠：
+
+```sql
+-- 在 {{output_database}} 中可先物化，或在 JOIN 处内联
+SELECT user_key, label FROM {{output_database}}.step1_temp_sampled_users
+UNION ALL
+SELECT user_key, label FROM {{output_database}}.step1_test_users
+```
+
+将下面模板里的 `step1_temp_sampled_users` 换成上述并集（或等价子查询），使交付表同时覆盖测试用户，供特征工程按 `step2_4_export_test_holdout.md` 切出测试宽表。训练 CSV 导出时仍必须只 JOIN `step1_temp_sampled_users`。
+
+Holdout 核对口径（建完后按这个核，不要再用默认的「只等于训练表行数」）：
+
+- `user_table`：去重用户数 = `step1_temp_sampled_users` 行数 + `step1_test_users` 行数（两表 `train_overlap = 0` 时即并集行数）。
+- 再分别 JOIN 训练表、测试表：训练段去重用户数 = `step1_temp_sampled_users` 行数；测试段去重用户数 = `step1_test_users` 行数。
+- 交付表内训练用户与测试用户交叠为 0。
+- `user_keyed`：去重用户数 ≤ 并集用户数；训练段、测试段分别不超过对应表行数，且两段不交叠。
+
+下面三个模板按 `projections[].type` 选用，编译后再提交。
 
 ## user_table
 
@@ -38,7 +60,7 @@ WHERE <valid_user>
 
 ## user_keyed
 
-保留源表列，只留下训练用户的行：
+保留源表列。默认只留下训练用户的行；Holdout 模式下留下训练与测试并集用户的行：
 
 ```sql
 <LOGICAL_MATERIALIZE target="{{output_database}}.<table>">
@@ -64,12 +86,12 @@ WHERE <sql_fragments.entity_filter>
 
 ## 建完后的核对
 
-每张表建完就核对该表：
+每张表建完就核对该表。默认用训练口径；Holdout 模式改用上面的并集口径。
 
-| type | 通过条件 |
-|---|---|
-| `user_table` | 去重用户数等于 `step1_temp_sampled_users` 的行数 |
-| `user_keyed` | 去重用户数小于或等于训练用户数 |
-| `entity_keyed` | 记录产出行数和源表行数 |
+| type | 默认通过条件 | Holdout 通过条件 |
+|---|---|---|
+| `user_table` | 去重用户数等于 `step1_temp_sampled_users` 的行数 | 去重用户数等于训练表与测试表并集行数；训练段、测试段分别等于对应表行数，且两段不交叠 |
+| `user_keyed` | 去重用户数小于或等于训练用户数 | 去重用户数小于或等于并集用户数；训练段、测试段分别不超过对应表行数，且两段不交叠 |
+| `entity_keyed` | 记录产出行数和源表行数 | 同左（不按用户过滤） |
 
 全部建完后，用 `<LOGICAL_COUNT_TABLES>` 统计 `output_database` 里不带 `step1_` 前缀的表。这个数量等于 `inventory_check.table_count` 后，读取 `scripts/step1_4_stats.md`。

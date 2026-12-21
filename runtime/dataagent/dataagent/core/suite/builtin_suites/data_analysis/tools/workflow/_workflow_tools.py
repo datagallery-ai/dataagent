@@ -39,6 +39,7 @@ def submit_agent_job(
     task: str,
     timeout_sec: int,
     workspace_rel_path: str = "",
+    reuse_workspace: bool | None = None,
 ) -> dict[str, Any]:
     """Submit a subagent job through the runtime agent service."""
     agent_service = runtime.ensure_job_services()
@@ -48,6 +49,8 @@ def submit_agent_job(
     resolved_workspace = str(workspace_rel_path or "").strip()
     if resolved_workspace:
         envelope["workspace_rel_path"] = resolved_workspace
+    if reuse_workspace is not None:
+        envelope["reuse_workspace"] = bool(reuse_workspace)
     return agent_service.submit(
         agent_id=agent_id,
         task=task,

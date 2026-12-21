@@ -83,10 +83,58 @@ validate_step_range
 assert_input_wide_table
 assert_operator_set
 
+BASE_OUTPUT="${OUTPUT_DIR%/}"
+export OUTPUT_DIR="${BASE_OUTPUT}"
+TUNE_HELPER="${SCRIPT_DIR}/tune_space.py"
+
+run_search() {
+  if (( STEP_END < 4 )); then
+    export OUTPUT_DIR="${BASE_OUTPUT}"
+    for ((step = 2; step <= STEP_END; step++)); do
+      run_operator "${step}"
+    done
+    return
+  fi
+  echo "Searching 6 LightGBM recipes at 3 tree depths with 5-fold cross-validation (fast search profile)"
+  OUTPUT_DIR="${BASE_OUTPUT}" "${PYTHON_BIN}" "${TUNE_HELPER}" cross-validate "${SCRIPT_DIR}" "${PYTHON_BIN}"
+  local winner
+  winner="$(tr -d '[:space:]' < "${BASE_OUTPUT}/step3_tune_winner.txt")"
+  if [[ -z "${winner}" ]]; then
+    echo "ERROR: cross-validation did not write a winner" >&2
+    exit 2
+  fi
+  echo "Selected tune trial ${winner} by 5-fold mean validation AUC"
+  echo "Refitting ${winner} on the 80/20 split"
+  export OUTPUT_DIR="${BASE_OUTPUT}"
+  for ((step = 2; step <= STEP_END; step++)); do
+    run_operator "${step}"
+  done
+}
+
 before_hashes="$(snapshot_python_operators)"
-for ((step = STEP_START; step <= STEP_END; step++)); do
-  run_operator "${step}"
-done
+OUTPUT_DIR="${BASE_OUTPUT}" "${PYTHON_BIN}" "${TUNE_HELPER}" profile
+
+if (( STEP_START <= 1 && STEP_END >= 1 )); then
+  OUTPUT_DIR="${BASE_OUTPUT}"
+  run_operator 1
+fi
+
+if (( STEP_END >= 2 )); then
+  if (( STEP_START <= 2 )); then
+    if (( STEP_START <= 1 )) || compgen -G "${BASE_OUTPUT}/step3_1_*" > /dev/null; then
+      run_search
+    else
+      echo "ERROR: step3_1 outputs are required before tune trials" >&2
+      exit 2
+    fi
+  else
+    OUTPUT_DIR="${BASE_OUTPUT}"
+    for ((step = STEP_START; step <= STEP_END; step++)); do
+      run_operator "${step}"
+    done
+  fi
+fi
+
 after_hashes="$(snapshot_python_operators)"
 
 if [[ "${before_hashes}" != "${after_hashes}" ]]; then
@@ -95,4 +143,13 @@ if [[ "${before_hashes}" != "${after_hashes}" ]]; then
 fi
 
 assert_operator_set
+
+if (( STEP_END >= 6 )); then
+  if [[ -f "${BASE_OUTPUT}/step2_4_wide_test.csv" ]]; then
+    echo "Scoring step1 holdout cohort from step2_4_wide_test.csv"
+    OUTPUT_DIR="${BASE_OUTPUT}" "${PYTHON_BIN}" "${SCRIPT_DIR}/holdout_eval.py"
+  fi
+  echo "Writing receipt.json with write_step3_receipt.py"
+  OUTPUT_DIR="${BASE_OUTPUT}" "${PYTHON_BIN}" "${SCRIPT_DIR}/write_step3_receipt.py"
+fi
 echo "step3 pipeline completed without creating or modifying Python operators"

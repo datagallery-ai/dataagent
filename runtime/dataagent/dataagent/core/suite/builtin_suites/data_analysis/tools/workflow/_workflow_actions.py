@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import shutil
 import tempfile
 import uuid
@@ -8,11 +7,24 @@ from pathlib import Path
 from typing import Any
 
 from dataagent.actions.tools.context import ToolExecutionContext
+from dataagent.core.agents.subagent_session import (
+    SubagentWorkspaceSession,
+    prepare_subagent_workspace,
+    resolve_subagent_workspace_session,
+)
 from dataagent.core.suite.builtin_suites.data_analysis.tools.workflow._workflow_tools import (
     error,
     runtime_controller,
     submit_agent_job,
     success,
+)
+from dataagent.core.suite.builtin_suites.data_analysis.tools.workflow.receipt_acceptance import (
+    load_normalized_receipt,
+    merge_retry_reason as _merge_retry_reason,
+    precheck_receipt_artifacts as _precheck_receipt_artifacts,
+    receipt_dispatch_lines,
+    resolve_job_artifact_source,
+    retry_reason_for_phase as _retry_reason_for_phase,
 )
 from dataagent.core.suite.builtin_suites.data_analysis.tools.workflow.scenario_loader import load_scenario_steps
 from dataagent.core.suite.builtin_suites.data_analysis.tools.workflow.status import (
@@ -306,10 +318,11 @@ def _submit_ready_step(
 ) -> dict[str, Any]:
     try:
         agent_id = str(current_step.get("owner_id") or "").strip()
+        session = _prepare_step_workspace(runtime, workspace_rel_path=workspace_rel_path)
         dispatch_task = _dispatch_task(
             workflow,
             current_step,
-            workspace_dir=runtime.workspace_dir,
+            workspace_dir=session.workspace_dir,
             override_task=str(task or "").strip(),
         )
         result = submit_agent_job(
@@ -318,7 +331,8 @@ def _submit_ready_step(
             agent_id=agent_id,
             task=dispatch_task,
             timeout_sec=timeout_sec,
-            workspace_rel_path=workspace_rel_path,
+            workspace_rel_path=session.workspace_rel_path,
+            reuse_workspace=bool(str(workspace_rel_path or "").strip()),
         )
         if str(result.get("status") or "").upper() == "ERROR":
             return result
@@ -346,7 +360,7 @@ def _complete_in_progress_step(
 ) -> dict[str, Any]:
     try:
         published_dir = _published_output_dir(runtime, job_result)
-        receipt = _read_job_receipt(published_dir)
+        receipt = _read_job_receipt(published_dir, workflow=workflow)
     except (OSError, ValueError) as exc:
         return _mark_current_step_failed(
             controller,
@@ -355,6 +369,7 @@ def _complete_in_progress_step(
             reason=str(exc),
         )
     try:
+        _precheck_receipt_artifacts(receipt, job_workspace=published_dir)
         archived_receipt = _map_published_receipt_artifacts(
             runtime=runtime,
             published_dir=published_dir,
@@ -408,10 +423,8 @@ def _recover_legacy_in_progress_step(
     elif job_status == "completed":
         try:
             published_dir = _published_output_dir(runtime, job_result)
-            receipt = _read_job_receipt(published_dir)
-            for artifact in receipt["artifacts"]:
-                if str(artifact.get("kind") or "file") == "file":
-                    _resolve_job_artifact_source(str(artifact.get("path") or ""), job_workspace=published_dir)
+            receipt = _read_job_receipt(published_dir, workflow=workflow)
+            _precheck_receipt_artifacts(receipt, job_workspace=published_dir)
         except (OSError, ValueError) as exc:
             failed = _mark_current_step_failed(
                 controller,
@@ -454,7 +467,7 @@ def _recover_legacy_in_progress_step(
         controller,
         updated_workflow if isinstance(updated_workflow, dict) else workflow,
         failed_step,
-        retry_reason=retry_reason,
+        retry_reason=_merge_retry_reason(retry_reason, str(failed.get("retry_reason") or "")),
     )
 
 
@@ -471,6 +484,7 @@ def _mark_current_step_failed(
     except ValueError as exc:
         return error(exc)
     silenced = str(status.get("status") or "") == "silent"
+    suggested_retry_reason = _retry_reason_for_phase(phase, reason)
     return success(
         active=not silenced,
         action="workflow_silenced_retry_limit" if silenced else "current_step_failed",
@@ -478,6 +492,7 @@ def _mark_current_step_failed(
         job_status=job_status,
         failure_phase=phase,
         failure_reason=reason,
+        retry_reason=suggested_retry_reason,
         retry_count=_step_retry_count(status, job_id),
         max_retries=MAX_STEP_RETRIES,
         workflow_status=status,
@@ -487,7 +502,8 @@ def _mark_current_step_failed(
             if silenced
             else (
                 f"Current workflow step failed: {reason}. "
-                "Call advance_data_analysis_workflow with action=retry_current_step and retry_reason."
+                "Call advance_data_analysis_workflow with action=retry_current_step "
+                f"and retry_reason={suggested_retry_reason!r}."
             )
         ),
     )
@@ -560,13 +576,7 @@ def _dispatch_task(
                 f"Select the entry with subagent_id `{input_publication_id}` before reading local input files.",
             ]
         )
-    lines.extend(
-        [
-            "",
-            "Write artifacts in the current subagent workspace.",
-            "Write a receipt.json file in the current subagent workspace.",
-        ]
-    )
+    lines.extend(receipt_dispatch_lines(workspace_dir))
     previous_receipt = _previous_step_receipt(status, str(current_step.get("id") or ""))
     previous_summary = str(previous_receipt.get("summary") or "").strip()
     previous_artifacts = [item for item in previous_receipt.get("artifacts", []) if isinstance(item, dict)]
@@ -662,15 +672,23 @@ def _previous_step_receipt(status: dict[str, Any], current_step_id: str) -> dict
     return {"summary": "", "artifacts": []}
 
 
-def _read_job_receipt(job_workspace: Path) -> dict[str, Any]:
-    receipt_path = job_workspace / "receipt.json"
-    try:
-        payload = json.loads(receipt_path.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise ValueError(f"receipt.json not found in current subagent job workspace: {receipt_path}") from exc
-    except json.JSONDecodeError as exc:
-        raise ValueError("receipt.json must contain valid JSON") from exc
-    return _validate_job_receipt(payload)
+def _prepare_step_workspace(runtime: Any, *, workspace_rel_path: str) -> SubagentWorkspaceSession:
+    """Allocate a fresh subagent workspace, or bind one the caller asked to reuse."""
+    parent = Path(getattr(runtime, "workspace_dir", "")).expanduser().resolve()
+    config = _runtime_config(runtime)
+    relative = str(workspace_rel_path or "").strip()
+    if relative:
+        return resolve_subagent_workspace_session(
+            parent_workspace=parent,
+            workspace_rel_path=relative,
+            config=config,
+        )
+    return prepare_subagent_workspace(parent_workspace=parent, config=config)
+
+
+def _read_job_receipt(job_workspace: Path, workflow: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Read receipt.json from the published snapshot, rewriting nested artifact paths in memory."""
+    return _validate_job_receipt(load_normalized_receipt(job_workspace, workflow=workflow))
 
 
 def _validate_job_receipt(payload: Any) -> dict[str, Any]:
@@ -755,18 +773,7 @@ def _published_output_dir(runtime: Any, job_result: dict[str, Any]) -> Path:
 
 
 def _resolve_job_artifact_source(raw_path: str, *, job_workspace: Path) -> Path:
-    text = str(raw_path or "").strip()
-    if not text:
-        raise ValueError("artifact path is required")
-    path = Path(text)
-    candidate = path.resolve() if path.is_absolute() else (job_workspace / path).resolve()
-    try:
-        candidate.relative_to(job_workspace.resolve())
-    except ValueError as exc:
-        raise ValueError(f"artifact path is outside job workspace: {raw_path}") from exc
-    if not candidate.is_file():
-        raise ValueError(f"artifact file not found: {raw_path}")
-    return candidate
+    return resolve_job_artifact_source(raw_path, job_workspace=job_workspace)
 
 
 def _artifact_type_from_path(path: str) -> str:

@@ -79,6 +79,9 @@ def _validate_contract(args: argparse.Namespace) -> int:
 
 def _receipt(args: argparse.Namespace) -> int:
     argv = ["--out-dir", str(args.out_dir)]
+    output = getattr(args, "output", None)
+    if output is not None:
+        argv += ["--output", str(output)]
     if args.summary is not None:
         argv += ["--summary", str(args.summary)]
     return _run("step2_5_receipt.py", argv)
@@ -195,6 +198,7 @@ def main() -> None:
 
     receipt = sub.add_parser("receipt", help="generate receipt.json")
     receipt.add_argument("--out-dir", type=Path, default=Path("."))
+    receipt.add_argument("--output", type=Path, default=None, help="defaults to the workspace-root receipt.json")
     receipt.add_argument("--summary", type=str, default=None)
     receipt.set_defaults(func=_receipt)
 
@@ -215,6 +219,7 @@ def main() -> None:
     finalize.add_argument("--cleaning-report", type=Path, default=None)
     finalize.add_argument("--enforce", action="store_true")
     finalize.add_argument("--summary", type=str, default=None)
+    finalize.add_argument("--output", type=Path, default=None, help="defaults to the workspace-root receipt.json")
     finalize.add_argument("--report-json", type=Path, default=None)
     finalize.set_defaults(func=_finalize)
 
