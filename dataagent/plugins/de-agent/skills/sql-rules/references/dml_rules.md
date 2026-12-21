@@ -180,7 +180,8 @@
    - 禁止使用占位字面量、空字符串或泛化“未知值”（e.g. `'<unknown>'`、`'<other>'`）作为分类入表，除非需求明确要求保留未知分类并说明下游含义。
 4. **指标类字段可填充，但必须按语义填充**：
    - 计数/金额/时长等可加性指标，在 LEFT JOIN 或 UNION ALL 补齐宽列时可 `COALESCE(metric, 0)`，但必须在需求表说明“缺失表示无行为”。
-   - 比率类字段不要直接 `COALESCE(rate, 0)` 掩盖分母为空；必须使用 `IF(denominator != 0, numerator / denominator, 0)`。
+   - 聚合输入全为 NULL 时，`SUM`、`MAX`、`AVG` 的结果保持 NULL；除非用户或已确认的业务证据明确规定“缺失表示零”，不得给聚合输入或结果加 `COALESCE(..., 0)`。非空行数计数为 0 不代表同一组的时长、金额之和应为 0。
+   - 比率类字段保留分子、分母的 NULL 传播；分母为 0 时默认返回 NULL（如 `CASE WHEN denominator = 0 THEN NULL ELSE numerator / denominator END`）。只有已确认的业务规则明确要求零分母输出 0 时才返回 0，不得将分母为 NULL 与分母为 0 混为一谈。
    - 日期、时间、状态码、分类标签等非可加字段默认不补 0；缺失时过滤或 HITL。
 5. **序列字段空值策略**：
    - 参与序列拼接的业务对象为空时，先过滤；空对象不得进入 `ConcatWithRank`。

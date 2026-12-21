@@ -87,21 +87,9 @@ and declared joins. Do not add assumptions simply to make the answer look cleane
 - Do not filter out NULL measurements or names unless requested or logically required
   by the predicate. SQL NULL is a valid result. Preserve the observed schema's record
   shape rather than inventing additional rows or zero-valued missing entities.
-- Preserve SQL NULL semantics through aggregates and derived metrics. `SUM`/`MAX` over
-  an all-NULL population remains NULL; do not wrap it in `COALESCE(..., 0)` unless the
-  request or observed definition explicitly requires zero. Keep a conditional row count
-  separate from a sum: counting non-NULL measurements does not authorize replacing
-  NULL aggregate values with zero.
-- Carry every explicitly requested grouping key through each window's aggregation,
-  ranking and joins. Keep the same grain across those stages unless the request or
-  observed evidence explicitly defines a different grain. Do not silently drop or add
-  an identifier because another table or intermediate result uses a different key.
 - Use only the requested filters and time boundaries. Do not add record-category,
   ownership, non-null or quality filters merely because they seem desirable.
   Translate explicit evidence predicates literally: equality is not substring matching.
-  For sequence outputs, exclude NULL/empty identifiers only when the request or observed
-  schema/value evidence establishes that they are missing identifiers; do not infer this
-  from a low or surprising row count.
   When multiple tables have similarly named fields, use their descriptions and the
   relationship to the requested fact, not the first matching column name. Keep the
   population of a maximum/minimum separate from other filters unless the question
