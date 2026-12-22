@@ -42,7 +42,7 @@ COVERAGE = {
     "engineering": "原交付静态检查：DDL 类型/注释/命名、分区、禁用函数/UDF 前缀、JOIN/CTE、列和元数据核对",
     "grain_join": "常量窗口排序、关联键与聚合键不一致风险；不证明任意维表唯一性",
     "time": "宏算术、DateFormat 参数数、日期整数加减、分区边界和元数据时间戳单位冲突",
-    "null_filter": "属性过滤先于取最新；不裁决 LEFT JOIN 后过滤、NULL 保留或补值口径",
+    "null_filter": "属性过滤先于取最新；不裁决 LEFT JOIN 后过滤、NULL 保留或补值口径；字符串 COALESCE 回退",
     "metrics": "整数截断风险、字符串数值比较；不裁决分母兜底和舍入阶段",
     "sequence": "ConcatWithRank 参数数/GROUP BY、排序号来源/缩放、collect_list 顺序风险；不推断 TopN/业务编码",
 }
@@ -259,6 +259,11 @@ class RuleDetector:
             "SEQUENCE_UNSTABLE_AGG": (
                 "禁止用 `CONCAT_WS",
                 "collect_list 的使用存在顺序/兼容性风险。",
+            ),
+            "STRING_COALESCE": (
+                "字符串类型回退规则",
+                "COALESCE 及其等价写法 NVL、IFNULL 遇到空串会停止回退。"
+                "请用 bicoredata.IsEmpty 配合 IF 或 CASE WHEN 按优先级取值。",
             ),
             "FILTER_BEFORE_LATEST": (
                 "按 JOIN key 用窗口函数取最近",
