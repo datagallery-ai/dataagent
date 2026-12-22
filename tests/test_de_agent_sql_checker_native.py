@@ -163,6 +163,86 @@ async def test_native_schema_evidence_keeps_latest_types_and_provenance(tmp_path
     assert evidence["status"] == "loaded" and evidence["table_count"] == 1
 
 
+async def test_string_coalesce_follows_cte_schema_without_model(tmp_path):
+    tool, _, runtime, loader = setup(tmp_path)
+    save = loader.load(PLUGIN, "utils/evidence.py:save_evidence")
+    save(
+        runtime.context,
+        "schema",
+        "db.src",
+        {
+            "db.src.id": {"type": "string"},
+            "db.src.backup": {"type": "STRING"},
+            "db.src.cnt": {"type": "BIGINT"},
+        },
+    )
+    dml = """WITH t AS (SELECT id AS uid, backup, cnt, CAST(cnt AS VARCHAR(32)) AS code FROM db.src)
+INSERT OVERWRITE biads.ads_result PARTITION (pt_d='$date')
+SELECT COALESCE(t.uid, t.backup) AS user_id, COALESCE(t.cnt, 0) AS cnt FROM t
+WHERE COALESCE(t.code, '') = '1'"""
+    (tmp_path / "dml.sql").write_text(dml)
+    result = await tool("ddl.sql", "dml.sql", runtime, repair=False)
+    assert result["status"] == "BLOCKED" and result["model_calls"] == 0
+    issues = result["issues"]
+    assert len(issues) == 2
+    for issue in issues:
+        assert issue["rule_id"] == "STRING_COALESCE" and issue["scope"] == "null_filter"
+        assert "bicoredata.IsEmpty" in issue["message"]
+        assert "字符串类型回退规则" in issue["evidence"]
+    assert any("db.src.id" in issue["message"] for issue in issues)
+    assert any("t.code" in issue["message"] and "SQL CAST" in issue["message"] for issue in issues)
+
+
+@pytest.mark.parametrize(
+    ("expression", "column_type", "status"),
+    [
+        ("coalesce(user_id, 'unknown')", "STRING", "BLOCKED"),
+        ("NVL(user_id, '')", "STRING", "BLOCKED"),
+        ("IFNULL(user_id, '')", "STRING", "BLOCKED"),
+        ("COALESCE(NULL, user_id, backup)", "STRING", "BLOCKED"),
+        ("COALESCE(user_id, 'unknown')", None, "PASS"),
+        ("COALESCE(user_id, backup)", None, "PASS"),
+        ("COALESCE(user_id, '0')", "BIGINT", "PASS"),
+        ("COALESCE(user_id, '')", "VARCHAR(32)", "BLOCKED"),
+        ("COALESCE(user_id, '')", "varchar", "BLOCKED"),
+        ("COALESCE(user_id, '')", "CHAR", "BLOCKED"),
+        ("COALESCE(user_id, '')", "char ( 8 )", "BLOCKED"),
+        ("COALESCE(user_id, backup)", "ARRAY<VARCHAR(32)>", "PASS"),
+        ("COALESCE(AVG(cnt), '0')", None, "PASS"),
+        ("COALESCE(CAST(user_id AS STRING), backup)", "BIGINT", "BLOCKED"),
+        ("COALESCE(CAST(user_id AS VARCHAR(32)), backup)", None, "BLOCKED"),
+        ("COALESCE(CAST(user_id AS CHAR(8)), backup)", None, "BLOCKED"),
+        ("COALESCE(CAST(user_id AS BIGINT), '0')", "STRING", "PASS"),
+        ("COALESCE(NULL, TRIM(user_id), backup)", "STRING", "PASS"),
+        ("COALESCE(SUBSTR(user_id, 1, 6), 'unknown')", "STRING", "PASS"),
+        ("IF(!bicoredata.IsEmpty(user_id), user_id, backup)", "STRING", "PASS"),
+    ],
+)
+async def test_string_coalesce_requires_string_column_or_cast(
+    tmp_path, expression, column_type, status
+):
+    tool, _, runtime, loader = setup(tmp_path)
+    if column_type:
+        save = loader.load(PLUGIN, "utils/evidence.py:save_evidence")
+        save(
+            runtime.context,
+            "schema",
+            "src",
+            {
+                "src.user_id": {"type": column_type},
+                "src.backup": {"type": "STRING"},
+            },
+        )
+    dml = f"""INSERT OVERWRITE biads.ads_result PARTITION (pt_d='$date')
+SELECT {expression} AS user_id, 1 AS cnt FROM src"""
+    (tmp_path / "dml.sql").write_text(dml)
+    result = await tool("ddl.sql", "dml.sql", runtime, repair=False)
+    assert result["status"] == status, result["issues"]
+    assert [issue["rule_id"] for issue in result["issues"]] == (
+        ["STRING_COALESCE"] if status == "BLOCKED" else []
+    )
+
+
 async def test_native_join_evidence_reaches_static_semantics(tmp_path):
     _, _, runtime, loader = setup(tmp_path)
     save = loader.load(PLUGIN, "utils/evidence.py:save_evidence")

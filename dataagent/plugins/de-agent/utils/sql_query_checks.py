@@ -97,6 +97,7 @@ class QueryChecks:
             if not isinstance(scope.expression, exp.Select):
                 continue
             self._sequence(scope)
+            self._string_fallbacks(scope)
             self._filters(scope)
             self._time(scope)
             self._metrics(scope)
@@ -293,6 +294,26 @@ class QueryChecks:
                 scope, value.this if isinstance(value, exp.Alias) else value, depth + 1
             )
         return False
+
+    def _string_fallbacks(self, scope: Scope) -> None:
+        for call in self._nodes(scope, exp.Coalesce):
+            # Only a value with a later alternative can prevent fallback.
+            for argument in list(call.iter_expressions())[:-1]:
+                value = argument.unnest()
+                info = self._column_info(scope, value)
+                base_type = str(info.get("value_type", "")).partition("(")[0].strip().upper()
+                # SQLGlot normalizes Spark string casts to TEXT.
+                if info.get("source") == "SQL CAST" and base_type == "TEXT":
+                    base_type = "STRING"
+                if base_type not in {"STRING", "VARCHAR", "CHAR"}:
+                    continue
+                self._add(
+                    "STRING_COALESCE",
+                    "null_filter",
+                    call,
+                    f"字符串类型依据：{value.sql(dialect='spark')}（{info.get('source')}）。",
+                )
+                break
 
     def _filters(self, scope: Scope) -> None:
         where = scope.expression.args.get("where")
