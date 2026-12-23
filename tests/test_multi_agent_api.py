@@ -133,6 +133,21 @@ def echo_plugin(tmp_path):
     )
 
 
+async def test_runtime_initializes_home_extension_directories(tmp_path):
+    home = tmp_path / "fresh-home"
+    directories = (home / "skills", home / "plugins")
+    async with host(home):
+        assert not (home / "config.yaml").exists()
+        assert not (home / "hooks").exists()
+        for directory in directories:
+            assert directory.is_dir()
+            (directory / "keep.txt").write_text("existing")
+
+    async with host(home):
+        for directory in directories:
+            assert (directory / "keep.txt").read_text() == "existing"
+
+
 async def test_empty_host_and_atomic_registration(tmp_path):
     root = tmp_path / "home/plugins/echo"
     (root / ".plugin.yaml").write_text("id: echo\nsubagents: [echo.yaml, standard.yaml]\n")
