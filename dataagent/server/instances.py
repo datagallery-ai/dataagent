@@ -267,6 +267,8 @@ async def instance_lifespan(app, home, user_id, env_file, model, *, home_locked=
     with home_lock(home, already_locked=home_locked, multi_agent=True):
         state_dir = multi_agent_state_dir(home)
         state_dir.mkdir(mode=0o700, exist_ok=True)
+        for name in ("skills", "plugins"):
+            (home / name).mkdir(mode=0o700, exist_ok=True)
         async with AsyncExitStack() as resources:
             path = state_dir / "sessions.sqlite"
             sessions = await resources.enter_async_context(Sessions(path, multi_agent=True))
