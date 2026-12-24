@@ -136,6 +136,11 @@ class Sessions:
             await self.db.execute(
                 "CREATE TABLE IF NOT EXISTS submitted_runs (thread_id TEXT, run_id TEXT, PRIMARY KEY(thread_id, run_id))"
             )
+            await self.db.execute(
+                "CREATE TABLE IF NOT EXISTS turn_origins ("
+                "user_id TEXT, thread_id TEXT, run_id TEXT, message_id TEXT, checkpoint_id TEXT, "
+                "PRIMARY KEY(user_id, thread_id, run_id))"
+            )
             await self.db.execute("UPDATE sessions SET status='interrupted' WHERE status='running'")
             # Rows written before the status was renamed; one value, one meaning.
             await self.db.execute("UPDATE sessions SET status='completed' WHERE status='complete'")
@@ -155,6 +160,23 @@ class Sessions:
         ) as cursor:
             row = await cursor.fetchone()
         return dict(row) if row else None
+
+    async def save_turn_origin(self, user_id, thread_id, run_id, message_id, checkpoint_id):
+        async with self._write_lock:
+            await self.db.execute(
+                "INSERT INTO turn_origins VALUES (?, ?, ?, ?, ?)",
+                (user_id, thread_id, run_id, message_id, checkpoint_id),
+            )
+            await self.db.commit()
+
+    async def turn_origin(self, user_id, thread_id, message_id):
+        async with self.db.execute(
+            "SELECT checkpoint_id FROM turn_origins "
+            "WHERE user_id=? AND thread_id=? AND message_id=? ORDER BY rowid DESC LIMIT 1",
+            (user_id, thread_id, message_id),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return row[0] if row else None
 
     async def owner(self, thread_id: str) -> str | None:
         async with self.db.execute(

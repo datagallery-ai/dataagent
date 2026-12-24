@@ -89,6 +89,7 @@ def archived_detail(live_detail):
             if field not in {"model", "contextWindow", "contextUsage"}
         },
         "pendingInteractions": [],
+        "editableMessageId": None,
         "notice": "实例已删除，会话仅供查看",
     }
 
