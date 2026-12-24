@@ -1538,3 +1538,49 @@ async def test_failed_delete_keeps_instance_ready(tmp_path):
         assert (await client.get("/ready", headers=headers)).status_code == 200
         run = await client.post("/api/v1/runs", json=message("thread"), headers=headers)
         assert terminal(sse(run)) == ["RUN_FINISHED"], run.text
+
+
+@pytest.mark.parametrize("kind", ["native", "plugin", "named"])
+async def test_explicit_load_preserves_instance_and_history_after_restart(tmp_path, kind):
+    home = tmp_path / "home"
+    async with host(home) as client:
+        if kind == "named":
+            created = await register(client, "worker")
+        else:
+            created = await create(client, "echo" if kind == "plugin" else None)
+        agent = created.json()["data"]["agentId"]
+        headers = {"X-Agent-Id": agent}
+        response = await client.post("/api/v1/runs", json=message("retained"), headers=headers)
+        assert '"RUN_FINISHED"' in response.text
+        detail = (await client.get("/api/v1/sessions/retained", headers=headers)).json()["data"]
+    # Loading must never invoke the model or replay the previous question.
+    async with host(home, replies=0) as client:
+        assert (await client.get(f"/api/v1/agents/{agent}")).json()["data"]["status"] == "unloaded"
+        responses = await asyncio.gather(
+            *[client.post(f"/api/v1/agents/{agent}/load") for _ in range(2)]
+        )
+        for response in responses:
+            assert response.status_code == 200, response.text
+            assert response.json()["data"]["agentId"] == agent
+            assert response.json()["data"]["status"] == "ready"
+        restored = (await client.get("/api/v1/sessions/retained", headers=headers)).json()["data"]
+        assert restored["messages"] == detail["messages"]
+        assert len((await client.get("/api/v1/agents")).json()["data"]["agents"]) == 1
+        assert (await client.delete(f"/api/v1/agents/{agent}")).status_code == 204
+        assert (await client.post(f"/api/v1/agents/{agent}/load")).status_code == 404
+
+
+async def test_load_rejects_missing_or_changed_saved_identity(tmp_path):
+    home = tmp_path / "home"
+    async with host(home) as client:
+        await register(client, "worker")
+    path = home / "instances/worker/config.yaml"
+    original = path.read_text()
+    async with host(home, replies=0) as client:
+        path.unlink()
+        assert (await client.post("/api/v1/agents/worker/load")).status_code == 409
+        path.write_text(config("another"))
+        assert (await client.post("/api/v1/agents/worker/load")).status_code == 409
+        path.write_text(original)
+        assert (await client.post("/api/v1/agents/worker/load")).status_code == 200
+        assert (await client.post("/api/v1/agents/missing/load")).status_code == 404

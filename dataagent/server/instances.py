@@ -104,6 +104,35 @@ class Instances:
         record = await self.record(agent_id)
         return self.metadata(agent_id, record[1])
 
+    async def load(self, agent_id):
+        """Explicitly reload a persisted instance without creating or rebinding it."""
+        async with self.lock:
+            digest, plugin_id, _ = await self.record(agent_id)
+            if agent_id in self.active:
+                return self.metadata(agent_id, plugin_id)
+            path = self.home / "instances" / agent_id / "config.yaml"
+            try:
+                text = await asyncio.to_thread(path.read_text, encoding="utf-8")
+            except (OSError, UnicodeError):
+                raise HTTPException(409, "Saved instance configuration is unavailable") from None
+            config = await asyncio.to_thread(parse_instance_config, text)
+            if config.agent_id not in (None, agent_id) or config.digest != digest:
+                raise HTTPException(409, "Saved instance identity does not match registration")
+            runtime = await asyncio.to_thread(
+                config.prepare,
+                agent_id,
+                host_home=self.home,
+                user_id=self.user_id,
+                env_file=self.env_file,
+            )
+            loaded_plugin = runtime.plugin_entry.manifest.id if runtime.plugin_entry else None
+            if loaded_plugin != plugin_id:
+                raise HTTPException(409, "Saved instance entry does not match registration")
+            await _finish_storage_change(
+                self._activate(runtime, agent_id, digest=digest, plugin_id=plugin_id, body=None)
+            )
+            return self.metadata(agent_id, plugin_id)
+
     def metadata(self, agent_id, plugin_id=None):
         return {
             "agentId": agent_id,
@@ -354,6 +383,13 @@ def register_instance_routes(app: FastAPI):
     @app.get("/api/v1/agents/{agent_id}")
     async def get_agent(agent_id: str):
         return success(await get_instances(app).describe(agent_id))
+
+    @app.post("/api/v1/agents/{agent_id}/load")
+    async def load_agent(agent_id: str):
+        try:
+            return success(await get_instances(app).load(agent_id))
+        except InstanceConfigError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     @app.delete("/api/v1/agents/{agent_id}", status_code=204)
     async def delete_agent(agent_id: str):
