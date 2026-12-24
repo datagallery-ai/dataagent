@@ -237,6 +237,47 @@ async def test_reload_failure_preserves_previous_session_and_retries_after_fix(r
         ]
 
 
+async def test_selection_after_host_change_keeps_baseline_and_client_errors(
+    runtime,
+):
+    model = ScriptedModel(
+        responses=[
+            AIMessage(content="initial"),
+            AIMessage(content="selected"),
+            AIMessage(content="baseline"),
+        ]
+    )
+    async with client_for(runtime, model) as (client, app):
+        await ask(client)
+        skill(runtime.paths.home / "skills", "later")
+        selected = await client.post(
+            "/api/v1/runs",
+            json=query(
+                "selected",
+                extensionSelection={"plugins": ["common"], "skills": ["later"]},
+            ),
+        )
+        assert selected.status_code == 200, selected.text
+        assert "later" in "\n".join(str(m.content) for m in model.requests[1])
+        assert app.state.agents.runtime.settings.plugins.enabled == ("common",)
+        assert str((runtime.paths.home / "skills").resolve()) in {
+            path for path, _ in app.state.agents.runtime.extensions.skill_sources
+        }
+
+        skill(runtime.paths.home / "skills", "newer")
+        bad = await client.post(
+            "/api/v1/runs",
+            json=query(
+                "invalid",
+                extensionSelection={"plugins": ["missing-plugin"]},
+            ),
+        )
+        assert bad.status_code == 409
+        assert "Extension reload failed" not in bad.text
+        await ask(client, "baseline again")
+        assert "newer" in "\n".join(str(m.content) for m in model.requests[2])
+
+
 async def test_mcp_install_reuses_discovery_until_connection_changes(runtime):
     model = ScriptedModel(
         responses=[

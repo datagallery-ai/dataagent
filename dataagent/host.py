@@ -5,7 +5,9 @@ process that owns its Agent. Hosts use these names to reload extensions between
 turns, choose a listen address, validate client IDs, and render stable public error codes.
 """
 
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from dataagent.bootstrap import extension_revision, refresh_extensions, server_listen
 from dataagent.bootstrap.instance_config import (
@@ -108,6 +110,181 @@ def model_context_limits(runtime, model=None) -> dict | None:
     return limits
 
 
+@dataclass(frozen=True)
+class SkillEntry:
+    name: str
+    path: Path
+    source: str
+    description: str
+    allowed_tools: list[str]
+
+
+@dataclass(frozen=True)
+class ExtensionCatalog:
+    revision: str
+    home: Path
+    plugins: list[dict[str, Any]]
+    skills: dict[str, SkillEntry]
+    tools: dict[str, Any]
+    diagnostics: list[dict[str, str]] = field(default_factory=list)
+
+
+def skill_sources_for_selection(runtime, wanted: set[str]) -> tuple[tuple[str, str], ...]:
+    """Resolve selected Skill names to their leaf source directories."""
+    from dataagent.extensions.skills import selected_skill_sources
+
+    return selected_skill_sources(runtime.extensions.skill_sources, wanted)
+
+
+def read_skill_document(path: Path, *, root: Path | None = None) -> dict:
+    """Read and validate one SKILL.md using the extension-owned parser."""
+    from dataagent.extensions.skills import read_skill_document as read
+
+    return read(path, root=root)
+
+
+def is_directly_invocable(tool: Any) -> bool:
+    """Whether a tool can be invoked with model arguments outside a session graph."""
+    from dataagent.extensions.tools import is_directly_invocable as check
+
+    return check(tool)
+
+
+def _plugin_origins(runtime) -> dict[str, str]:
+    origins: dict[str, str] = {}
+    for identifier, candidates in runtime.report.plugin_origins:
+        if candidates:
+            origins[identifier] = (
+                "workspace-imported" if "workspace-imported" in candidates else candidates[0]
+            )
+    return origins
+
+
+def _scan_skill_sources(runtime):
+    from dataagent.diagnostics.render import safe_error
+    from dataagent.extensions.skills import (
+        read_skill_document as parse_document,
+    )
+    from dataagent.extensions.skills import (
+        scan_skill_directory,
+        skill_source_label,
+    )
+
+    root = runtime.paths.home
+    names: dict[str, Path] = {}
+    labels: dict[str, str] = {}
+    diagnostics: list[dict[str, str]] = []
+    for source in runtime.extensions.skill_sources:
+        path_text = source[0] if isinstance(source, tuple) else source
+        path = Path(path_text)
+        label = skill_source_label(source)
+        previous = dict(names)
+        try:
+            scan_skill_directory(path, names, root=root)
+        except (OSError, ValueError) as exc:
+            names.clear()
+            names.update(previous)
+            diagnostics.append(
+                {
+                    "path": str(path),
+                    "message": safe_error(exc, runtime.redaction_secrets)["message"],
+                }
+            )
+            continue
+        for name, skill_path in names.items():
+            if previous.get(name) != skill_path:
+                labels[name] = label
+    entries: dict[str, SkillEntry] = {}
+    for name, path in names.items():
+        try:
+            document = parse_document(path, root=root)
+        except (OSError, ValueError) as exc:
+            diagnostics.append(
+                {
+                    "path": str(path),
+                    "message": safe_error(exc, runtime.redaction_secrets)["message"],
+                }
+            )
+            continue
+        metadata = document["metadata"]
+        entries[name] = SkillEntry(
+            name=name,
+            path=path,
+            source=labels.get(name, skill_source_label(str(path.parent))),
+            description=metadata["description"],
+            allowed_tools=metadata["allowed_tools"],
+        )
+    return entries, diagnostics
+
+
+def build_extension_catalog(runtime, *, mcp_tools=None) -> ExtensionCatalog:
+    """Build the current instance's plugin, tool and Skill catalog.
+
+    The instance runtime and already loaded MCP tools are the authority, never a
+    session graph cache or one session's extension selection.
+    """
+    from dataagent.assembly.graph import load_extensions
+    from dataagent.config.plugins import contained_path, resolve_plugins
+    from dataagent.diagnostics.render import safe_error
+    from dataagent.extensions.skills import scan_skill_directory
+    from dataagent.extensions.tools import is_directly_invocable as direct_invoke
+
+    revision = extension_revision(runtime)
+    compiled = load_extensions(
+        runtime,
+        mcp_tools=mcp_tools,
+        defer_factories=True,
+    )
+    tools = {tool.name: tool for tool in compiled["tools"]}
+    selected = resolve_plugins(runtime.settings.plugins, runtime.extensions.plugin_roots)
+    origins = _plugin_origins(runtime)
+    plugins: list[dict[str, Any]] = []
+    diagnostics: list[dict[str, str]] = []
+    for root, spec in selected:
+        prefix = f"{spec.id}__"
+        plugin_tools = [
+            {
+                "name": name,
+                "description": tool.description or "",
+                "invocable": direct_invoke(tool),
+            }
+            for name, tool in sorted(tools.items())
+            if name.startswith(prefix)
+        ]
+        plugin_skills: list[str] = []
+        for folder in spec.skills:
+            skill_root = contained_path(root, folder)
+            found: dict[str, Path] = {}
+            try:
+                if scan_skill_directory(skill_root, found, root=root):
+                    plugin_skills.extend(sorted(found))
+            except (OSError, ValueError) as exc:
+                diagnostics.append(
+                    {
+                        "path": folder,
+                        "message": safe_error(exc, runtime.redaction_secrets)["message"],
+                    }
+                )
+        plugins.append(
+            {
+                "id": spec.id,
+                "source": origins.get(spec.id, "builtin"),
+                "enabled": True,
+                "tools": plugin_tools,
+                "skills": sorted(set(plugin_skills)),
+            }
+        )
+    skills, skill_diagnostics = _scan_skill_sources(runtime)
+    return ExtensionCatalog(
+        revision=revision,
+        home=runtime.paths.home,
+        plugins=plugins,
+        skills=skills,
+        tools=tools,
+        diagnostics=skill_diagnostics + diagnostics,
+    )
+
+
 __all__ = [
     "InstanceConfigError",
     "parse_instance_config",
@@ -132,4 +309,10 @@ __all__ = [
     "log_context",
     "register_log_secrets",
     "safe_interrupt_fields",
+    "SkillEntry",
+    "ExtensionCatalog",
+    "skill_sources_for_selection",
+    "read_skill_document",
+    "is_directly_invocable",
+    "build_extension_catalog",
 ]

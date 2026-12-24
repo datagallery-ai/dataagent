@@ -173,16 +173,64 @@ def _collect_skill_source(
     label: str | None,
     skill_sources: list[tuple[str, str]],
 ) -> None:
-    if label is not None and _has_skills(root / "skills"):
-        source = str((root / "skills").resolve())
-        if source not in {path for path, _ in skill_sources}:
+    """Collect Skill sources under ``root/skills``.
+
+    A directory that directly contains ``SKILL.md`` is one single-skill source.
+    A directory whose direct child directories are Skills is a container source.
+    Nested namespace containers (for example workspace imports published under
+    ``skills/dg-x-<namespace>/<skill>/SKILL.md``) are traversed recursively while
+    Skill directories themselves are never descended into. Only sources that
+    resolve inside Home are recorded.
+    """
+    if label is None:
+        return
+    home = root.resolve()
+    seen = {path for path, _ in skill_sources}
+
+    def add(directory: Path) -> None:
+        try:
+            resolved = directory.resolve()
+        except OSError:
+            return
+        if not resolved.is_relative_to(home):
+            return
+        source = str(resolved)
+        if source not in seen:
+            seen.add(source)
             skill_sources.append((source, label))
 
+    def walk(directory: Path, parents: frozenset[Path]) -> None:
+        try:
+            real = directory.resolve()
+        except OSError:
+            return
+        if not directory.is_dir() or real in parents:
+            return
+        own = directory / "SKILL.md"
+        if own.exists() or own.is_symlink():
+            add(directory)
+            return
+        try:
+            children = sorted(directory.iterdir())
+        except OSError:
+            return
+        skill_children, other_children = [], []
+        for child in children:
+            if child.name in _IGNORED_RESOURCES or child.name.startswith(".") or not child.is_dir():
+                continue
+            document = child / "SKILL.md"
+            if document.exists() or document.is_symlink():
+                skill_children.append(child)
+            else:
+                other_children.append(child)
+        if skill_children:
+            add(directory)
+        # Skill directories are leaf sources; only recurse into containers such
+        # as namespace directories that hold further Skill sources.
+        for child in other_children:
+            walk(child, parents | {real})
 
-def _has_skills(source: Path) -> bool:
-    return source.is_dir() and any(
-        child.is_dir() and (child / "SKILL.md").exists() for child in source.iterdir()
-    )
+    walk(root / "skills", frozenset())
 
 
 def _plugin_origins(

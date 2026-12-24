@@ -12,9 +12,16 @@ def success(data: Any, status_code: int = 200) -> JSONResponse:
     return JSONResponse({"success": True, "data": data}, status_code=status_code)
 
 
-def error(code: str, message: str, status_code: int) -> JSONResponse:
+def error(code: str, message: str, status_code: int, diagnostics: Any = None) -> JSONResponse:
     return JSONResponse(
-        {"success": False, "error": {"code": code, "message": message}},
+        {
+            "success": False,
+            "error": {
+                "code": code,
+                "message": message,
+                **({"diagnostics": diagnostics} if diagnostics else {}),
+            },
+        },
         status_code=status_code,
     )
 
@@ -26,6 +33,7 @@ _STATUS_CODES = {
     404: "RESOURCE_NOT_FOUND",
     405: "METHOD_NOT_ALLOWED",
     409: "CONFLICT",
+    413: "PAYLOAD_TOO_LARGE",
     415: "UNSUPPORTED_FILE_TYPE",
     422: "BAD_REQUEST",
     429: "RATE_LIMITED",
@@ -62,4 +70,16 @@ def register_error_handlers(app: FastAPI) -> None:
         first = exc.errors()[0] if exc.errors() else {}
         location = ".".join(str(part) for part in first.get("loc", ()))
         message = first.get("msg", "Invalid request")
-        return error("BAD_REQUEST", f"{location}: {message}" if location else message, 422)
+        diagnostics = [
+            {
+                "path": ".".join(str(part) for part in item.get("loc", ())),
+                "message": item.get("msg", "Invalid request"),
+            }
+            for item in exc.errors()
+        ]
+        return error(
+            "BAD_REQUEST",
+            f"{location}: {message}" if location else message,
+            422,
+            diagnostics,
+        )

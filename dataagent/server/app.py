@@ -22,12 +22,13 @@ from ag_ui.encoder import EventEncoder
 from ag_ui_langgraph.utils import langchain_messages_to_agui
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import ConfigDict, model_validator
+from pydantic import ConfigDict, Field, model_validator
 from starlette.background import BackgroundTask
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from dataagent import PreparedRuntime, safe_error
 from dataagent.host import (
+    AGENT_ID_PATTERN,
     ERROR_CODES,
     OPAQUE_ID_PATTERN,
     diagnostic_traceback,
@@ -144,6 +145,9 @@ class DisconnectAwareResponse(StreamingResponse):
 
 class QueryInput(RunAgentInput):
     answers: dict[str, str] | None = None
+    extension_selection: dict[str, list[str]] | None = Field(
+        default=None, alias="extensionSelection"
+    )
     model_config = ConfigDict(extra="forbid", populate_by_name=True, hide_input_in_errors=True)
 
     @model_validator(mode="after")
@@ -152,6 +156,10 @@ class QueryInput(RunAgentInput):
             not re.fullmatch(OPAQUE_ID_PATTERN, value) for value in (self.thread_id, self.run_id)
         ):
             raise ValueError("threadId and runId must be safe opaque IDs of at most 128 characters")
+        if self.extension_selection is not None:
+            for items in self.extension_selection.values():
+                if any(not re.fullmatch(AGENT_ID_PATTERN, item) for item in items):
+                    raise ValueError("extensionSelection contains an invalid plugin or Skill name")
         if self.answers is not None:
             if not self.answers or self.messages:
                 raise ValueError("Resume requires answers and no new messages")
@@ -448,7 +456,14 @@ def session_detail(row: dict, messages: list, agents: SessionAgents | None) -> d
 
 
 async def _acquire_run(
-    agents, sessions, busy, user_id: str, thread_id: str, *, rejected_status: int
+    agents,
+    sessions,
+    busy,
+    user_id: str,
+    thread_id: str,
+    *,
+    rejected_status: int,
+    selection: dict | None = None,
 ):
     """Reserve one session, then open or create its agent. Release the reservation on failure."""
     if (user_id, thread_id) in busy:
@@ -456,7 +471,11 @@ async def _acquire_run(
     busy.add((user_id, thread_id))
     try:
         await _reject_foreign_session(sessions, user_id, thread_id)
-        opened = await agents.get(thread_id, create=True)
+        opened = (
+            await agents.get(thread_id, create=True, selection=selection)
+            if selection is not None
+            else await agents.get(thread_id, create=True)
+        )
     except ExtensionReloadError as error:
         busy.discard((user_id, thread_id))
         raise HTTPException(500, str(error)) from None
@@ -608,6 +627,7 @@ def register_conversation_routes(
                 user_id,
                 thread_id,
                 rejected_status=409,
+                selection=body.extension_selection,
             )
         except BaseException:
             _unregister_run(app, body.run_id, handle)
@@ -844,6 +864,7 @@ def create_app(
 ):
     """Create the product backend. Web and TUI share this process."""
     from dataagent.server.a2a.server import register_a2a_routes
+    from dataagent.server.extensions import register_extension_routes
 
     identity = instance_id or str(uuid4())
     user_id = runtime.paths.user_id if runtime is not None else "default"
@@ -898,6 +919,7 @@ def create_app(
 
     register_error_handlers(app)
     register_product_routes(app)
+    register_extension_routes(app)
     if runtime is not None:
         register_conversation_routes(app, user_id, instance_id=identity)
     register_a2a_routes(app, runtime)
@@ -914,6 +936,8 @@ def create_runtime_app(
     home_locked: bool = False,
 ) -> FastAPI:
     """Create the REST host for independently registered agent instances."""
+    from dataagent.server.extensions import register_extension_routes
+
     identity = instance_id or str(uuid4())
     host_home = host_home.resolve()
 
@@ -929,6 +953,7 @@ def create_runtime_app(
     app.add_middleware(RequestLogging)
     register_error_handlers(app)
     register_product_routes(app, multi_agent=True)
+    register_extension_routes(app, multi_agent=True)
     register_instance_routes(app)
     register_conversation_routes(app, user_id, instance_id=identity, multi_agent=True)
     return app

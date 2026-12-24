@@ -118,6 +118,12 @@ def test_ordinary_registration_shares_serve_home_extensions(tmp_path, entry):
     "content",
     [
         REGISTERED + "plugins: {paths: [/tmp/injected]}",
+        REGISTERED + "plugins: {paths: ['$env{DG_RUNTIME_ROOT}/builds/../plugins/echo']}",
+        REGISTERED + "plugins: {paths: ['$env{DG_RUNTIME_ROOT}/builds/build-1/plugins/../echo']}",
+        REGISTERED + "plugins: {paths: ['$env{OTHER_ROOT}/builds/build-1/plugins/echo']}",
+        REGISTERED + "plugins: {paths: ['$env{DATAAGENT_HOME}/plugins/../echo']}",
+        REGISTERED + "plugins: {paths: ['$env{DATAAGENT_HOME}/plugins/echo/extra']}",
+        REGISTERED + "plugins: {paths: ['$env{OTHER_HOME}/plugins/echo']}",
         YAML
         + "dataagent: {entry: worker, hooks: [{event: before_agent, entrypoint: 'hook.py:run'}]}",
         REGISTERED + "plugins: {config: {example: {run_hooks: {before_run: []}}}}",
@@ -126,6 +132,39 @@ def test_ordinary_registration_shares_serve_home_extensions(tmp_path, entry):
 def test_registration_requires_preinstalled_extensions(tmp_path, content):
     with pytest.raises(ValueError, match="preinstalled"):
         prepare(content, tmp_path)
+
+
+def test_registration_accepts_plugin_paths_inside_build_packages(tmp_path, monkeypatch):
+    runtime_root = tmp_path / "runtime"
+    plugin = runtime_root / "builds" / "build-1" / "plugins" / "echo"
+    plugin.mkdir(parents=True)
+    (plugin / ".plugin.yaml").write_text("id: echo\nsystem_prompt_file: role.md\n")
+    (plugin / "role.md").write_text("Build-packaged role.")
+    monkeypatch.setenv("DG_RUNTIME_ROOT", str(runtime_root))
+    content = AUTOMATIC + (
+        "plugins:\n"
+        "  enabled: [echo]\n"
+        "  paths:\n"
+        "    - '$env{DG_RUNTIME_ROOT}/builds/build-1/plugins/echo'\n"
+    )
+    runtime = prepare(content, tmp_path, agent_id="instance-a")
+    assert runtime.settings.plugins.enabled == ("echo",)
+    assert runtime.settings.plugins.paths == (plugin.resolve(),)
+
+
+def test_registration_accepts_plugin_paths_inside_runtime_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    plugin = home / "plugins" / "echo"
+    plugin.mkdir(parents=True)
+    (plugin / ".plugin.yaml").write_text("id: echo\nsystem_prompt_file: role.md\n")
+    (plugin / "role.md").write_text("Home-packaged role.")
+    monkeypatch.setenv("DATAAGENT_HOME", str(home))
+    content = AUTOMATIC + (
+        "plugins:\n  enabled: [echo]\n  paths:\n    - '$env{DATAAGENT_HOME}/plugins/echo'\n"
+    )
+    runtime = prepare(content, home, agent_id="instance-a")
+    assert runtime.settings.plugins.enabled == ("echo",)
+    assert runtime.settings.plugins.paths == (plugin.resolve(),)
 
 
 @pytest.mark.parametrize("kind", ["named", "compiled", "manifest"])

@@ -1,9 +1,12 @@
 """Agent resources and bounded per-session handles shared by the HTTP hosts."""
 
 import asyncio
+import hashlib
+import json
 import logging
 from collections import OrderedDict
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import replace
 
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
@@ -21,6 +24,7 @@ from dataagent.host import (
     extension_revision,
     refresh_extensions,
     register_log_secrets,
+    skill_sources_for_selection,
 )
 
 
@@ -82,6 +86,61 @@ class ExtensionReloadError(RuntimeError):
     """Changed extensions failed to load. A server fault, not a client conflict."""
 
 
+def _selected_skill_sources(runtime, wanted: set[str]) -> tuple[tuple[str, str], ...]:
+    """Resolve selected Skill names to their containing single-skill source directories."""
+    return skill_sources_for_selection(runtime, wanted)
+
+
+def _apply_extension_selection(runtime, selection: dict, revision: str):
+    """Scope one session's enabled plugins and loose Skills without changing the host."""
+    plugins = selection.get("plugins")
+    skills = selection.get("skills")
+    if plugins is None and skills is None:
+        return runtime
+    sources = (
+        _selected_skill_sources(runtime, set(skills))
+        if skills is not None
+        else runtime.extensions.skill_sources
+    )
+    changed = False
+    settings = runtime.settings
+    if plugins is not None:
+        enabled = tuple(dict.fromkeys(plugins))
+        if runtime.settings.plugins.enabled != enabled:
+            settings = settings.model_copy(
+                update={"plugins": runtime.settings.plugins.model_copy(update={"enabled": enabled})}
+            )
+            changed = True
+    if tuple(sources) != tuple(runtime.extensions.skill_sources):
+        changed = True
+    if not changed:
+        return runtime
+    extensions = replace(runtime.extensions, skill_sources=sources)
+    return replace(
+        runtime, settings=settings, extensions=extensions, refresh_registered=lambda: runtime
+    )
+
+
+def _selection_key(selection: dict | None) -> tuple:
+    """Normalize a session's extension selection for graph cache isolation."""
+    if selection is None:
+        return (None, None)
+    plugins = selection.get("plugins")
+    skills = selection.get("skills")
+    return (
+        None if plugins is None else tuple(dict.fromkeys(plugins)),
+        None if skills is None else tuple(dict.fromkeys(skills)),
+    )
+
+
+def _selection_revision(host_revision: str, selection_key: tuple) -> str:
+    """Fingerprint host extensions plus one session selection for Skill metadata."""
+    if selection_key == (None, None):
+        return host_revision
+    payload = json.dumps(selection_key, ensure_ascii=False)
+    return hashlib.sha256(f"{host_revision}\0{payload}".encode()).hexdigest()
+
+
 class SessionAgents:
     """Only preparation is serialized; active streams keep their own graph reference."""
 
@@ -98,32 +157,61 @@ class SessionAgents:
         self.lock = asyncio.Lock()
         self.semantic_client = semantic_client
 
-    async def get(self, thread_id: str, *, create: bool):
+    def _reload_error(self, thread_id: str, error: Exception, candidate) -> ExtensionReloadError:
+        logging.getLogger("dataagent.api").error(
+            "Extension reload failed",
+            extra={
+                "threadId": thread_id,
+                "stage": "reload",
+                "stack": diagnostic_traceback(error),
+            },
+        )
+        message = safe_error(
+            error, (*self.runtime.redaction_secrets, *candidate.redaction_secrets)
+        )["message"]
+        return ExtensionReloadError(f"Extension reload failed: {message}")
+
+    async def get(self, thread_id: str, *, create: bool, selection: dict | None = None):
         """Prepare a session handle while retaining the host's shared semantic client."""
         async with self.lock:
-            candidate = self.runtime
+            selection_key = _selection_key(selection)
+            host_revision = extension_revision(self.runtime)
+            host_changed = create and host_revision != self.revision
+            baseline = self.runtime
             tools = self.mcp_tools
-            changed = create and extension_revision(candidate) != self.revision
+            if host_changed:
+                try:
+                    baseline = refresh_extensions(self.runtime)
+                    register_log_secrets(baseline.redaction_secrets)
+                    host_revision = extension_revision(baseline)
+                except Exception as error:
+                    raise self._reload_error(thread_id, error, self.runtime) from None
+            # A session selection never changes the host baseline and its errors
+            # are client validation failures, not extension reload failures.
+            candidate = (
+                _apply_extension_selection(baseline, selection, host_revision)
+                if selection is not None
+                else baseline
+            )
+            revision = _selection_revision(host_revision, selection_key)
+            opened_session = None
             try:
-                if changed:
-                    candidate = refresh_extensions(candidate)
-                    register_log_secrets(candidate.redaction_secrets)
-                revision = extension_revision(candidate) if changed else self.revision
                 opened = await asyncio.to_thread(
                     candidate.paths.open_session, thread_id, create=create
                 )
                 if opened is None:
                     return None
                 session, workspaces = opened
-                key = (thread_id, workspaces)
-                if not changed and key in self.cache:
+                opened_session = (session, workspaces)
+                key = (thread_id, workspaces, selection_key)
+                if not host_changed and key in self.cache:
                     self.cache.move_to_end(key)
-                    return session, self.cache[key], self.runtime
+                    return session, self.cache[key], candidate
                 if (
-                    changed
-                    and candidate.extensions.mcp_servers != self.runtime.extensions.mcp_servers
+                    host_changed
+                    and baseline.extensions.mcp_servers != self.runtime.extensions.mcp_servers
                 ):
-                    tools = await load_mcp_tools(candidate)
+                    tools = await load_mcp_tools(baseline)
                 # Keep synchronous file/database reads and plugin factories off
                 # the event loop; this session's binding has already been registered.
                 agent = await asyncio.to_thread(
@@ -138,28 +226,36 @@ class SessionAgents:
                     semantic_client=self.semantic_client,
                 )
                 register_log_secrets(agent.context.redaction_secrets)
-                if changed and extension_revision(candidate) != revision:
+                if host_changed and extension_revision(baseline) != host_revision:
                     raise ExtensionReloadError(
                         "Extensions changed during loading; retry after installation finishes"
                     )
             except Exception as error:
-                if not changed:
+                if not host_changed:
                     raise
-                logging.getLogger("dataagent.api").error(
-                    "Extension reload failed",
-                    extra={
-                        "threadId": thread_id,
-                        "stage": "reload",
-                        "stack": diagnostic_traceback(error),
-                    },
-                )
-                message = safe_error(
-                    error, (*self.runtime.redaction_secrets, *candidate.redaction_secrets)
-                )["message"]
-                raise ExtensionReloadError(f"Extension reload failed: {message}") from None
-            if changed:
+                if candidate is not baseline and opened_session is not None:
+                    # Separate a broken host baseline from a client-side selection
+                    # error: only the former is an extension reload failure.
+                    session, workspaces = opened_session
+                    try:
+                        await asyncio.to_thread(
+                            create_agent,
+                            baseline,
+                            checkpointer=self.checkpointer,
+                            model=self.model,
+                            session=session,
+                            input_workspaces=workspaces,
+                            mcp_tools=tools,
+                            extension_revision=host_revision,
+                            semantic_client=self.semantic_client,
+                        )
+                    except Exception as host_error:
+                        raise self._reload_error(thread_id, host_error, baseline) from None
+                    raise
+                raise self._reload_error(thread_id, error, candidate) from None
+            if host_changed:
                 self.cache.clear()
-                self.runtime, self.mcp_tools, self.revision = candidate, tools, revision
+                self.runtime, self.mcp_tools, self.revision = baseline, tools, host_revision
             self.cache[key] = agent
             while len(self.cache) > self.max_cached:
                 self.cache.popitem(last=False)

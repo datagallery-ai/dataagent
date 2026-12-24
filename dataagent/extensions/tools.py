@@ -46,6 +46,24 @@ def collect_tools(
     return root_tools
 
 
+def is_directly_invocable(tool: BaseTool) -> bool:
+    """Whether a tool can be invoked with model arguments alone.
+
+    Tools whose schema includes injected arguments (for example ``ToolRuntime``)
+    need the session graph execution flow and cannot be called directly by the
+    REST invoke endpoint.
+    """
+    schema = getattr(tool, "args_schema", None)
+    fields = getattr(schema, "model_fields", None)
+    if not isinstance(fields, dict):
+        return True
+    call_schema = getattr(tool, "tool_call_schema", None)
+    call_fields = getattr(call_schema, "model_fields", None)
+    if not isinstance(call_fields, dict):
+        return not fields
+    return all(name in call_fields for name in fields)
+
+
 def resolve_tool_refs(
     names: list[str],
     plugin_id: str,
