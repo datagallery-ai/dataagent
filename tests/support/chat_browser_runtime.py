@@ -81,7 +81,8 @@ class BrowserModel(BaseChatModel):
             )
             return
         yield ChatGenerationChunk(message=AIMessageChunk(content="正在分析：" + question + "\n\n"))
-        await asyncio.sleep(10 if "慢" in question else 1)
+        # Keep eight rapid submissions simultaneously active for HTTP/1.1 acceptance.
+        await asyncio.sleep(30 if "并发" in question else 10 if "慢" in question else 1)
         if "错误" in question:
             raise RuntimeError("可重试的演示错误")
         yield ChatGenerationChunk(
