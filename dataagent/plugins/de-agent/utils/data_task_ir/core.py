@@ -24,7 +24,7 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 
-from dataagent import AgentContext
+from dataagent import AgentContext, read_plugin_state
 
 from . import session as ir_session
 from .fill import (
@@ -522,7 +522,7 @@ async def ensure_ir_ready(context: AgentContext, state: dict) -> dict | None:
     cache = ir_state(context)
     if not ir_enabled(context):
         return
-    clarification = (state or {}).get("ir_clarification", {})
+    clarification = read_plugin_state(state or {}, "de-agent").get("ir_clarification", {})
     if not cache.get("turn") and clarification.get("task_id"):
         ir_session.prepare_turn(
             context,

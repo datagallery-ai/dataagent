@@ -1,5 +1,7 @@
 schema_version: 3
 id: de-agent
+state:
+  schema: state.py:DeAgentState
 requires:
 - nl2sql
 defaults_file: config.yaml
@@ -125,7 +127,7 @@ hitl:
     at: after_model
     handler: hitl/caliber_review.py:CaliberReview
   - id: human_feedback_guard
-    version: '1'
+    version: '2'
     at: after_model
     handler: hitl/completion_guards.py:HumanFeedbackGuard
     params:

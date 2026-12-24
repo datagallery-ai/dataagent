@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import ScriptedModel, call
+from conftest import ScriptedModel, call, de_agent_middleware
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableLambda
 from langgraph.checkpoint.memory import InMemorySaver
@@ -11,9 +11,10 @@ from langgraph.types import Command
 
 from dataagent.config.declarations import HITLConfig, HookSpec
 from dataagent.core.graph import create_deep_agent
-from dataagent.extensions.hitl import HITLContext, HITLMiddleware
+from dataagent.extensions.hitl import HITLContext
 from dataagent.extensions.hooks import compile_hook
 from dataagent.extensions.loading import PythonLoader
+from dataagent.extensions.plugin_state import _make_reducer
 
 ROOT = Path(__file__).resolve().parents[1] / "dataagent/plugins/de-agent"
 
@@ -113,25 +114,38 @@ async def test_caliber_review_is_once_per_ir_task(tmp_path, monkeypatch, limit):
     assert not refreshes
     options.pop("enable_ir_hitl")  # Default remains enabled for existing configurations.
     cap = int(limit) if limit in (1, 3, "2") else 1
-    state["ir_caliber_review_fires"] = {"task1": cap, "other": 99}
+    state["plugin_de-agent"] = {"ir_caliber_review_fires": {"task1": cap, "other": 99}}
     assert not (await guard.trigger_policy(context, params={})).triggered
     if cap > 1:
-        state["ir_caliber_review_fires"]["task1"] = cap - 1
+        state["plugin_de-agent"]["ir_caliber_review_fires"]["task1"] = cap - 1
         assert (await guard.trigger_policy(context, params={})).payload["fire_count"] == cap
     # Another task's exhausted budget must not prevent this task's review.
-    state["ir_caliber_review_fires"] = {"other": 99}
+    state["plugin_de-agent"]["ir_caliber_review_fires"] = {"other": 99}
     decision = await guard.trigger_policy(context, params={})
     assert decision.triggered
     assert decision.payload["fire_count"] == 1
     context = replace(context, decision=decision, answer="按 user_id")
     resume = guard.resume_handler(context, params={})
-    assert resume.state_update["ir_caliber_review_fires"] == {"task1": 1}
-    state.update(resume.state_update)
+    assert resume.state_update["plugin_de-agent"]["ir_caliber_review_fires"] == {
+        "task1": 1,
+    }
+    merge = _make_reducer("de-agent", PythonLoader().load(ROOT, "state.py:DeAgentState"))
+    state["plugin_de-agent"] = merge(
+        state["plugin_de-agent"], resume.state_update["plugin_de-agent"]
+    )
     assert guard.resume_handler(context, params={}).state_update == resume.state_update
     assert not (await guard.trigger_policy(context, params={})).triggered
     cache["session"]["snapshot"]["task_id"] = "task2"
     next_task = await guard.trigger_policy(context, params={})
     assert next_task.triggered and next_task.payload["fire_count"] == 1
+    next_reply = guard.resume_handler(
+        replace(context, decision=next_task, answer="按 device_id"), params={}
+    )
+    updated = merge(state["plugin_de-agent"], next_reply.state_update["plugin_de-agent"])
+    assert updated["ir_caliber_reviews"] == {"task1": True, "task2": True}
+    assert updated["ir_caliber_review_fires"] == {"other": 99, "task1": 1, "task2": 1}
+    assert updated["ir_caliber_feedback"]["task1"]["content"] == "按 user_id"
+    assert updated["ir_caliber_feedback"]["task2"]["content"] == "按 device_id"
 
 
 async def test_caliber_review_count_survives_native_interrupt_replay(tmp_path, monkeypatch):
@@ -149,7 +163,8 @@ async def test_caliber_review_count_survives_native_interrupt_replay(tmp_path, m
         pass
 
     monkeypatch.setattr(cls.trigger_policy.__globals__["core"], "ensure_ir_ready", ready)
-    middleware = HITLMiddleware.from_config(
+    middleware = de_agent_middleware(
+        ROOT,
         {
             "policies": [
                 {
@@ -159,11 +174,9 @@ async def test_caliber_review_count_survives_native_interrupt_replay(tmp_path, m
                 }
             ]
         },
-        root=ROOT,
-        namespace="de-agent",
     )
-    middleware.policies = {
-        key: replace(policy, handler=cls()) for key, policy in middleware.policies.items()
+    middleware[-1].policies = {
+        key: replace(policy, handler=cls()) for key, policy in middleware[-1].policies.items()
     }
     graph = create_deep_agent(
         model=ScriptedModel(
@@ -173,8 +186,7 @@ async def test_caliber_review_count_survives_native_interrupt_replay(tmp_path, m
                 AIMessage(content="done"),
             ]
         ),
-        middleware=[middleware],
-        state_schema=cls.state_schema,
+        middleware=middleware,
         subagents=[
             {
                 "name": "nl2sql",
@@ -192,10 +204,11 @@ async def test_caliber_review_count_survives_native_interrupt_replay(tmp_path, m
     result = await graph.ainvoke(Command(resume={interrupt_id: "确认"}), config, context=context)
     assert not result.get("__interrupt__")
     saved = (await graph.aget_state(config)).values
-    assert saved["ir_caliber_review_fires"] == {"task1": 1}
-    assert saved["ir_caliber_reviews"] == {"task1": True}
+    assert "ir_caliber_review_fires" not in saved
+    assert saved["plugin_de-agent"]["ir_caliber_review_fires"] == {"task1": 1}
+    assert saved["plugin_de-agent"]["ir_caliber_reviews"] == {"task1": True}
     records = list(saved["hitl_history"].values())
-    assert len(records) == 1 and records[0]["decision"]["payload"]["fire_count"] == 1
+    assert len(records) == 1 and records[0]["policy"]["payload"]["fire_count"] == 1
 
 
 async def test_semantic_enforcement_overrides_warn_consistency(tmp_path, monkeypatch):
@@ -269,8 +282,13 @@ async def test_best_effort_review_and_feedback_record(tmp_path, monkeypatch):
     resume = guard.resume_handler(
         replace(context, decision=decision, answer="只统计有效事件"), params={}
     )
-    assert resume.state_update["ir_caliber_feedback"]["task1"]["content"] == "只统计有效事件"
-    assert resume.state_update["ir_caliber_feedback"]["task1"]["query_index"] == 1
+    assert (
+        resume.state_update["plugin_de-agent"]["ir_caliber_feedback"]["task1"]["content"]
+        == "只统计有效事件"
+    )
+    assert (
+        resume.state_update["plugin_de-agent"]["ir_caliber_feedback"]["task1"]["query_index"] == 1
+    )
 
 
 @pytest.mark.parametrize(
@@ -319,6 +337,14 @@ def test_delivery_guard_requires_unattended_hitl(tmp_path, enabled, auto, expect
         ),
         (
             {
+                "alter_a.sql": "ALTER TABLE db.a ADD COLUMNS (id INT)",
+                "modified_insert_b.sql": "INSERT INTO db.b SELECT 1",
+            },
+            True,
+        ),
+        ({"alter_a.md": "ALTER TABLE db.a ADD COLUMNS (id INT)"}, True),
+        (
+            {
                 "create_a.sql": "CREATE TABLE db.a (id INT)",
                 "create_b.sql": "CREATE TABLE db.b (id INT)",
                 "insert_a.sql": "INSERT INTO db.a SELECT 1",
@@ -351,7 +377,7 @@ def test_delivery_guard_shares_cap_between_pairing_and_sources_across_contexts(t
     guard = PythonLoader().load(ROOT, "hooks/delivery.py:delivery_guard")
     state = {
         "messages": [AIMessage(content="done")],
-        "hitl_answers": {"one": {"question": "确认 db.source？", "answer": "确认"}},
+        "hitl_history": {"one": {"question": "确认 db.source？", "answer": "确认"}},
     }
     assert (
         guard(state, SimpleNamespace(context=host(tmp_path, {}, auto=True)), params={}) is not None

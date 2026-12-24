@@ -1,10 +1,11 @@
 """Plugin state helpers and private, checkpointed fields on the root graph."""
 
+import inspect
 import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NotRequired, Required, get_args, get_origin, get_type_hints
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import PrivateStateAttr
@@ -62,7 +63,7 @@ def read_plugin_state(state: Mapping[str, Any], plugin_id: str) -> dict[str, Any
 
 
 def update_plugin_state(plugin_id: str, patch: dict[str, Any]) -> dict[str, Any]:
-    """Return a native shallow update for a state Hook or Command.update."""
+    """Return a field delta for a state Hook or Command.update."""
     key = _registered_key(plugin_id)
     data = _json_state(plugin_id, patch)
     _check_patch(data)
@@ -74,17 +75,52 @@ def reset_plugin_state(plugin_id: str) -> dict[str, Any]:
     return {_registered_key(plugin_id): Overwrite(value={})}
 
 
+def _validate_reducer(label, reducer):
+    for target in (reducer, reducer.__call__):
+        if (
+            inspect.iscoroutinefunction(target)
+            or inspect.isgeneratorfunction(target)
+            or inspect.isasyncgenfunction(target)
+        ):
+            raise TypeError(f"{label} reducer must be synchronous and return a value")
+    try:
+        parameters = inspect.signature(reducer).parameters.values()
+    except (TypeError, ValueError):
+        raise TypeError(f"{label} reducer signature is unavailable") from None
+    if len(parameters) != 2 or any(
+        param.kind
+        not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        for param in parameters
+    ):
+        raise TypeError(f"{label} reducer must accept two positional arguments")
+
+
+def _field_reducers(plugin_id: str, schema: type):
+    reducers = {}
+    for field, annotation in get_type_hints(schema, include_extras=True).items():
+        # Required and NotRequired may wrap Annotated or be wrapped by it.
+        while get_origin(annotation) in (Required, NotRequired, Annotated):
+            annotation, *metadata = get_args(annotation)
+            for reducer in metadata:
+                if not callable(reducer):
+                    continue  # Preserve unrelated metadata such as Pydantic constraints.
+                label = f"Plugin {plugin_id!r} field {field!r}"
+                if field in reducers:
+                    raise TypeError(f"{label} has multiple reducers")
+                _validate_reducer(label, reducer)
+                reducers[field] = reducer
+    return reducers
+
+
 def _make_reducer(plugin_id: str, schema: type):
+    reducers = _field_reducers(plugin_id, schema)
     adapter = TypeAdapter(schema)
     if not adapter.pydantic_complete:
         adapter.rebuild()
 
-    def merge(current, patch):
-        if not isinstance(patch, dict):
-            raise TypeError(f"Plugin {plugin_id!r} state update must be a dictionary")
-        _check_patch(patch)
+    def validate(data):
         try:
-            merged = adapter.validate_python({**current, **patch}, strict=True, extra="forbid")
+            merged = adapter.validate_python(data, strict=True, extra="forbid")
         except ValidationError as error:
             # Report the field and reason without echoing business data.
             issue = error.errors(include_input=False)[0]
@@ -93,6 +129,25 @@ def _make_reducer(plugin_id: str, schema: type):
                 f"Invalid plugin {plugin_id!r} state field {field!r}: {issue['type']}"
             ) from None
         return _json_state(plugin_id, merged)
+
+    def merge(current, patch):
+        if not isinstance(patch, dict):
+            raise TypeError(f"Plugin {plugin_id!r} state update must be a dictionary")
+        _check_patch(patch)
+        # Validate deltas before invoking plugin code. Existing fields satisfy required keys.
+        result = validate({**current, **patch})
+        reduced = False
+        for field, reducer in reducers.items():
+            if field not in patch or field not in current:
+                continue
+            try:
+                result[field] = reducer(deepcopy(current[field]), result[field])
+            except Exception:
+                raise ValueError(
+                    f"Plugin {plugin_id!r} reducer failed for field {field!r}"
+                ) from None
+            reduced = True
+        return validate(result) if reduced else result
 
     return merge
 
@@ -149,16 +204,13 @@ class PluginStateMiddleware(AgentMiddleware):
 def compile_plugin_state(
     selected_plugins: Sequence[tuple[Path, PluginSpec]],
     loader: PythonLoader,
-    middleware: Sequence[AgentMiddleware],
 ) -> PluginStateMiddleware | None:
     schemas = {}
     for root, spec in selected_plugins:
         if spec.state is None:
             continue
         key = _state_key(spec.id)
-        if spec.id in schemas or any(
-            key in item.state_schema.__annotations__ for item in middleware
-        ):
+        if spec.id in schemas:
             raise ValueError(f"Conflicting plugin state field: {key}")
         schema = loader.load(root, spec.state.schema_ref)
         if not is_typeddict(schema):

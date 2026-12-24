@@ -141,3 +141,16 @@ def runtime(tmp_path, common_plugin):
 @pytest.fixture
 def settings(runtime):
     return runtime.settings
+
+
+def de_agent_middleware(root, hitl, *, enabled=True):
+    """Compile the shipped plugin state and selected HITL policies without unrelated tools."""
+    from dataagent.config.declarations import PluginSpec
+    from dataagent.config.strict_yaml import read_yaml
+    from dataagent.extensions.compiler import compile_extensions
+
+    manifest = read_yaml(root / ".plugin.yaml")
+    spec = PluginSpec.model_validate(
+        {"id": manifest["id"], "state": manifest["state"], "hitl": {**hitl, "enabled": enabled}}
+    )
+    return compile_extensions([(root, spec)])["middleware"]

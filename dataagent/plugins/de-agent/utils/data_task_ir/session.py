@@ -13,6 +13,7 @@ from pathlib import Path
 
 from langchain_core.messages import SystemMessage
 
+from dataagent import read_plugin_state
 from utils.evidence import evidence_age_is_valid
 
 from .inputs import _user_text
@@ -196,7 +197,7 @@ def business_context(context):
             parts.append(f"历史任务原话 {index}：{query}")
             for feedback in previous.get("feedback", []):
                 if feedback.get("query_index") == index:
-                    parts.append(f"该轮用户答复：{feedback['content']}")
+                    parts.append(f"该轮用户答复：{feedback_line(feedback)}")
         parts.append(
             "本轮续接上述任务；旧元数据和旧SQL仍需按当前要求核验。"
             if relation == "continue"
@@ -303,21 +304,49 @@ def feedback_content(message):
         or getattr(message, "status", "success") == "error"
     ):
         return ""
-    text = str(message.content).strip()
-    return "" if text == "Waiting for human feedback..." else text
+    artifact = getattr(message, "artifact", None)
+    answer = artifact.get("hitl_answer") if isinstance(artifact, dict) else None
+    text = answer if isinstance(answer, str) else str(message.content)
+    return "" if text.strip() in {"", "Waiting for human feedback..."} else text
+
+
+def feedback_interaction(message, state):
+    record = state.get("hitl_history", {}).get(message.tool_call_id)
+    if record:
+        return {"question": record.get("question", ""), "options": record.get("options") or []}
+    for call_message in state.get("messages", []):
+        for call in getattr(call_message, "tool_calls", []) or []:
+            if call.get("id") == message.tool_call_id:
+                args = call.get("args", {})
+                return {"question": args.get("question", ""), "options": args.get("options") or []}
+    return {"question": "", "options": []}
+
+
+def feedback_line(feedback):
+    question = feedback.get("question")
+    if not question:
+        return feedback["content"]
+    parts = [f"问题：{question}"]
+    if options := feedback.get("options"):
+        parts.append("候选选项：" + "、".join(options))
+    parts.append(f"用户回答：{feedback['content']}")
+    return "\n".join(parts)
 
 
 def collect_feedback(context, state):
     session = current(context)
     changed = False
     known = {item.get("tool_call_id") for item in session["feedback"]}
-    for feedback in state.get("completion_guards", {}).values():
+    business = read_plugin_state(state, "de-agent")
+    for feedback in business.get("completion_guards", {}).values():
         if feedback.get("query") != session["query"] or not feedback.get("reply_id"):
             continue
         if feedback["reply_id"] not in known:
             session["feedback"].append(
                 {
                     "content": feedback["answer"],
+                    "question": feedback.get("question", ""),
+                    "options": feedback.get("options", []),
                     "query_index": len(session["snapshot"]["queries"]),
                     "turn_id": session["turn_id"],
                     "tool_call_id": feedback["reply_id"],
@@ -325,7 +354,7 @@ def collect_feedback(context, state):
             )
             known.add(feedback["reply_id"])
             changed = True
-    reviews = state.get("ir_caliber_feedback")
+    reviews = business.get("ir_caliber_feedback")
     review = reviews.get(session["snapshot"].get("task_id")) if isinstance(reviews, dict) else None
     if review is not None:
         valid = (
@@ -345,6 +374,8 @@ def collect_feedback(context, state):
             session["feedback"].append(
                 {
                     "content": review["content"],
+                    "question": review.get("question", ""),
+                    "options": review.get("options", []),
                     "query_index": review["query_index"],
                     "turn_id": session["turn_id"],
                     "tool_call_id": review["id"],
@@ -352,15 +383,16 @@ def collect_feedback(context, state):
             )
             known.add(review["id"])
             changed = True
-    clarification = state.get("ir_clarification", {})
+    clarification = business.get("ir_clarification", {})
     if clarification.get("task_id") == session["snapshot"].get("task_id"):
-        known = {item.get("tool_call_id") for item in session["feedback"]}
         for answer in clarification.get("answers", []):
             if answer["id"] in known:
                 continue
             session["feedback"].append(
                 {
                     "content": answer["content"],
+                    "question": answer.get("question", ""),
+                    "options": answer.get("options", []),
                     "query_index": answer["query_index"],
                     "turn_id": session["turn_id"],
                     "tool_call_id": answer["id"],
@@ -369,17 +401,23 @@ def collect_feedback(context, state):
             known.add(answer["id"])
             changed = True
     for message in state.get("messages", []):
+        tool_call_id = getattr(message, "tool_call_id", None)
+        if tool_call_id in known or tool_call_id in session["old_feedback_ids"]:
+            continue
         text = feedback_content(message)
-        if text and message.tool_call_id not in session["old_feedback_ids"]:
-            record = {
+        if not text:
+            continue
+        session["feedback"].append(
+            {
                 "content": text,
+                **feedback_interaction(message, state),
                 "query_index": len(session["snapshot"]["queries"]),
                 "turn_id": session["turn_id"],
-                "tool_call_id": message.tool_call_id,
+                "tool_call_id": tool_call_id,
             }
-            if record not in session["feedback"]:
-                session["feedback"].append(record)
-                changed = True
+        )
+        known.add(tool_call_id)
+        changed = True
     if changed:
         save(context, {**session["snapshot"], "status": "draft", "feedback": session["feedback"]})
         ir_state(context)["ir_dirty"] = True
@@ -392,7 +430,7 @@ def query_context(context):
         parts.append(f"用户原话 {index}：{query}")
         for feedback in session["feedback"]:
             if feedback.get("query_index") == index:
-                parts.append(f"该轮用户澄清：{feedback['content']}")
+                parts.append(f"该轮用户澄清：{feedback_line(feedback)}")
     return "\n\n".join(parts)
 
 

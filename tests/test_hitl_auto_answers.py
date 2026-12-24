@@ -5,11 +5,13 @@ from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-from test_hitl import build
+from langgraph.types import interrupt
+from test_hitl import build, resume
 
+from dataagent import format_hitl_question
 from dataagent.core.graph import create_deep_agent
 from dataagent.extensions.hitl import HITLHandler, HITLMiddleware, HITLPolicy, HITLPolicySpec
-from dataagent.extensions.hitl_answers import CONVERGENCE, FALLBACK, normalize_question
+from dataagent.extensions.hitl_answers import FALLBACK, normalize_question
 
 
 @pytest.mark.parametrize(
@@ -38,13 +40,12 @@ class Service:
         return {"answer": self.response}
 
 
-def auto(service, policies=(), budget=4):
+def auto(service, policies=()):
     return HITLMiddleware(
         list(policies),
         model_feedback=True,
         answer_mode="auto",
         answer_service=service,
-        answer_budget=budget,
     )
 
 
@@ -96,10 +97,15 @@ async def test_model_request_failure_never_interrupts(response):
     result = await graph.ainvoke({"messages": [HumanMessage(content="query")]}, config)
     assert "__interrupt__" not in result
     assert result["messages"][-2].content == FALLBACK
-    assert (await graph.aget_state(config)).values["hitl_answers"]["feedback"]["source"] == "auto"
+    record = (await graph.aget_state(config)).values["hitl_history"]["feedback"]
+    assert record["source"] == "auto" and record["reason"] == "需要口径"
+    assert record["auto_resolve"]["reply_mode"] == "fallback"
+    assert record["auto_resolve"]["reason"] == (
+        "RuntimeError" if isinstance(response, Exception) else "reply_generation_failed"
+    )
 
 
-async def test_model_request_dedup_then_budget_fallback():
+async def test_resolver_receives_typed_requests_and_owns_dedup_and_budget():
     service = Service("答复")
     model = ScriptedModel(
         responses=[
@@ -107,16 +113,22 @@ async def test_model_request_dedup_then_budget_fallback():
             AIMessage(content="done"),
         ]
     )
-    graph = create_deep_agent(
-        model=model, middleware=[auto(service, budget=2)], checkpointer=InMemorySaver()
-    )
+    graph = create_deep_agent(model=model, middleware=[auto(service)], checkpointer=InMemorySaver())
     config = {"configurable": {"thread_id": "budget"}}
-    result = await graph.ainvoke({"messages": [("user", "query")]}, config)
-    assert len(service.calls) == 1
-    assert result["messages"][-2].content == CONVERGENCE
-    history = (await graph.aget_state(config)).values["hitl_answers"]
-    assert history["1"]["action"] == "DEDUP_HIT"
-    assert history["2"]["action"] == "BUDGET_EXHAUSTED"
+    await graph.ainvoke({"messages": [("user", "query")]}, config)
+    assert len(service.calls) == 3
+    for count, request in enumerate(service.calls):
+        assert set(request) == {
+            "interrupt",
+            "question",
+            "question_norm",
+            "query",
+            "history",
+            "messages",
+        }
+        assert request["interrupt"]["at"] == "model_request"
+        assert "policy_id" not in request["interrupt"]
+        assert len(request["history"]) == count
 
 
 async def test_handler_retry_reuses_durable_answer(tmp_path):
@@ -137,9 +149,14 @@ async def test_handler_retry_reuses_durable_answer(tmp_path):
     config = {"configurable": {"thread_id": "restart"}}
     db = str(tmp_path / "checkpoint.sqlite")
     async with AsyncSqliteSaver.from_conn_string(db) as saver:
-        graph = build(auto(service, [policy(Handler())]), saver, [])
+        middleware = auto(service, [policy(Handler())])
+        graph = build(middleware, saver, [])
         with pytest.raises(RuntimeError, match="crash"):
             await graph.ainvoke({"messages": [("user", "query")]}, config)
+        batch = middleware._answer_batches["restart"]
+        assert not batch["lock"].locked()
+        assert not batch["records"]
+        assert not (await graph.aget_state(config)).values.get("hitl_history")
     async with AsyncSqliteSaver.from_conn_string(db) as saver:
         graph = build(auto(service, [policy(Handler())]), saver, [])
         result = await graph.ainvoke(None, config)
@@ -149,7 +166,7 @@ async def test_handler_retry_reuses_durable_answer(tmp_path):
 
 async def test_independent_evaluation_sessions_do_not_share_answer_cache():
     service = Service()
-    middleware = auto(service, budget=1)
+    middleware = auto(service)
     for thread in ("evaluation-one", "evaluation-two"):
         graph = create_deep_agent(
             model=ScriptedModel(
@@ -173,8 +190,6 @@ def test_configuration_fails_before_run():
         HITLMiddleware([], answer_mode="auto")
     with pytest.raises(ValueError):
         HITLMiddleware([], answer_mode="auto_then_human")
-    with pytest.raises(ValueError):
-        auto(Service(), budget=-1)
 
 
 @pytest.mark.parametrize(
@@ -188,7 +203,7 @@ async def test_all_policy_stages_use_auto_service(stage):
 
             return TriggerDecision(
                 triggered=not any(
-                    item["policy_id"] == context.policy_id
+                    item.get("policy", {}).get("id") == context.policy_id
                     for item in context.state.get("hitl_history", {}).values()
                 )
             )
@@ -217,7 +232,16 @@ async def test_parallel_tools_share_one_remaining_budget_round():
                 .model_copy(update={"action": "continue"})
             )
 
-    service = Service()
+    sibling_history = {}
+
+    class Budgeted(Service):
+        async def answer(self, request, context):
+            if request["history"]:
+                sibling_history.update(request["history"])
+                return {"answer": "预算耗尽", "action": "BUDGET_EXHAUSTED"}
+            return await super().answer(request, context)
+
+    service = Budgeted()
     message = AIMessage(
         content="",
         tool_calls=[
@@ -225,8 +249,9 @@ async def test_parallel_tools_share_one_remaining_budget_round():
             call("consume", {}, "two").tool_calls[0],
         ],
     )
+    middleware = auto(service, [policy(Handler())])
     graph = build(
-        auto(service, [policy(Handler())], budget=1),
+        middleware,
         InMemorySaver(),
         [],
         responses=[message, AIMessage(content="done")],
@@ -236,9 +261,20 @@ async def test_parallel_tools_share_one_remaining_budget_round():
     )
     assert "__interrupt__" not in result and len(service.calls) == 1
     history = (await graph.aget_state({"configurable": {"thread_id": "parallel"}})).values[
-        "hitl_answers"
+        "hitl_history"
     ]
-    assert any(item.get("action") == "BUDGET_EXHAUSTED" for item in history.values())
+    assert len(history) == 2
+    (first_id,) = sibling_history
+    batch = middleware._answer_batches["parallel"]
+    assert not batch["lock"].locked()
+    assert next(iter(batch["records"])) == first_id
+    assert batch["records"] == history
+    assert sibling_history[first_id] == history[first_id]
+    assert all(item["policy"]["resume"]["action"] == "continue" for item in history.values())
+    assert any(
+        item.get("auto_resolve", {}).get("action") == "BUDGET_EXHAUSTED"
+        for item in history.values()
+    )
 
 
 async def test_options_are_part_of_automatic_question():
@@ -261,3 +297,102 @@ async def test_options_are_part_of_automatic_question():
         {"messages": [("user", "query")]}, {"configurable": {"thread_id": "options"}}
     )
     assert "user_id" in service.calls[0]["question"] and "device_id" in service.calls[0]["question"]
+
+
+async def test_mixed_history_matches_checkpoint_and_preserves_both_decisions():
+    class Resolver(Service):
+        async def answer(self, request, context):
+            self.calls.append(request)
+            return {"answer": "同意", "action": "DEDUP_HIT", "reason": "历史命中"}
+
+    service = Resolver()
+    graph = build(
+        auto(service, [policy()]),
+        InMemorySaver(),
+        [],
+        responses=[
+            call("request_human_feedback", {"question": "口径？", "options": ["A", "B"]}, "ask"),
+            call("consume", {}, "run"),
+            call("request_human_feedback", {"question": "确认？"}, "confirm"),
+            AIMessage(content="done"),
+        ],
+    )
+    config = {"configurable": {"thread_id": "mixed-history"}}
+    await graph.ainvoke({"messages": [("user", "query")]}, config)
+    saved = (await graph.aget_state(config)).values["hitl_history"]
+    history = service.calls[-1]["history"]
+    assert history == {key: saved[key] for key in ("ask", "run:main/gate")}
+    assert history["ask"]["question"] == "口径？"
+    assert history["ask"]["options"] == ["A", "B"]
+    assert format_hitl_question(history["ask"]) == service.calls[0]["question"]
+    assert history["ask"]["question_norm"] == normalize_question(service.calls[0]["question"])
+    gate = history["run:main/gate"]
+    assert gate["policy"]["resume"]["action"] == "replan"
+    assert gate["policy"]["resume"]["message"]
+    assert gate["policy"]["tool_call"]["id"] == gate["tool_call_id"] == "run"
+    assert gate["auto_resolve"] == {"action": "DEDUP_HIT", "reason": "历史命中"}
+    assert gate["reason"] == ""
+
+
+async def test_resolver_keeps_checkpoint_order_and_appends_cached_answers():
+    service = Service("缓存答复")
+    middleware = auto(service)
+    graph = build(
+        middleware,
+        InMemorySaver(),
+        [],
+        responses=[
+            call("request_human_feedback", {"question": "源表？"}, "first"),
+            AIMessage(content="done"),
+            call("request_human_feedback", {"question": "口径？"}, "second"),
+            AIMessage(content="done"),
+        ],
+    )
+    config = {"configurable": {"thread_id": "history-order"}}
+    await graph.ainvoke({"messages": [("user", "query")]}, config)
+    saved = (await graph.aget_state(config)).values["hitl_history"]["first"]
+    await graph.aupdate_state(
+        config,
+        {
+            "hitl_history": {
+                "first": {**saved, "answer": "已修正"},
+                "external": {**saved, "tool_call_id": "external", "source": "external"},
+            }
+        },
+    )
+    # A sibling completed its answer before the graph committed the batch.
+    cached = middleware._answer_batches["history-order"]["records"]
+    cached["sibling"] = {**saved, "tool_call_id": "sibling", "answer": "并行答复"}
+    await graph.ainvoke({"messages": [("user", "follow-up")]}, config)
+    history = service.calls[-1]["history"]
+    assert list(history) == ["first", "external", "sibling"]
+    assert history["first"]["answer"] == "已修正"
+
+
+async def test_interrupted_auto_resume_releases_lock_and_only_publishes_on_success():
+    class Handler(HITLHandler):
+        def resume_handler(self, context, *, params):
+            assert interrupt("confirm") == "yes"
+            return (
+                super()
+                .resume_handler(context, params=params)
+                .model_copy(update={"action": "continue"})
+            )
+
+    service = Service()
+    middleware = auto(service, [policy(Handler())])
+    executed = []
+    graph = build(middleware, InMemorySaver(), executed)
+    config = {"configurable": {"thread_id": "paused"}}
+    result = await graph.ainvoke({"messages": [("user", "query")]}, config)
+    assert result["__interrupt__"][0].value == "confirm"
+    batch = middleware._answer_batches["paused"]
+    assert not batch["lock"].locked()
+    assert not batch["records"] and not executed
+
+    result = await graph.ainvoke(resume(result, "yes"), config)
+    assert not result.get("__interrupt__")
+    assert not batch["lock"].locked()
+    assert len(service.calls) == 1 and len(executed) == 1
+    assert batch["records"] == (await graph.aget_state(config)).values["hitl_history"]
+    assert batch["records"]["original:main/gate"]["policy"]["resume"]["action"] == "continue"

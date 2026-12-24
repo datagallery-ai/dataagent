@@ -79,13 +79,14 @@ def check_agent_configuration(runtime, *, semantic_client, mcp_tools=None):
     )
 
 
-async def checkpoint_messages(saver, configurable):
+async def checkpoint_messages(saver, configurable, *, saved=None):
     """Restore root messages using the same reducer as the native messages channel."""
     from langgraph.channels.delta import DeltaChannel
 
     from dataagent.core.middleware.context._messages_reducer import _messages_delta_reducer
 
-    saved = await saver.aget_tuple({"configurable": configurable})
+    if saved is None:
+        saved = await saver.aget_tuple({"configurable": configurable})
     if saved is None:
         return []
     values = saved.checkpoint["channel_values"]

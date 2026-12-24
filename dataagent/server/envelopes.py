@@ -2,10 +2,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+
+class ApiError(HTTPException):
+    """An HTTP failure with a stable product error code."""
+
+    def __init__(self, status_code: int, code: str, message: str):
+        super().__init__(status_code, detail=message)
+        self.code = code
 
 
 def success(data: Any, status_code: int = 200) -> JSONResponse:
@@ -60,7 +68,8 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(StarletteHTTPException)
     async def http_error(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
         message = _ROUTER_MESSAGES.get((exc.status_code, exc.detail), str(exc.detail))
-        response = error(error_code(exc.status_code), message, exc.status_code)
+        code = exc.code if isinstance(exc, ApiError) else error_code(exc.status_code)
+        response = error(code, message, exc.status_code)
         if exc.headers:
             response.headers.update(exc.headers)
         return response

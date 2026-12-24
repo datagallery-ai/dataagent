@@ -1380,11 +1380,11 @@ async def test_deletion_keeps_runtime_resources_until_accepted_reader_finishes(
     original = SessionAgents.get
     reading, finish, marked = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-    async def block_reader(agents, thread_id, *, create):
+    async def block_reader(agents, thread_id, *, create, refresh=False):
         if not create:
             reading.set()
             await finish.wait()
-        return await original(agents, thread_id, create=create)
+        return await original(agents, thread_id, create=create, refresh=refresh)
 
     home = tmp_path / "home"
     app = create_runtime_app(host_home=home)
@@ -1427,6 +1427,29 @@ async def test_deletion_keeps_runtime_resources_until_accepted_reader_finishes(
         with pytest.raises(ValueError, match="no active connection"):
             await checkpoint_connection.execute("SELECT 1")
         assert (await client.get(url, headers=headers)).status_code == 200
+
+
+async def test_archived_instance_hides_policy_feedback(common_plugin):
+    from test_api import sse, terminal
+    from test_api_hitl import enable_hitl, pending_event
+
+    enable_hitl(common_plugin, policies=[{"id": "review", "at": "before_model"}])
+    model = ScriptedModel(responses=[AIMessage(content="done")])
+    async with host(common_plugin.parents[1], model=model) as client:
+        agent_id = await create_native(client, plugins={"enabled": ["common"]})
+        headers = {"X-Agent-Id": agent_id}
+        first = await client.post("/api/v1/runs", json=message("review"), headers=headers)
+        interrupt = pending_event(sse(first))[0]["interruptId"]
+        answer = {**message("review"), "messages": [], "answers": {interrupt: "private-reply"}}
+        response = await client.post("/api/v1/runs", json=answer, headers=headers)
+        assert terminal(sse(response)) == ["RUN_FINISHED"]
+        detail = "/api/v1/sessions/review"
+        before = (await client.get(detail, headers=headers)).json()["data"]
+        assert before["status"] == "completed"
+        assert "private-reply" not in json.dumps(before)
+        assert (await client.delete(f"/api/v1/agents/{agent_id}")).status_code == 204
+        restored = (await client.get(detail, headers=headers)).json()["data"]
+        assert restored == archived_detail(before)
 
 
 async def test_delete_preserves_waiting_checkpoint_without_resumability(common_plugin):

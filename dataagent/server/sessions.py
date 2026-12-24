@@ -78,8 +78,7 @@ def home_lock(home: Path, *, already_locked: bool = False, multi_agent: bool = F
     return workspace_lock(home / "runtime", allow_linked_dir=not multi_agent)
 
 
-def pending_interactions(snapshot):
-    pending = []
+def pending_hitl_interrupts(snapshot):
     for task in snapshot.tasks:
         # A completed parallel task retains its earlier interrupt write until
         # the whole superstep commits. A resume-only write yields {}, so it is
@@ -92,12 +91,19 @@ def pending_interactions(snapshot):
                 continue
             if not isinstance(value.get("message"), str):
                 continue
-            entry = {"type": "human_feedback", "interruptId": item.id, "message": value["message"]}
-            if value.get("options"):
-                entry["options"] = value["options"]
-            if value.get("validation_error"):
-                entry["validationError"] = value["validation_error"]
-            pending.append(entry)
+            yield item
+
+
+def pending_interactions(snapshot):
+    pending = []
+    for item in pending_hitl_interrupts(snapshot):
+        value = item.value
+        entry = {"type": "human_feedback", "interruptId": item.id, "message": value["message"]}
+        if value.get("options"):
+            entry["options"] = value["options"]
+        if value.get("validation_error"):
+            entry["validationError"] = value["validation_error"]
+        pending.append(entry)
     return pending
 
 
@@ -338,17 +344,22 @@ class _ReadOnlyCheckpointSaver(AsyncSqliteSaver):
         """The existing schema is read-only and does not need WAL or table setup."""
 
 
-async def archived_session_messages(home: Path, agent_id: str, thread_id: str, row: dict):
+async def archived_session_state(home: Path, agent_id: str, thread_id: str, row: dict):
     path = instance_checkpoint_path(home, agent_id)
     if not path.is_file() and not row["last_checkpoint_id"]:
-        return []
+        return {}
     # Deleted instance checkpoints cannot change. This also avoids creating sidecars
     # when opening a checkpoint database left by a previous WAL-based runtime.
     async with aiosqlite.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True) as db:
-        return await checkpoint_messages(
-            _ReadOnlyCheckpointSaver(db),
-            continuation_configurable(thread_id, row),
-        )
+        saver = _ReadOnlyCheckpointSaver(db)
+        configurable = continuation_configurable(thread_id, row)
+        saved = await saver.aget_tuple({"configurable": configurable})
+        if saved is None:
+            return {}
+        return {
+            "messages": await checkpoint_messages(saver, configurable, saved=saved),
+            "hitl_history": saved.checkpoint["channel_values"].get("hitl_history", {}),
+        }
 
 
 def public_session(row: dict) -> dict:

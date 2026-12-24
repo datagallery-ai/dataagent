@@ -6,10 +6,7 @@ and bounded asking state; it never rewrites model messages or confirms guessed I
 
 import hashlib
 import json
-from copy import deepcopy
-from typing import Annotated, Any, NotRequired
 
-from langchain.agents.middleware.types import PrivateStateAttr
 from langchain_core.messages import AIMessage
 from utils.data_task_ir import core
 from utils.data_task_ir.render import collect_ir_hitl_questions, format_ir_hitl_pending_action
@@ -18,15 +15,12 @@ from utils.feedback import record_feedback
 
 from dataagent import (
     HITLHandler,
-    HITLState,
     InteractionRequest,
     ResumeDecision,
     TriggerDecision,
+    read_plugin_state,
+    update_plugin_state,
 )
-
-
-class IRQuestionState(HITLState):
-    ir_clarification: NotRequired[Annotated[dict[str, Any], PrivateStateAttr]]
 
 
 def pending_questions(fields, blocking_fields):
@@ -34,9 +28,9 @@ def pending_questions(fields, blocking_fields):
 
 
 def asking_state(state, task_id):
-    current = state.get("ir_clarification", {})
+    current = read_plugin_state(state, "de-agent").get("ir_clarification", {})
     return (
-        deepcopy(current)
+        current
         if current.get("task_id") == task_id
         else {
             "task_id": task_id,
@@ -61,8 +55,6 @@ def limits(params):
 
 
 class IRQuestionGuard(HITLHandler):
-    state_schema = IRQuestionState
-
     async def trigger_policy(self, context, *, params):
         host = context.runtime.context
         if not ir_hitl_enabled(host):
@@ -152,12 +144,18 @@ class IRQuestionGuard(HITLHandler):
             {
                 "id": f"{payload['task_id']}:{fingerprint}:{current['turns']}",
                 "content": context.answer,
+                "question": (
+                    context.interaction.question
+                    if context.interaction
+                    else format_ir_hitl_pending_action(payload["queue"])
+                ),
+                "options": context.interaction.options if context.interaction else [],
                 "query_index": payload["query_index"],
             }
         )
         return ResumeDecision(
             action="replan",
-            state_update={"ir_clarification": current},
+            state_update=update_plugin_state("de-agent", {"ir_clarification": current}),
             message=f"用户澄清：{context.answer}\n请重新提取并检查 IR，再决定后续操作。"
             "若仍有未决项，基于已确认口径生成 SQL，并在交付说明中列出缺口。",
         )

@@ -60,6 +60,8 @@ def assert_tool_pairs(messages):
         elif isinstance(message, ToolMessage):
             assert message.tool_call_id in unresolved
             unresolved.remove(message.tool_call_id)
+        elif message.additional_kwargs.get("hitl_feedback"):
+            assert not unresolved, "HITL feedback preceded parallel tool completion"
     assert not unresolved
 
 
@@ -257,6 +259,11 @@ async def test_return_direct_tool_obeys_resume_decision(stage, action):
     assert model.cursor == (1 if action == "continue" else 2)
     if action != "continue":
         assert result["messages"][-1].content == "revised"
+        assert any(
+            m.additional_kwargs.get("hitl_feedback") and f"Review {stage}: yes" in m.content
+            for m in model.requests[-1]
+        )
+        assert (await graph.aget_state(config)).values["hitl_model_redirects"] == {}
 
 
 async def test_parallel_after_tool_reviews_reuse_completed_execution():
@@ -323,4 +330,5 @@ async def test_mixed_return_direct_batch_does_not_schedule_extra_model_turn():
     result = await graph.ainvoke({"messages": [("user", "SQL")], "ir": {}}, config)
     result = await graph.ainvoke(resume(result, "revise"), config)
     assert model.cursor == 2 and result["messages"][-1].content == "done"
-    assert not any((await graph.aget_state(config)).values["hitl_replans"].values())
+    assert_tool_pairs(model.requests[-1])
+    assert (await graph.aget_state(config)).values["hitl_model_redirects"] == {}

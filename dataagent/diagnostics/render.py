@@ -31,6 +31,7 @@ ERROR_CODES = frozenset(
         "LOOP_DETECTED",
         "LIMIT_EXCEEDED",
         "INCOMPLETE_STREAM",
+        "HITL_CHECKPOINT_INCOMPATIBLE",
         "CONFIG_ERROR",
         "MODEL_ERROR",
         "TOOL_ERROR",

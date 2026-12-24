@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import ScriptedModel, call
+from conftest import ScriptedModel, call, de_agent_middleware
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
 from langgraph.checkpoint.memory import InMemorySaver
@@ -43,7 +43,7 @@ def domain(monkeypatch):
     refreshes = []
 
     async def refresh(context, state):
-        refreshes.append(deepcopy(state.get("ir_clarification", {})))
+        refreshes.append(deepcopy(state.get("plugin_de-agent", {}).get("ir_clarification", {})))
 
     monkeypatch.setattr(module["core"], "ensure_ir_ready", refresh)
     return cls, module, options, cache, host, refreshes
@@ -62,19 +62,17 @@ def ctx(host, *, state=None, event="before_tool", subagent="nl2sql"):
 
 
 async def test_real_task_replans_then_releases_unresolved_answered_field(domain):
-    cls, module, _, cache, host, refreshes = domain
+    cls, _, _, cache, host, refreshes = domain
     seen = []
 
     async def child(state):
         seen.append(state)
-        return {"messages": [AIMessage(content="SQL")]}
+        return {"messages": [AIMessage(content='{"artifact_path": "sql/insert_result.sql"}')]}
 
-    mw = HITLMiddleware.from_config(
-        read_yaml(ROOT / ".plugin.yaml")["hitl"], root=ROOT, namespace="de-agent"
-    )
-    mw.policies = {
+    mw = de_agent_middleware(ROOT, read_yaml(ROOT / ".plugin.yaml")["hitl"])
+    mw[-1].policies = {
         key: replace(policy, handler=cls()) if policy.spec.id == "ir_question_guard" else policy
-        for key, policy in mw.policies.items()
+        for key, policy in mw[-1].policies.items()
     }
     graph = create_deep_agent(
         model=ScriptedModel(
@@ -85,8 +83,7 @@ async def test_real_task_replans_then_releases_unresolved_answered_field(domain)
                 AIMessage(content="confirmed"),
             ]
         ),
-        middleware=[mw],
-        state_schema=module["IRQuestionState"],
+        middleware=mw,
         subagents=[{"name": "nl2sql", "description": "SQL", "runnable": RunnableLambda(child)}],
         checkpointer=InMemorySaver(),
     )
@@ -102,9 +99,12 @@ async def test_real_task_replans_then_releases_unresolved_answered_field(domain)
         Command(resume={result["__interrupt__"][0].id: "结果符合需求"}), config, context=host
     )
     assert not result.get("__interrupt__") and len(seen) == 1
-    saved = (await graph.aget_state(config)).values["ir_clarification"]
+    snapshot = (await graph.aget_state(config)).values
+    assert "ir_clarification" not in snapshot
+    assert "completion_guards" in snapshot["plugin_de-agent"]
+    saved = snapshot["plugin_de-agent"]["ir_clarification"]
     assert saved["answers"][0]["content"] == "user_id" and saved["turns"] == 1
-    assert "ir_clarification" not in seen[0]  # private business state stays in parent
+    assert "plugin_de-agent" not in seen[0]  # private business state stays in parent
     assert cache["ir_field_values"][0]["unresolved"]  # reply never auto-confirms IR
     assert cache["ir_hitl_best_effort"]
     assert any(r.get("answers") for r in refreshes)
@@ -148,12 +148,14 @@ async def test_trigger_filters_and_caps(domain, setting):
     if setting == "fingerprint_limit":
         params["hitl_max_same_fingerprint_asks"] = 0
     if setting == "fingerprint":
-        state["ir_clarification"] = {
-            "task_id": "task1",
-            "turns": 0,
-            "fields": {},
-            "answers": [],
-            "fingerprints": {initial.payload["fingerprint"]: 2},
+        state["plugin_de-agent"] = {
+            "ir_clarification": {
+                "task_id": "task1",
+                "turns": 0,
+                "fields": {},
+                "answers": [],
+                "fingerprints": {initial.payload["fingerprint"]: 2},
+            }
         }
     decision = await handler.trigger_policy(
         ctx(
@@ -213,19 +215,16 @@ async def test_ir_guard_is_controlled_by_policy_registration(
         "at": "after_model",
         "handler": "hitl/ir_question_guard.py:IRQuestionGuard",
     }
-    mw = HITLMiddleware.from_config(
-        {
-            "enabled": enabled,
-            "policies": [policy] if include_policy else [],
-        },
-        root=ROOT,
-        namespace="de-agent",
+    middleware = de_agent_middleware(
+        ROOT, {"policies": [policy] if include_policy else []}, enabled=enabled
     )
-    # Use the handler whose IR service was replaced by this test's offline fixture.
-    mw.policies = {key: replace(value, handler=cls()) for key, value in mw.policies.items()}
+    # Keep the offline IR service used by the fixture.
+    for mw in middleware:
+        if isinstance(mw, HITLMiddleware):
+            mw.policies = {key: replace(value, handler=cls()) for key, value in mw.policies.items()}
     graph = create_deep_agent(
         model=ScriptedModel(responses=[AIMessage(content="done")]),
-        middleware=[mw],
+        middleware=middleware,
         checkpointer=InMemorySaver(),
     )
     result = await graph.ainvoke(
@@ -238,9 +237,11 @@ async def test_completion_guard_and_task_scoping(domain):
     cls, _, _, _, host, _ = domain
     state = {
         "messages": [AIMessage(content="done")],
-        "ir_clarification": {
-            "task_id": "old-task",
-            "turns": 100,
+        "plugin_de-agent": {
+            "ir_clarification": {
+                "task_id": "old-task",
+                "turns": 100,
+            }
         },
     }
     assert (
@@ -260,18 +261,20 @@ async def test_feedback_storage_is_idempotent_and_task_scoped(domain, monkeypatc
     writes = []
     monkeypatch.setattr(session_module, "save", lambda context, snapshot: writes.append(snapshot))
     state = {
-        "ir_clarification": {
-            "task_id": "task1",
-            "answers": [
-                {"id": "stable", "content": "user_id", "query_index": 1},
-            ],
+        "plugin_de-agent": {
+            "ir_clarification": {
+                "task_id": "task1",
+                "answers": [
+                    {"id": "stable", "content": "user_id", "query_index": 1},
+                ],
+            }
         }
     }
     session_module.collect_feedback(host, state)
     session["turn_id"] = "rebuilt-turn"
     session_module.collect_feedback(host, state)
     assert len(writes) == len(session["feedback"]) == 1
-    state["ir_clarification"]["task_id"] = "other"
+    state["plugin_de-agent"]["ir_clarification"]["task_id"] = "other"
     session_module.collect_feedback(host, state)
     assert len(writes) == 1
 
@@ -284,11 +287,13 @@ def test_completion_guard_reply_is_collected_once_as_raw_feedback(domain, monkey
     writes = []
     monkeypatch.setattr(session_module, "save", lambda context, snapshot: writes.append(snapshot))
     state = {
-        "completion_guards": {
-            "guard": {
-                "query": "SQL",
-                "reply_id": "reply1",
-                "answer": "仅统计 user_id",
+        "plugin_de-agent": {
+            "completion_guards": {
+                "guard": {
+                    "query": "SQL",
+                    "reply_id": "reply1",
+                    "answer": "仅统计 user_id",
+                }
             }
         }
     }
@@ -320,12 +325,14 @@ async def test_questions_follow_priority_and_hide_raw_diagnostics(domain):
     assert "可选：" in question
     assert not cache["ir_hitl_best_effort"]
     state = {
-        "ir_clarification": {
-            "task_id": "task1",
-            "turns": 1,
-            "fields": {"identity": 1},
-            "fingerprints": {},
-            "answers": [],
+        "plugin_de-agent": {
+            "ir_clarification": {
+                "task_id": "task1",
+                "turns": 1,
+                "fields": {"identity": 1},
+                "fingerprints": {},
+                "answers": [],
+            }
         }
     }
     second = await guard.trigger_policy(ctx(host, state=state), params={})
