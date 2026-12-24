@@ -22,18 +22,31 @@ from dataagent.lowlevel import build_graph
 
 
 @pytest.fixture
-def binding_sql(monkeypatch):
-    """Capture actual SQLite statements, including registration inside graph assembly."""
+def sqlite_trace(monkeypatch):
+    """Capture SQL globally and per connection to distinguish independent writers."""
     statements = []
+    connections = []
     connect = sqlite3.connect
 
     def traced_connect(*args, **kwargs):
         connection = connect(*args, **kwargs)
-        connection.set_trace_callback(statements.append)
+        connection_statements = []
+        connections.append(connection_statements)
+
+        def record(statement):
+            statements.append(statement)
+            connection_statements.append(statement)
+
+        connection.set_trace_callback(record)
         return connection
 
     monkeypatch.setattr(sqlite3, "connect", traced_connect)
-    return statements
+    return statements, connections
+
+
+@pytest.fixture
+def binding_sql(sqlite_trace):
+    return sqlite_trace[0]
 
 
 def configured(runtime, value, filename="outputs.yaml"):
@@ -183,19 +196,39 @@ def test_existing_binding_opens_while_another_writer_holds_the_database(
         connection.close()
 
 
-async def test_rest_assembly_and_turns_register_each_binding_once(runtime, binding_sql):
+async def test_rest_assembly_and_turns_register_each_binding_once(runtime, sqlite_trace):
     from test_api import client_for, query, sse, terminal
 
+    statements, connections = sqlite_trace
     async with client_for(runtime, ScriptedModel(responses=[AIMessage(content="done")] * 2)) as (
         client,
         app,
     ):
-        binding_sql.clear()
         for text in ("first", "again"):
+            statements.clear()
+            for connection in connections:
+                connection.clear()
             response = await client.post("/api/v1/runs", json=query(text, "task"))
             assert terminal(sse(response)) == ["RUN_FINISHED"]
-        assert binding_sql.count("BEGIN IMMEDIATE") == 1
-        assert sum("INSERT INTO session_bindings" in sql for sql in binding_sql) == 1
+            # REST also writes turn state in separate transactions. Only the
+            # binding registration connection should acquire this lock once.
+            registrations = [
+                connection
+                for connection in connections
+                if any("CREATE TABLE IF NOT EXISTS session_bindings" in sql for sql in connection)
+            ]
+            if text == "first":
+                assert len(registrations) == 1
+                assert registrations[0].count("BEGIN IMMEDIATE") == 1
+                assert sum("INSERT INTO session_bindings" in sql for sql in statements) == 1
+            else:
+                assert registrations == []
+                binding_statements = [sql for sql in statements if "session_bindings" in sql]
+                assert binding_statements
+                assert all(sql.startswith("SELECT ") for sql in binding_statements)
+                assert not any(
+                    "SELECT user_id, thread_id, output_dir FROM" in sql for sql in statements
+                )
 
 
 def test_output_browsing_does_not_require_old_input_directories(runtime, tmp_path):
