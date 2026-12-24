@@ -339,7 +339,10 @@ def test_snapshot_conflict_and_corruption_are_not_silently_overwritten(h):
 def test_session_context_copies_share_clients_but_not_plugin_state(tmp_path):
     runtime = SimpleNamespace(
         settings=SimpleNamespace(
-            plugins=SimpleNamespace(enabled=("de-agent",), paths=(PLUGIN, PLUGIN.parent / "nl2sql"))
+            dataagent=SimpleNamespace(entry=None),
+            plugins=SimpleNamespace(
+                enabled=("de-agent",), paths=(PLUGIN, PLUGIN.parent / "nl2sql")
+            ),
         ),
         extensions=SimpleNamespace(plugin_roots=()),
     )
@@ -364,7 +367,6 @@ async def test_native_graph_runs_hooks_across_two_turns_without_todos(
 
     from conftest import ScriptedModel, call
     from langgraph.checkpoint.memory import InMemorySaver
-    from langgraph.types import Command
 
     from dataagent.assembly.graph import build_graph
     from dataagent.bootstrap import LaunchOptions, prepare_runtime
@@ -397,10 +399,8 @@ async def test_native_graph_runs_hooks_across_two_turns_without_todos(
         responses=[
             call("de-agent__read_ir", {}),
             AIMessage(content="完成"),
-            AIMessage(content="交付已确认"),
             call("de-agent__read_ir", {}),
             AIMessage(content="已更新"),
-            AIMessage(content="修改已确认"),
         ]
     )
     paths, _ = runtime.paths.open_session("ir-graph", create=True)
@@ -428,10 +428,8 @@ async def test_native_graph_runs_hooks_across_two_turns_without_todos(
     first = await graph.ainvoke(
         {"messages": [HumanMessage(content="近7天下载次数")]}, invocation, context=context
     )
-    assert first["__interrupt__"][0].value["policy_id"] == "de-agent/human_feedback_guard"
-    first = await graph.ainvoke(
-        Command(resume={first["__interrupt__"][0].id: "符合需求"}), invocation, context=context
-    )
+    # Reading IR does not produce a SQL delivery and must finish without asking
+    # for final acceptance, including when IR extraction falls back.
     assert not first.get("__interrupt__")
     messages = [
         m for m in first["messages"] if isinstance(m, ToolMessage) and m.name == "de-agent__read_ir"
@@ -447,13 +445,9 @@ async def test_native_graph_runs_hooks_across_two_turns_without_todos(
     second = await graph.ainvoke(
         {"messages": [HumanMessage(content="改成30天，其他不变")]}, invocation, context=context
     )
-    assert second["__interrupt__"][0].value["policy_id"] == "de-agent/human_feedback_guard"
-    second = await graph.ainvoke(
-        Command(resume={second["__interrupt__"][0].id: "符合需求"}), invocation, context=context
-    )
     assert not second.get("__interrupt__")
-    # Two user turns plus two confirmation replies, each adding fresh evidence.
-    assert fill.await_count == 4
+    assert model.cursor == 4
+    assert fill.await_count == 2
     assert relation.await_count == 1
     summaries = [m for m in second["messages"] if m.id == "data-task-business-context"]
     assert len(summaries) == 1
@@ -749,7 +743,12 @@ async def test_successful_user_feedback_is_durable_but_error_feedback_is_ignored
     await h.consume(state)
     state["messages"].extend(
         [
-            ToolMessage(content="排除刷量", name="request_human_feedback", tool_call_id="reply"),
+            ToolMessage(
+                content="HITL 交互：模型自主提问\n问题：是否排除刷量？\n用户回答：排除刷量",
+                artifact={"hitl_answer": "排除刷量"},
+                name="request_human_feedback",
+                tool_call_id="reply",
+            ),
             ToolMessage(
                 content="猜测值", name="request_human_feedback", tool_call_id="err", status="error"
             ),
@@ -853,16 +852,18 @@ async def test_caliber_supplement_reaches_extraction_and_snapshot_once(h):
     guard = h.loader.load(PLUGIN, "hitl/caliber_review.py:CaliberReview")()
     reply = guard.resume_handler(
         SimpleNamespace(
+            state=state,
             runtime=SimpleNamespace(context=h.context),
             decision=SimpleNamespace(
                 payload={"task": task, "query_index": len(snapshot(h)["queries"])}
             ),
+            interaction=SimpleNamespace(question="统计哪类事件？", options=["有效", "全部"]),
             answer="仅统计有效事件",
         ),
         params={},
     )
     state.update(reply.state_update)
-    state["ir_caliber_feedback"]["other-task"] = {
+    state["plugin_de-agent"]["ir_caliber_feedback"]["other-task"] = {
         "id": "other:review",
         "content": "错误任务反馈",
         "query_index": 1,
@@ -870,8 +871,65 @@ async def test_caliber_supplement_reaches_extraction_and_snapshot_once(h):
     await h.consume(state)
     await h.consume(state)
     assert [item["content"] for item in snapshot(h)["feedback"]] == ["仅统计有效事件"]
+    assert snapshot(h)["feedback"][0]["options"] == ["有效", "全部"]
+    assert "候选选项：有效、全部" in h.fill.await_args.kwargs["user_query"]
     assert "仅统计有效事件" in h.fill.await_args.kwargs["user_query"]
     assert "错误任务反馈" not in h.fill.await_args.kwargs["user_query"]
+
+
+@pytest.mark.asyncio
+async def test_hitl_question_and_raw_answer_reach_ir_extraction(h):
+    state = await h.turn("下载次数")
+    await h.consume(state)
+    state["messages"].extend(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "request_human_feedback",
+                        "args": {"question": "按 user_id 还是 device_id 去重？"},
+                        "id": "choice-1",
+                    }
+                ],
+            ),
+            ToolMessage(
+                content="问题：按 user_id 还是 device_id 去重？\n用户回答：前者",
+                artifact={"hitl_answer": " 前者 "},
+                name="request_human_feedback",
+                tool_call_id="choice-1",
+            ),
+        ]
+    )
+    await h.consume(state)
+    feedback = snapshot(h)["feedback"]
+    h.session.collect_feedback(h.context, state)
+    assert len(snapshot(h)["feedback"]) == 1
+    assert feedback[-1]["question"] == "按 user_id 还是 device_id 去重？"
+    assert feedback[-1]["content"] == " 前者 "
+    assert (
+        "问题：按 user_id 还是 device_id 去重？\n用户回答： 前者 "
+        in h.fill.await_args.kwargs["user_query"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        ({"options": ["A", "B"]}, {"question": "", "options": ["A", "B"]}),
+        ({"question": "口径？"}, {"question": "口径？", "options": []}),
+        ({"options": None}, {"question": "", "options": []}),
+    ],
+)
+def test_incomplete_feedback_history(h, record, expected):
+    message = ToolMessage(content="A", tool_call_id="choice")
+    state = {"hitl_history": {"choice": record}}
+    assert h.session.feedback_interaction(message, state) == expected
+
+
+def test_legacy_feedback_without_question_still_renders(h):
+    session = h.session
+    assert session.feedback_line({"content": "仅统计有效事件"}) == "仅统计有效事件"
 
 
 @pytest.mark.asyncio
@@ -883,7 +941,7 @@ async def test_malformed_caliber_feedback_does_not_drop_other_replies(h, review)
     state = await h.turn("下载次数")
     await h.consume(state)
     task = snapshot(h)["task_id"]
-    state["ir_caliber_feedback"] = None if review is None else {task: review}
+    state["plugin_de-agent"] = {"ir_caliber_feedback": None if review is None else {task: review}}
     state["messages"].append(
         ToolMessage(content="排除刷量", name="request_human_feedback", tool_call_id="valid-reply")
     )

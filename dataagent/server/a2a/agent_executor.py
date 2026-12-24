@@ -46,6 +46,8 @@ def _needs_json_text(value) -> bool:
 def _public_interrupt(item, secrets: tuple[str, ...]):
     """Project native approvals as structured data without the framework's raw description."""
     value = safe_interrupt_fields(item.value, secrets)
+    if isinstance(value, dict) and value.get("type") == "human_feedback":
+        value.pop("policy_plan", None)
     if isinstance(value, dict) and {"action_requests", "review_configs"} <= value.keys():
         value = {
             **value,

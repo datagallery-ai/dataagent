@@ -62,7 +62,7 @@ async def test_nonassociative_reducer_preserves_each_delta_and_preview(stage):
         from dataagent.extensions.hitl import TriggerDecision
 
         Handler.trigger_policy = lambda self, context, *, params: TriggerDecision(
-            triggered=context.event == "after_tool" or context.state["number"] == 1
+            triggered=context.event == "after_tool" or context.state["number"] in (1, 12)
         )
     graph = create_deep_agent(
         model=ScriptedModel(responses=[call("consume", {}), AIMessage(content="done")]),

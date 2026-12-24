@@ -43,7 +43,7 @@ def test_rejection_expansion_confirmation_delivery(env):
     assert recall(context, "original", "initial")["tables"][0]["table"] == "db.events_daily"
     state = {
         "messages": [HumanMessage(content="original")],
-        "hitl_answers": {
+        "hitl_history": {
             "reject": {"question": "确认 db.events_daily？", "answer": "不要使用 db.events_daily"},
         },
     }
@@ -54,7 +54,7 @@ def test_rejection_expansion_confirmation_delivery(env):
     result = recall(context, "original", "累计事件")
     assert not marker.exists()
     assert [t["table"] for t in result["tables"]] == ["db.events_total"]
-    state["hitl_answers"]["confirm"] = {"question": "确认 db.events_total？", "answer": "确认"}
+    state["hitl_history"]["confirm"] = {"question": "确认 db.events_total？", "answer": "确认"}
     state["messages"].append(AIMessage(content="交付"))
     (context.session.outputs / "insert_result.sql").write_text(
         "INSERT INTO db.target SELECT * FROM db.events_daily"
@@ -76,8 +76,12 @@ def test_latest_ordinal_choice_overrides_legacy_rejection(env):
     old.parent.mkdir()
     old.write_text(json.dumps({"rejected_tables": ["db.a"]}))
     state = {
-        "hitl_answers": {
-            "one": {"question": "候选：db.a、db.b", "answer": "第一张确认；第二张不要"}
+        "hitl_history": {
+            "one": {
+                "question": "请选择",
+                "options": ["db.a", "db.b"],
+                "answer": "第一张确认；第二张不要",
+            }
         }
     }
     sync(context, state)
@@ -132,57 +136,12 @@ def test_pool_hint_prefers_recent_service_order_and_excludes_rejected(env):
     assert "db.bad_total" not in note
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "used,expected", [(1, "优先澄清"), (2, "合并"), (3, "最后一个阻塞点"), (4, "已耗尽")]
-)
-async def test_budget_guidance_only_modifies_model_request(used, expected):
-    from dataagent.extensions.hitl import HITLMiddleware
-
-    mw = HITLMiddleware([], answer_mode="auto", answer_service=object(), answer_budget=4)
-    state = {"hitl_answers": {str(i): {"answer": "reply"} for i in range(used)}, "messages": []}
-    request = SimpleNamespace(
-        state=state, system_message=None, override=lambda **kw: SimpleNamespace(**kw)
-    )
-
-    async def handler(updated):
-        return updated.system_message.text
-
-    assert expected in await mw.awrap_model_call(request, handler)
-    assert state["messages"] == []
-
-
 def test_framework_tail_does_not_change_query_or_cache(env):
     loader, context, calls = env
     recall = loader.load(ROOT, "utils/recall.py:recall_candidates")
     recall(context, "original\n\n资源目录：/tmp/run-one", "schema")
     recall(context, "original\n\n资源目录：/tmp/run-two", "schema")
     assert calls == ["original"]
-
-
-@pytest.mark.asyncio
-async def test_budget_preserves_structured_system_blocks():
-    from langchain_core.messages import SystemMessage
-
-    from dataagent.extensions.hitl import HITLMiddleware
-
-    original = SystemMessage(
-        content=[{"type": "text", "text": "rules", "cache_control": {"type": "ephemeral"}}]
-    )
-    mw = HITLMiddleware([], answer_mode="auto", answer_service=object())
-    request = SimpleNamespace(
-        state={"hitl_answers": {"one": {"answer": "reply"}}},
-        system_message=original,
-        override=lambda **kw: SimpleNamespace(**kw),
-    )
-
-    async def handler(updated):
-        return updated.system_message
-
-    updated = await mw.awrap_model_call(request, handler)
-    assert updated.content_blocks[0] == original.content_blocks[0]
-    assert len(original.content_blocks) == 1
-    assert "剩余自动回答预算" in updated.content_blocks[-1]["text"]
 
 
 def test_recursive_sql_parse_does_not_abort_delivery(env, monkeypatch):
@@ -193,7 +152,7 @@ def test_recursive_sql_parse_does_not_abort_delivery(env, monkeypatch):
     )
     state = {
         "messages": [HumanMessage(content="task"), AIMessage(content="done")],
-        "hitl_answers": {
+        "hitl_history": {
             "one": {"question": "确认 db.a？", "answer": "确认"},
         },
     }

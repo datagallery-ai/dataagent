@@ -928,3 +928,91 @@ async def test_invalid_direct_inputs_do_not_execute(tmp_path, fields, partition)
     assert result["data"]["skipped"]
     assert result["data"]["reason"] in {"invalid_fields", "invalid_partition_filter"}
     checker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reuse_create", [True, False], ids=["old-job", "fresh-job"])
+async def test_recheck_create_job_replay(tmp_path, reuse_create):
+    """Reproduce replay of a successful CREATE after cleanup at the prod MCP boundary."""
+    import sqlite3
+    from contextlib import closing
+
+    def plugin_module(fn):
+        return sys.modules[f"{tool.__package__}.{fn.__module__}"]
+
+    trial = plugin_module(tool.trial_compute_table)
+    validate = plugin_module(trial.dataops_validate_sql)
+    adapter = plugin_module(validate.prod_execute_sql)
+    correction = plugin_module(tool.run_self_correct)
+    ctx = _ctx(tmp_path)
+    ctx.get_plugin_config = lambda _: {
+        "dataops": {
+            "environment": "prod",
+            "exec_user": "demo",
+            "table_suffix": "",
+            "drop_before_create": True,
+            "disable_temp_cleanup": False,
+        },
+        "dataops_validate_data": {"quality_check": {"self_correct_max_rounds": 1}},
+    }
+    _deliverable(tmp_path, "create_x.sql", "CREATE TABLE biads.x (cnt INT)")
+    dml = _deliverable(tmp_path, sql="INSERT INTO biads.x SELECT -1")
+    jobs = {}
+    creates = {}
+    submissions = []
+
+    async def mcp(name, args):
+        if name == "dataops_get_query_result":
+            return {"success": True, "data": jobs[args["queryJobId"]]}
+        assert name == "dataops_execute_sql"
+        sql = args["sql"]
+        if reuse_create and sql in creates:
+            job = creates[sql]
+        else:
+            job = len(jobs) + 1
+            try:
+                db.execute(sql)
+                jobs[job] = {"status": "Success"}
+                if sql.startswith("CREATE"):
+                    creates[sql] = job
+            except sqlite3.Error as exc:
+                jobs[job] = {"status": "Failed", "errorLog": str(exc)}
+        submissions.append((sql, job))
+        return {"success": True, "data": {"queryJobId": job}}
+
+    violation = {"rule": "negative_count", "severity": "error", "field": "cnt", "message": "负数"}
+    edit = {"edits": [{"old_text": "SELECT -1", "new_text": "SELECT 1"}]}
+    with (
+        closing(sqlite3.connect(":memory:")) as db,
+        patch.object(adapter, "call_mcp", side_effect=mcp),
+        patch.object(trial, "partition_date_for_quality", return_value="20261020"),
+        patch.object(
+            trial,
+            "run_quality_check",
+            side_effect=[_quality(ok=False, violations=[violation]), _quality()],
+        ) as check,
+        patch.object(tool, "resolve_llm", return_value=MagicMock()),
+        patch.object(correction, "invoke_llm_json", return_value=edit),
+    ):
+        db.execute("ATTACH ':memory:' AS adhoctemp")
+        result = (await tool.validate_data(context=ctx))["data"]
+
+    inserts = [(sql, job) for sql, job in submissions if sql.startswith("INSERT")]
+    assert len(inserts) == 2
+    assert jobs[inserts[0][1]]["status"] == "Success"
+    between = submissions[submissions.index(inserts[0]) + 1 : submissions.index(inserts[1])]
+    assert any(sql.startswith("DROP") and jobs[job]["status"] == "Success" for sql, job in between)
+    assert "SELECT 1" in inserts[1][0]
+    assert dml.read_text().strip().endswith("SELECT 1")
+    first, second = [(sql, job) for sql, job in submissions if sql.startswith("CREATE")]
+    assert first[0] == second[0]
+    assert (first[1] == second[1]) is reuse_create
+    assert check.await_count == (1 if reuse_create else 2)
+    assert result["quality_check"]["self_correct"]["converged"] is not reuse_create
+    if reuse_create:
+        assert result["needs_manual_review"]
+        assert result["failed_checks"][0]["status"] == "not_run"
+        assert "no such table: adhoctemp.tmp_" in result["failed_checks"][0]["reason"]
+    else:
+        assert jobs[inserts[1][1]]["status"] == "Success"
+        assert not result["failed_checks"]

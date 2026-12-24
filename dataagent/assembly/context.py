@@ -177,6 +177,38 @@ class AgentContext(BaseModel):
             raise ValueError(f"Plugin {plugin_id!r} is not enabled")
         return self._plugin_hitl[plugin_id].model_copy(deep=True)
 
+    @property
+    def hitl_enabled(self) -> bool:
+        return any(hitl.enabled for hitl in self._plugin_hitl.values())
+
+    def can_resume_hitl_policy(self, policy_id: str, *, version: object, at: object) -> bool:
+        """Check a pending policy against the default root Agent's plugin snapshot."""
+        if not self.hitl_enabled:
+            return False
+        namespace, _, local_id = policy_id.partition("/")
+        hitl = self._plugin_hitl.get(namespace)
+        if hitl is None or not hitl.enabled:
+            return False
+        return any(
+            spec.id == local_id and spec.matches_resume(version=version, at=at)
+            for spec in hitl.policies
+        )
+
+    def can_resume_hitl_plan(self, question: dict) -> bool:
+        """Check only the policies saved for replay, regardless of current priorities."""
+        # Interrupts created before plan references only identify the current policy.
+        plan = question.get("policy_plan", [question])
+        if not isinstance(plan, list) or not plan:
+            return False
+        return all(
+            isinstance(entry, dict)
+            and isinstance(policy_id := entry.get("policy_id"), str)
+            and self.can_resume_hitl_policy(
+                policy_id, version=entry.get("policy_version"), at=entry.get("at")
+            )
+            for entry in plan
+        )
+
     def get_plugin_state(self, plugin_id: str) -> dict[str, Any]:
         """Return private, in-memory state owned by this Agent context, never checkpointed.
 

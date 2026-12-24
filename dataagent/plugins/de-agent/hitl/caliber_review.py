@@ -1,19 +1,19 @@
 """One business-facing review before SQL generation, scoped to the IR task."""
 
-from typing import Annotated, Any, NotRequired
-
-from langchain.agents.middleware.types import PrivateStateAttr
 from langchain_core.messages import AIMessage
 from utils.data_task_ir import core
 from utils.data_task_ir.render import collect_ir_hitl_questions, format_ir_caliber_review_pending
 from utils.data_task_ir.runtime import ir_hitl_enabled, ir_options, ir_state
 from utils.feedback import record_feedback
 
-from dataagent import HITLHandler, HITLState, InteractionRequest, ResumeDecision, TriggerDecision
-
-
-def _merge(current, updates):
-    return {**(current or {}), **updates}
+from dataagent import (
+    HITLHandler,
+    InteractionRequest,
+    ResumeDecision,
+    TriggerDecision,
+    read_plugin_state,
+    update_plugin_state,
+)
 
 
 def _max_fires(context):
@@ -24,15 +24,7 @@ def _max_fires(context):
         return 1
 
 
-class CaliberState(HITLState):
-    ir_caliber_feedback: NotRequired[Annotated[dict[str, Any], PrivateStateAttr, _merge]]
-    ir_caliber_reviews: NotRequired[Annotated[dict[str, Any], PrivateStateAttr, _merge]]
-    ir_caliber_review_fires: NotRequired[Annotated[dict[str, int], PrivateStateAttr, _merge]]
-
-
 class CaliberReview(HITLHandler):
-    state_schema = CaliberState
-
     async def trigger_policy(self, context, *, params):
         host = context.runtime.context
         if not ir_hitl_enabled(host) or not ir_options(host).get("enable_ir_caliber_review", False):
@@ -55,9 +47,10 @@ class CaliberReview(HITLHandler):
         task = snapshot.get("task_id")
         if not task or cache.get("ir_fallback") or cache.get("ir_turn_suppressed"):
             return TriggerDecision(triggered=False)
-        if context.state.get("ir_caliber_reviews", {}).get(task):
+        state = read_plugin_state(context.state, "de-agent")
+        if state.get("ir_caliber_reviews", {}).get(task):
             return TriggerDecision(triggered=False)
-        fires = context.state.get("ir_caliber_review_fires", {}).get(task, 0)
+        fires = state.get("ir_caliber_review_fires", {}).get(task, 0)
         if fires >= _max_fires(host):
             return TriggerDecision(triggered=False)
         fields = cache.get("ir_field_values", [])
@@ -87,20 +80,24 @@ class CaliberReview(HITLHandler):
 
     def resume_handler(self, context, *, params):
         record_feedback(context.runtime.context, context.answer)
+        payload = context.decision.payload
+        task = payload["task"]
+        feedback = {
+            "id": f"{task}:caliber-review",
+            "content": context.answer,
+            "question": context.interaction.question
+            if context.interaction
+            else payload.get("question", ""),
+            "options": context.interaction.options if context.interaction else [],
+            "query_index": payload["query_index"],
+        }
+        patch = {
+            "ir_caliber_reviews": {task: True},
+            "ir_caliber_review_fires": {task: payload.get("fire_count", 1)},
+            "ir_caliber_feedback": {task: feedback},
+        }
         return ResumeDecision(
             action="replan",
             message=f"用户口径反馈（优先遵从）：{context.answer}",
-            state_update={
-                "ir_caliber_reviews": {context.decision.payload["task"]: True},
-                "ir_caliber_review_fires": {
-                    context.decision.payload["task"]: context.decision.payload.get("fire_count", 1)
-                },
-                "ir_caliber_feedback": {
-                    context.decision.payload["task"]: {
-                        "id": f"{context.decision.payload['task']}:caliber-review",
-                        "content": context.answer,
-                        "query_index": context.decision.payload["query_index"],
-                    }
-                },
-            },
+            state_update=update_plugin_state("de-agent", patch),
         )

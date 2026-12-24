@@ -171,12 +171,14 @@ class SessionAgents:
         )["message"]
         return ExtensionReloadError(f"Extension reload failed: {message}")
 
-    async def get(self, thread_id: str, *, create: bool, selection: dict | None = None):
+    async def get(
+        self, thread_id: str, *, create: bool, selection: dict | None = None, refresh: bool = False
+    ):
         """Prepare a session handle while retaining the host's shared semantic client."""
         async with self.lock:
             selection_key = _selection_key(selection)
             host_revision = extension_revision(self.runtime)
-            host_changed = create and host_revision != self.revision
+            host_changed = (create or refresh) and host_revision != self.revision
             baseline = self.runtime
             tools = self.mcp_tools
             if host_changed:

@@ -16,22 +16,51 @@ from utils.golden_answers import (
     generate_answer,
 )
 
+from dataagent import AgentContext, AnswerRequest, AnswerResult, format_hitl_question
+
 
 class GoldenSQLAnswerService:
-    def __init__(self, config):
-        self.index_path = str(config.get("hitl_task_index_path") or "")
+    def __init__(self, params):
+        self.index_path = str(params.get("hitl_task_index_path") or "")
         if not self.index_path or not Path(self.index_path).is_file():
-            raise ValueError("auto HITL requires an existing hitl_task_index_path JSON file")
+            raise ValueError(
+                "de-agent Auto Resolver requires an existing hitl_task_index_path JSON file"
+            )
+        self.budget = params.get("hitl_budget", 4)
+        if type(self.budget) is not int or self.budget < 0:
+            raise ValueError("de-agent Auto Resolver budget must be a nonnegative integer")
 
-    def reserved_review(self, request):
-        return any(marker in request["question"] for marker in _IR_CALIBER_REVIEW_MARKERS)
+    @staticmethod
+    def _is_review(question: str) -> bool:
+        return any(marker in question for marker in _IR_CALIBER_REVIEW_MARKERS)
 
-    async def answer(self, request, context):
+    async def answer(self, request: AnswerRequest, context: AgentContext) -> AnswerResult | None:
+        history = list(request.get("history", {}).values())
+        if len(history) >= self.budget and (
+            not self._is_review(request["question"])
+            or any(self._is_review(format_hitl_question(record)) for record in history)
+        ):
+            return {
+                "answer": "已达交互预算上限，请基于已有信息完成最终 SQL，不再询问。",
+                "action": "BUDGET_EXHAUSTED",
+                "reply_mode": "fallback",
+            }
+        if normalized := request.get("question_norm"):
+            for record in reversed(history):
+                if (
+                    record.get("question_norm") == normalized
+                    and record.get("query") == request["query"]
+                ):
+                    return {
+                        "answer": record["answer"],
+                        "action": "DEDUP_HIT",
+                        "reply_mode": "reused",
+                    }
         return await asyncio.to_thread(self._answer, request, context)
 
     def _answer(self, request, context):
         if not request["query"]:
-            return {"reason": "no_original_query"}
+            return None
         action = classify_hitl_action(request["question"])
         if action == "UNA":
             return {
@@ -41,9 +70,16 @@ class GoldenSQLAnswerService:
             }
         sql, task = _match_golden_sql_by_path(request["query"], self.index_path)
         if not sql or not task:
-            return {"reason": "golden_match_failed"}
+            return None
         task = {**task, "golden_sql": sql, "_task_index_path": self.index_path}
-        messages = list(request["messages"])
+        messages = []
+        for message in request["messages"]:
+            if isinstance(message, ToolMessage) and message.name == "request_human_feedback":
+                artifact = message.artifact
+                answer = artifact.get("hitl_answer") if isinstance(artifact, dict) else None
+                if isinstance(answer, str):
+                    message = message.model_copy(update={"content": answer})
+            messages.append(message)
         existing = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
         # Policy answers are HumanMessages in the native graph. Reconstruct only
         # the resolver's historical view for the unchanged legacy rejection rules.

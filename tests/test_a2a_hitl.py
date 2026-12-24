@@ -10,11 +10,20 @@ import httpx
 import pytest
 from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage
+from langgraph.types import Interrupt
 from test_a2a_server import client_for, message, rpc, stream_turn, task_of
 from test_api import client_for as rest_client_for
 
-from dataagent.server.a2a.agent_executor import HITLContextBuilder
+from dataagent.server.a2a.agent_executor import HITLContextBuilder, _public_interrupt
 from dataagent.server.app import create_app
+
+
+def test_a2a_does_not_publish_checkpoint_policy_plan():
+    question = {"type": "human_feedback", "policy_id": "demo/a", "message": "A?"}
+    plan = [{"policy_id": "demo/a"}, {"policy_id": "demo/b"}]
+    item = Interrupt(id="ask", value={**question, "policy_plan": plan})
+    assert _public_interrupt(item, ()) == {"id": "ask", "value": question}
+    assert item.value["policy_plan"] == plan
 
 
 @pytest.fixture

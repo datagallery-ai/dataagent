@@ -18,12 +18,22 @@ from dataagent.assembly.graph import build_graph, check_agent_configuration
 from dataagent.bootstrap import PreparedRuntime
 from dataagent.bootstrap.paths import SessionPaths, WorkspaceInput
 from dataagent.extensions.context_usage import CompactionProgressCallback
+from dataagent.extensions.hitl import HITLTaskEventFilter
 from dataagent.semantic_client import SemanticServiceClient
 
 # Matches the REST session-handle cache; evicted graphs keep checkpoints in their checkpointer.
 _MAX_CACHED_GRAPHS = 32
 # Plugin loading edits process-wide sys.path/sys.modules, so builds run one at a time.
 _BUILD_LOCK = Lock()
+
+
+async def _agent_events(stream):
+    """Hide HITL checkpoint task boundaries from AG-UI's subagent detection."""
+    hitl = HITLTaskEventFilter()
+    async with aclosing(stream):
+        async for event in stream:
+            if not hitl.hidden(event):
+                yield event
 
 
 class _ContextAgent(LangGraphAgent):
@@ -50,6 +60,12 @@ class _ContextAgent(LangGraphAgent):
             async with aclosing(super().run(input)) as stream:
                 async for event in stream:
                     yield event
+
+    async def prepare_stream(self, input, agent_state, config):
+        prepared = await super().prepare_stream(input, agent_state, config)
+        if prepared["stream"] is not None:
+            prepared["stream"] = _agent_events(prepared["stream"])
+        return prepared
 
     def _build_command_from_agui_resume(self, entries, *, open_interrupts=None):
         from langgraph.types import Command

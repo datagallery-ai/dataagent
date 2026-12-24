@@ -8,37 +8,102 @@ import asyncio
 import inspect
 import json
 from collections import OrderedDict
-from collections.abc import Callable, Collection
+from collections.abc import AsyncIterator, Callable, Collection
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
-from typing import Annotated, Any, Literal, NotRequired, TypedDict, get_type_hints
+from typing import Annotated, Any, Literal, NotRequired
 from uuid import uuid4
 
 from langchain.agents import AgentState
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import PrivateStateAttr, hook_config
 from langchain.tools import ToolRuntime
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
 from langchain_core.runnables.config import patch_config, set_config_context
 from langchain_core.tools import tool
-from langgraph._internal._constants import CONFIG_KEY_CALL, CONFIG_KEY_READ
+from langgraph._internal._constants import CONFIG_KEY_CALL, CONFIG_KEY_READ, CONFIG_KEY_RESUMING
 from langgraph.channels.binop import BinaryOperatorAggregate
 from langgraph.channels.delta import DeltaChannel
 from langgraph.config import get_config
 from langgraph.func import task
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
-from dataagent.config.declarations import HITLConfig, HITLPolicySpec, HITLStage, PluginSpec
+from dataagent.config.declarations import (
+    HITLConfig,
+    HITLPolicySpec,
+    HITLStage,
+    PluginSpec,
+)
 from dataagent.extensions.hitl_answers import (
+    AnswerRequest,
+    AnswerService,
+    HITLPolicyRecord,
+    HITLRecord,
+    HITLResumeRecord,
+    ModelQuestion,
+    PolicyQuestion,
+    PolicyRef,
+    build_record,
     collect_answer,
+    format_hitl_question,
     normalize_question,
     task_query,
 )
 from dataagent.extensions.loading import PythonLoader, contained_path
+
+_HITL_TASK_PREFIXES = (
+    "hitl_prepare_",
+    "hitl_question_",
+    "hitl_answer_request_",
+    "hitl_auto_answer_",
+    "hitl_resume_",
+    "hitl_execute_",
+)
+
+
+class HITLCheckpointIncompatibleError(ValueError):
+    """A saved HITL plan cannot be replayed by this version."""
+
+    error_code = "HITL_CHECKPOINT_INCOMPATIBLE"
+
+
+class HITLTaskEventFilter:
+    """Keep checkpoint tasks and private policy work out of one AG-UI stream."""
+
+    def __init__(self):
+        self._private_runs: set[str] = set()
+
+    def hidden(self, event: dict) -> bool:
+        # A handler or resolver can run its own model. Its callbacks have different
+        # names, so match their ancestry rather than guessing from namespace depth.
+        if self._private_runs and not self._private_runs.isdisjoint(event.get("parent_ids") or ()):
+            return True
+        kind = event.get("event")
+        if kind not in {"on_chain_start", "on_chain_stream", "on_chain_end"}:
+            return False
+        name = event.get("name")
+        if not (
+            isinstance(name, str)
+            and name.startswith(_HITL_TASK_PREFIXES)
+            and (event.get("metadata") or {}).get("langgraph_node") == name
+        ):
+            return False
+
+        # hitl_execute wraps the actual tool, including any delegated subagent.
+        # Hide only that wrapper and let its children through unchanged.
+        run_id = event.get("run_id")
+        if run_id and not name.startswith("hitl_execute_"):
+            if kind == "on_chain_start":
+                self._private_runs.add(run_id)
+            elif kind == "on_chain_end":
+                self._private_runs.discard(run_id)
+        return True
 
 
 class _Model(BaseModel):
@@ -73,7 +138,13 @@ class ResumeDecision(_Model):
     @field_validator("state_update")
     @classmethod
     def business_fields_only(cls, value):
-        if {"messages", "hitl_history", "hitl_replans", "jump_to"} & value.keys():
+        if {
+            "messages",
+            "hitl_history",
+            "hitl_feedback",
+            "hitl_model_redirects",
+            "jump_to",
+        } & value.keys():
             raise ValueError("HITL handlers cannot update framework state directly")
         return value
 
@@ -128,15 +199,85 @@ class HITLPolicy:
     def id(self):
         return f"{self.namespace}/{self.spec.id}"
 
+    def reference(self) -> PolicyRef:
+        return {"policy_id": self.id, "policy_version": self.spec.version, "at": self.spec.at}
+
 
 def _merge_history(current, updates):
     return {**(current or {}), **updates}
 
 
+def _merge_feedback(current, updates):
+    return {
+        key: value for key, value in _merge_history(current, updates).items() if value is not None
+    }
+
+
+def _merge_redirects(current, updates):
+    return {key: True for key, active in _merge_history(current, updates).items() if active}
+
+
 class HITLState(AgentState):
-    hitl_history: NotRequired[Annotated[dict[str, Any], PrivateStateAttr, _merge_history]]
-    hitl_answers: NotRequired[Annotated[dict[str, Any], PrivateStateAttr, _merge_history]]
-    hitl_replans: NotRequired[Annotated[dict[str, bool], PrivateStateAttr, _merge_history]]
+    hitl_history: NotRequired[Annotated[dict[str, HITLRecord], PrivateStateAttr, _merge_history]]
+    hitl_model_redirects: NotRequired[
+        Annotated[dict[str, bool], PrivateStateAttr, _merge_redirects]
+    ]
+    hitl_feedback: NotRequired[Annotated[dict[str, str | None], PrivateStateAttr, _merge_feedback]]
+
+
+def _feedback_message(identity: str, content: str) -> HumanMessage:
+    return HumanMessage(id=identity, content=content, additional_kwargs={"hitl_feedback": True})
+
+
+def _defer_feedback(messages: list[HumanMessage]) -> dict:
+    return {"hitl_feedback": {message.id: message.content for message in messages}}
+
+
+def _feedback_writes(event, state) -> list[dict]:
+    deferred = state.get("hitl_feedback")
+    if not deferred or event not in {"before_agent", "before_model"}:
+        return []
+    feedback = [_feedback_message(identity, text) for identity, text in deferred.items()]
+    writes = []
+    if event == "before_agent":
+        # The new input is already in state. Move it after the previous turn's feedback.
+        messages = state["messages"]
+        start = len(messages)
+        while start and isinstance(messages[start - 1], HumanMessage):
+            start -= 1
+        incoming = messages[start:]
+        if incoming and all(m.id for m in incoming):
+            # Reusing IDs in a single add_messages write would replace inputs in place.
+            writes.append({"messages": [RemoveMessage(id=m.id) for m in incoming]})
+        elif incoming:
+            # SDK messages without IDs cannot be moved individually.
+            feedback = [RemoveMessage(id=REMOVE_ALL_MESSAGES), *messages[:start], *feedback]
+        feedback.extend(incoming)
+    # Within a turn, before_model appends feedback after all parallel tool results.
+    writes.append({"messages": feedback, "hitl_feedback": dict.fromkeys(deferred)})
+    return writes
+
+
+def _feedback_text(question: PolicyQuestion, answer: str, resume: ResumeDecision) -> str:
+    lines = [f"问题：\n{question['message']}"]
+    if question["options"]:
+        lines.append("候选选项：\n" + "\n".join(question["options"]))
+    lines.append(f"用户回答：\n{answer}")
+    if resume.message:
+        lines.append(f"处理说明：\n{resume.message}")
+    return "\n\n".join(lines)
+
+
+def _skipped_tool(call, action: str) -> ToolMessage:
+    return ToolMessage(
+        id="hitl_skipped_" + call["id"],
+        name=call["name"],
+        tool_call_id=call["id"],
+        status="error",
+        content="本次工具调用已被拒绝。"
+        if action == "reject"
+        else "本次工具调用已取消，请重新规划。",
+    )
 
 
 def _json_data(value):
@@ -146,6 +287,10 @@ def _json_data(value):
 def _validate_handler(handler):
     if not isinstance(handler, HITLHandler):
         raise TypeError("HITL handler must inherit HITLHandler")
+    if hasattr(handler, "state_schema"):
+        raise TypeError(
+            "HITLHandler.state_schema is unsupported. Declare plugin state.schema instead"
+        )
     for name in ("trigger_policy", "interaction_builder", "resume_handler"):
         method = getattr(handler, name)
         parameters = list(inspect.signature(method).parameters.values()) if callable(method) else []
@@ -181,8 +326,8 @@ async def _invoke(handler, name, context, params, expected):
 @dataclass
 class _Outcome:
     updates: list[dict]
-    records: dict
     feedback: list[HumanMessage]
+    policy_plan: list[PolicyRef]
     action: str = "continue"
 
 
@@ -268,19 +413,15 @@ class HITLMiddleware(AgentMiddleware):
         policies: list[HITLPolicy],
         *,
         model_feedback=False,
-        answer_service=None,
-        answer_mode="human",
-        answer_budget=4,
+        answer_service: AnswerService[Any] | None = None,
+        answer_mode: Literal["human", "auto"] = "human",
         validate_update: Callable | None = None,
     ):
         if answer_mode not in {"human", "auto"}:
             raise ValueError("HITL answer mode must be human or auto")
-        if type(answer_budget) is not int or answer_budget < 0:
-            raise ValueError("hitl_budget must be a nonnegative integer")
         if answer_mode == "auto" and answer_service is None:
             raise ValueError("auto HITL requires an answer service")
         self.answer_mode = answer_mode
-        self.answer_budget = answer_budget
         self.answer_service = answer_service
         self.validate_update = validate_update
         self._answer_batches = OrderedDict()
@@ -298,7 +439,7 @@ class HITLMiddleware(AgentMiddleware):
                 """Ask the user a blocking clarification or confirmation and wait for their reply."""
                 if not question.strip():
                     raise ValueError("Feedback question must not be blank")
-                item = {
+                item: ModelQuestion = {
                     "type": "human_feedback",
                     "interaction_id": runtime.tool_call_id,
                     "at": "model_request",
@@ -307,31 +448,24 @@ class HITLMiddleware(AgentMiddleware):
                     "reason": reason,
                     "options": options or [],
                 }
-                envelope = await self.collect_answer(item, runtime.state, runtime)
-                message = ToolMessage(
-                    content=envelope["answer"],
-                    name="request_human_feedback",
-                    tool_call_id=runtime.tool_call_id,
-                )
+                async with self._answer(item, runtime.state, runtime) as record:
+                    message = ToolMessage(
+                        content=record["answer"],
+                        name="request_human_feedback",
+                        tool_call_id=runtime.tool_call_id,
+                    )
                 return Command(
-                    update={"messages": [message], "hitl_answers": {runtime.tool_call_id: envelope}}
+                    update={"messages": [message], "hitl_history": {runtime.tool_call_id: record}}
                 )
 
             self.tools = [request_human_feedback]
         self.policies = {policy.id: policy for policy in policies}
         if len(self.policies) != len(policies):
             raise ValueError("HITL policy IDs must be unique")
-        for policy in policies:
+        self._by_stage: dict[HITLStage, list[HITLPolicy]] = {}
+        for policy in sorted(policies, key=lambda policy: policy.spec.priority):
             _validate_handler(policy.handler)
-        annotations = get_type_hints(HITLState, include_extras=True)
-        for policy in policies:
-            schema = getattr(policy.handler, "state_schema", None)
-            if schema is not None:
-                for key, value in get_type_hints(schema, include_extras=True).items():
-                    if key in annotations and annotations[key] != value:
-                        raise ValueError(f"Conflicting HITL state field: {key}")
-                    annotations[key] = value
-        self.state_schema = TypedDict("ConfiguredHITLState", annotations)
+            self._by_stage.setdefault(policy.spec.at, []).append(policy)
 
     @classmethod
     def from_config(cls, config: HITLConfig | dict, *, root: Path, namespace="main", loader=None):
@@ -354,226 +488,275 @@ class HITLMiddleware(AgentMiddleware):
             service = service_type(config.model_dump(mode="json"))
             if not callable(getattr(service, "answer", None)):
                 raise TypeError("HITL answer service must provide answer(request, context)")
-            answer_options = dict(
-                answer_mode="auto", answer_service=service, answer_budget=config.hitl_budget
-            )
+            answer_options = dict(answer_mode="auto", answer_service=service)
         return cls(policies, model_feedback=True, **answer_options)
 
-    async def collect_answer(self, item, state, runtime):
+    @asynccontextmanager
+    async def _answer(
+        self,
+        item: PolicyQuestion | ModelQuestion,
+        state,
+        runtime,
+        *,
+        policy_plan: list[PolicyRef] | None = None,
+    ) -> AsyncIterator[HITLRecord]:
+        """Publish a complete record to sibling resolvers only after policy resume succeeds."""
         identity = item["interaction_id"]
+        digest = sha256(identity.encode()).hexdigest()[:24]
 
-        async def freeze():
-            parts = [part for part in (item.get("reason", ""), item["message"]) if part]
-            if item.get("options"):
-                parts.append("候选选项：" + "、".join(item["options"]))
-            question = "\n".join(parts)
+        # Freeze the question and answer mode across retries and graph rebuilds.
+        @task(name="hitl_answer_request_" + digest)
+        async def prepare_answer():
+            question = format_hitl_question(item)
             return {
                 "mode": self.answer_mode,
-                "budget": self.answer_budget,
                 "interrupt": item,
                 "question": question,
                 "question_norm": normalize_question(question),
                 "query": task_query(state),
             }
 
-        # Messages are native objects: freeze JSON request data, borrow messages only
-        # for this attempt. The prepared request and automatic result are journaled.
-        @task(name="hitl_answer_request_" + sha256(identity.encode()).hexdigest()[:24])
-        async def prepare_answer():
-            data = await freeze()
-            return _json_data(data)
-
-        request = await _durable(prepare_answer)
-        request["messages"] = list(state.get("messages", []))
-        history = state.get("hitl_answers", {})
-        request["history"] = dict(history)
+        prepared = await _durable(prepare_answer)
+        history = dict(state.get("hitl_history", {}))
         if identity in history:
-            return history[identity]
+            yield deepcopy(history[identity])
+            return
+
+        request: AnswerRequest = {
+            "interrupt": prepared["interrupt"],
+            "question": prepared["question"],
+            "question_norm": prepared["question_norm"],
+            "query": prepared["query"],
+            "messages": list(state.get("messages", [])),
+            "history": history,
+        }
 
         async def resolve():
-            answer = await collect_answer(
+            return await collect_answer(
                 request,
-                mode=request["mode"],
-                budget=request["budget"],
+                mode=prepared["mode"],
                 service=self.answer_service,
-                history=history,
                 context=runtime.context,
+                policy_plan=policy_plan,
             )
-            return {**answer, "question": request["question"], "query": request["query"]}
 
-        if request["mode"] == "human":
-            return await resolve()
-        # Parallel tools read the same checkpoint snapshot. Serialize answer
-        # reservations within a task so they cannot each spend the last round.
+        if prepared["mode"] == "human":
+            yield build_record(request, await resolve(), "human")
+            return
+        # Siblings in a superstep start with the same state. Give the resolver
+        # an ordered view of all recorded answers, including sibling writes.
         key = get_config().get("configurable", {}).get("thread_id", "")
         batch = self._answer_batches.setdefault(key, {"lock": asyncio.Lock(), "records": {}})
         async with batch["lock"]:
-            history = {**batch["records"], **history}
+            # Preserve checkpoint order and values, appending only new sibling answers.
+            for cached_id, cached_record in batch["records"].items():
+                history.setdefault(cached_id, cached_record)
             if identity in history:
-                return history[identity]
-            request["history"] = dict(history)
+                yield deepcopy(history[identity])
+                return
 
-            @task(name="hitl_auto_answer_" + sha256(identity.encode()).hexdigest()[:24])
+            @task(name="hitl_auto_answer_" + digest)
             async def auto_answer():
-                return _json_data(await resolve())
+                return await resolve()
 
-            envelope = await _durable(auto_answer)
-            batch["records"][identity] = envelope
+            record = build_record(request, await _durable(auto_answer), "auto")
+            yield record
+            batch["records"][identity] = record
         self._answer_batches.move_to_end(key)
         if len(self._answer_batches) > 128:
             for oldest, cached in list(self._answer_batches.items()):
                 if oldest != key and not cached["lock"].locked():
                     del self._answer_batches[oldest]
                     break
-        return envelope
 
     def wrap_tool_call(self, request, handler):
         raise TypeError("HITLMiddleware requires ainvoke/astream")
 
     def _pending_policy(self, pending):
         policy = self.policies.get(pending["policy_id"])
-        if (
-            policy is None
-            or policy.spec.version != pending["policy_version"]
-            or policy.spec.at != pending["at"]
+        if policy is None or not policy.spec.matches_resume(
+            version=pending.get("policy_version"), at=pending.get("at")
         ):
             raise ValueError("Pending HITL policy is missing or has an incompatible version")
         return policy
 
-    async def _interact(self, event, state, runtime, call=None, tool_result=None):
-        """Prepare once, collect ordered answers and return data without committing state.
+    def _tool_policies(self, event, name):
+        return [p for p in self._by_stage.get(event, ()) if p.spec.matcher in (None, name)]
 
-        event: 当前生命周期阶段，如 before_model、before_tool 或 after_tool。
-        call: 当前工具调用（id/name/args）；agent/model 阶段为 None。
-              同一次工具调用在 before_tool 和 after_tool 中对应同一个 call。
-        """
+    @staticmethod
+    def _resuming():
+        # A rebuilt graph may no longer match a pending policy. Replay its saved
+        # plan in the original task order so _pending_policy can still validate it.
+        return get_config()["configurable"].get(CONFIG_KEY_RESUMING, False)
+
+    async def _interact(
+        self, event, policies, state, runtime, call=None, tool_result=None, *, prior_plan=()
+    ):
+        """Run ordered checks against the accumulated state of this branch."""
         key = event
         if call is not None:
             key += "_" + sha256(call["id"].encode()).hexdigest()[:24]
 
         @task(name="hitl_prepare_" + key)
-        async def prepare():
-            pending = []
-            for policy in self.policies.values():
-                if policy.spec.at != event:
-                    continue
-                if policy.spec.matcher is not None and policy.spec.matcher != call["name"]:
-                    continue
-                context = HITLContext(
-                    deepcopy(dict(state)),
-                    runtime,
-                    deepcopy(call),
-                    policy.id,
-                    event=event,
-                    tool_result=deepcopy(tool_result),
-                )
-                decision = await _invoke(
-                    policy.handler,
-                    "trigger_policy",
-                    context,
-                    policy.spec.params,
-                    TriggerDecision,
-                )
-                if not decision.triggered:
-                    continue
-                interaction = await _invoke(
-                    policy.handler,
-                    "interaction_builder",
-                    replace(context, decision=decision),
-                    policy.spec.params,
-                    InteractionRequest,
-                )
-                pending.append(
-                    _json_data(
-                        {
-                            "interaction_id": (
-                                call["id"] if event == "before_tool" else event + ":" + uuid4().hex
-                            )
-                            + ":"
-                            + policy.id,
-                            "at": event,
-                            "policy_id": policy.id,
-                            "policy_version": policy.spec.version,
-                            "params": policy.spec.params,
-                            "tool_call": call,
-                            "decision": decision.model_dump(mode="json"),
-                            "interaction": interaction.model_dump(mode="json"),
-                        }
-                    )
-                )
-            return pending
+        async def prepare_plan():
+            return {
+                "policies": [
+                    {**policy.reference(), "params": policy.spec.params} for policy in policies
+                ]
+            }
 
-        # Always replay preparation, including when policies were removed on rebuild.
-        # Only JSON preparation results are checkpointed; requests/runtime are closures.
-        outcome = _Outcome([], {}, [])
-        for item in await _durable(prepare):
-            policy = self._pending_policy(item)
+        plan = await _durable(prepare_plan)
+        # Older checkpoints stored a list of prepared questions, not a policy plan.
+        if isinstance(plan, list):
+            raise HITLCheckpointIncompatibleError(
+                "当前会话使用了旧版人工确认流程，无法恢复。请新建会话后重试。"
+            )
+        # Resolve the entire saved order before any resume handler can have side effects.
+        checks = [(entry, self._pending_policy(entry)) for entry in plan["policies"]]
+        references = list(prior_plan)
+        references.extend(policy.reference() for _, policy in checks)
+        outcome = _Outcome(updates=[], feedback=[], policy_plan=references)
+        for entry, policy in checks:
+            item = await self._prepare_question(
+                key, entry, policy, _preview(state, outcome.updates), runtime, call, tool_result
+            )
+            if item is None:
+                continue
             if item["tool_call"] != call:
                 raise ValueError("Pending HITL interaction does not match the original tool call")
-            interaction = InteractionRequest.model_validate(item["interaction"])
-            envelope = await self.collect_answer(
-                {
-                    "type": "human_feedback",
-                    "at": event,
-                    "interaction_id": item["interaction_id"],
-                    "policy_id": policy.id,
-                    "policy_version": item["policy_version"],
-                    "tool_call_id": call["id"] if call else None,
-                    "message": interaction.question,
-                    "options": interaction.options,
-                    "reason": item["decision"]["reason"],
-                },
-                _preview(state, outcome.updates),
-                runtime,
-            )
-            answer = envelope["answer"]
-            outcome.updates.append({"hitl_answers": {item["interaction_id"]: envelope}})
-
-            context = HITLContext(
-                _preview(state, outcome.updates),
-                runtime,
-                deepcopy(call),
-                policy.id,
-                event=event,
-                tool_result=deepcopy(tool_result),
-                decision=TriggerDecision.model_validate(item["decision"]),
-                interaction=interaction,
-                answer=answer,
-            )
-            resume = await _invoke(
-                policy.handler,
-                "resume_handler",
-                context,
-                item["params"],
-                ResumeDecision,
-            )
-            outcome.updates.append(_json_data(resume.state_update))
-            outcome.records[item["interaction_id"]] = {
-                **item,
-                "answer": answer,
-                "action": resume.action,
-                **{key: value for key, value in envelope.items() if key != "answer"},
-            }
-            outcome.feedback.append(
-                HumanMessage(
-                    id="hitl_feedback_" + item["interaction_id"],
-                    content=resume.message or f"{resume.action}: 用户反馈：{answer}",
-                )
-            )
-            outcome.action = resume.action
-            if resume.action != "continue":
+            await self._handle_question(item, policy, outcome, state, runtime, tool_result)
+            if outcome.action != "continue":
                 break
         return outcome
 
+    async def _prepare_question(self, key, entry, policy, state, runtime, call, tool_result):
+        @task(name="hitl_question_" + key + "_" + policy.id)
+        async def prepare():
+            context = HITLContext(
+                state,
+                runtime,
+                deepcopy(call),
+                policy.id,
+                event=entry["at"],
+                tool_result=deepcopy(tool_result),
+            )
+            decision = await _invoke(
+                policy.handler, "trigger_policy", context, entry["params"], TriggerDecision
+            )
+            if not decision.triggered:
+                return None
+            interaction = await _invoke(
+                policy.handler,
+                "interaction_builder",
+                replace(context, decision=decision),
+                entry["params"],
+                InteractionRequest,
+            )
+            identity = call["id"] if entry["at"] == "before_tool" else key + ":" + uuid4().hex
+            return _json_data(
+                {
+                    **entry,
+                    "interaction_id": identity + ":" + policy.id,
+                    "tool_call": call,
+                    "decision": decision.model_dump(mode="json"),
+                    "interaction": interaction.model_dump(mode="json"),
+                }
+            )
+
+        return await _durable(prepare)
+
+    async def _handle_question(self, item, policy, outcome, state, runtime, tool_result):
+        identity = item["interaction_id"]
+        call = item["tool_call"]
+        interaction = item["interaction"]
+        request: PolicyQuestion = {
+            "type": "human_feedback",
+            "at": item["at"],
+            "interaction_id": identity,
+            "policy_id": policy.id,
+            "policy_version": item["policy_version"],
+            "tool_call_id": call["id"] if call else None,
+            "message": interaction["question"],
+            "options": interaction["options"],
+            "reason": item["decision"]["reason"],
+        }
+        preview = _preview(state, outcome.updates)
+        async with self._answer(
+            request, preview, runtime, policy_plan=outcome.policy_plan
+        ) as record:
+            resume = await self._resume_policy(
+                policy, item, preview, runtime, tool_result, record["answer"]
+            )
+            record["policy"] = self._policy_record(item, resume)
+
+        outcome.updates.append({"hitl_history": {identity: record}})
+        outcome.updates.append(_json_data(resume.state_update))
+        outcome.feedback.append(
+            _feedback_message(
+                "hitl_feedback_" + identity, _feedback_text(request, record["answer"], resume)
+            )
+        )
+        outcome.action = resume.action
+
+    @staticmethod
+    def _policy_record(item, resume: ResumeDecision) -> HITLPolicyRecord:
+        decision: HITLResumeRecord = {"action": resume.action}
+        if resume.message is not None:
+            decision["message"] = resume.message
+        details: HITLPolicyRecord = {
+            "id": item["policy_id"],
+            "version": item["policy_version"],
+            "params": item["params"],
+            "payload": item["decision"]["payload"],
+            "resume": decision,
+        }
+        if (call := item["tool_call"]) is not None:
+            details["tool_call"] = call
+        return details
+
+    async def _resume_policy(self, policy, item, state, runtime, tool_result, answer):
+        context = HITLContext(
+            state,
+            runtime,
+            deepcopy(item["tool_call"]),
+            policy.id,
+            event=item["at"],
+            tool_result=deepcopy(tool_result),
+            decision=TriggerDecision.model_validate(item["decision"]),
+            interaction=InteractionRequest.model_validate(item["interaction"]),
+            answer=answer,
+        )
+
+        @task(name="hitl_resume_" + sha256(item["interaction_id"].encode()).hexdigest()[:24])
+        async def resume_policy():
+            decision = await _invoke(
+                policy.handler, "resume_handler", context, item["params"], ResumeDecision
+            )
+            return _json_data(decision.model_dump(mode="json"))
+
+        return ResumeDecision.model_validate(await _durable(resume_policy))
+
     async def _state_event(self, event, state, runtime):
-        routes = {key: False for key, active in state.get("hitl_replans", {}).items() if active}
+        routes = {
+            key: False for key, active in state.get("hitl_model_redirects", {}).items() if active
+        }
         # Native return_direct tools bypass the model. Re-enter it at the exit
         # hook; mixed batches already go to before_model and consume these flags there.
         if routes and event == "after_agent":
-            return {"hitl_replans": routes, "jump_to": "model"}
-        outcome = await self._interact(event, state, runtime)
-        update = {"hitl_replans": routes} if routes and event == "before_model" else {}
-        if not outcome.records:
+            return {"hitl_model_redirects": routes, "jump_to": "model"}
+        initial = _feedback_writes(event, state)
+        update = {"hitl_model_redirects": routes} if routes and event == "before_model" else {}
+        policies = self._by_stage.get(event, ())
+        outcome = None
+        if policies or self._resuming():
+            if initial:
+                state = _preview(state, initial)
+            outcome = await self._interact(event, policies, state, runtime)
+        if not outcome or not outcome.feedback:
+            if len(initial) > 1:
+                return Command(update=_writes([*initial, update]))
+            if initial:
+                update.update(initial[0])
             return update or None
         messages = []
         # After-model continuation must leave the planned AIMessage last so the
@@ -582,21 +765,16 @@ class HITLMiddleware(AgentMiddleware):
         if outcome.action != "continue" or event.startswith("before_"):
             if event == "after_model" and isinstance(state["messages"][-1], AIMessage):
                 messages.extend(
-                    ToolMessage(
-                        id="hitl_skipped_" + call["id"],
-                        name=call["name"],
-                        tool_call_id=call["id"],
-                        status="error",
-                        content=outcome.feedback[-1].content,
-                    )
-                    for call in state["messages"][-1].tool_calls
+                    _skipped_tool(call, outcome.action) for call in state["messages"][-1].tool_calls
                 )
             messages.extend(outcome.feedback)
+        else:
+            update.update(_defer_feedback(outcome.feedback))
         if outcome.action == "reject":
             messages.append(
                 AIMessage(
                     id=outcome.feedback[-1].id + "_rejected",
-                    content="本次执行已被拒绝。\n" + outcome.feedback[-1].content,
+                    content="本次执行已被拒绝。",
                 )
             )
             # after_agent is already on the exit path; jumping to end there
@@ -609,9 +787,7 @@ class HITLMiddleware(AgentMiddleware):
             update["structured_response"] = None
         if messages:
             update["messages"] = messages
-        command = Command(
-            update=_writes([*outcome.updates, {"hitl_history": outcome.records}, update])
-        )
+        command = Command(update=_writes([*initial, *outcome.updates, update]))
         if self.validate_update is not None:
             self.validate_update(state, command)
         return command
@@ -623,28 +799,6 @@ class HITLMiddleware(AgentMiddleware):
     @hook_config(can_jump_to=["end"])
     async def abefore_model(self, state, runtime):
         return await self._state_event("before_model", state, runtime)
-
-    async def awrap_model_call(self, request, handler):
-        state = request.state
-        if self.answer_mode != "auto" or not state.get("hitl_answers"):
-            return await handler(request)
-        remaining = max(0, self.answer_budget - len(state["hitl_answers"]))
-        guidance = (
-            "优先澄清源表与关键口径，再核对交付。"
-            if remaining >= 3
-            else "合并非冲突问题，优先解决源表及主键。"
-            if remaining == 2
-            else "只询问最后一个阻塞点，避免重复确认。"
-            if remaining == 1
-            else "自动回答预算已耗尽，基于已有证据交付并说明缺口；最终口径复核仍可预留一次。"
-        )
-        # Extensions cannot depend on core middleware helpers. Preserve native
-        # content blocks here, including provider metadata such as cache_control.
-        blocks = list(request.system_message.content_blocks) if request.system_message else []
-        text = f"HITL 剩余自动回答预算：{remaining}。{guidance}"
-        blocks.append({"type": "text", "text": ("\n\n" if blocks else "") + text})
-        updated = SystemMessage(content_blocks=blocks)
-        return await handler(request.override(system_message=updated))
 
     @hook_config(can_jump_to=["model", "end"])
     async def aafter_model(self, state, runtime):
@@ -666,7 +820,7 @@ class HITLMiddleware(AgentMiddleware):
     @staticmethod
     def _tool_command(request, updates, action, result=None):
         if action != "continue" and getattr(request.tool, "return_direct", False):
-            updates = [*updates, {"hitl_replans": {request.tool_call["id"]: True}}]
+            updates = [*updates, {"hitl_model_redirects": {request.tool_call["id"]: True}}]
         # ToolNode accepts a list of Commands with one terminating ToolMessage.
         # Emit reducer writes separately rather than collapsing or re-reducing them.
         pairs = _writes(updates)
@@ -686,24 +840,22 @@ class HITLMiddleware(AgentMiddleware):
         call = request.tool_call
         if call["name"] == "request_human_feedback" and self.model_feedback:
             return await handler(request)
-        before = await self._interact("before_tool", request.state, request.runtime, call)
+        before_policies = self._tool_policies("before_tool", call["name"])
+        after_policies = self._tool_policies("after_tool", call["name"])
+        if not before_policies and not after_policies and not self._resuming():
+            return await handler(request)
+
+        # Keep both plan tasks around execute, even for an after-only gate.
+        before = await self._interact(
+            "before_tool", before_policies, request.state, request.runtime, call
+        )
         if before.action != "continue":
             return self._tool_command(
                 request,
                 [
                     *before.updates,
-                    {
-                        "hitl_history": before.records,
-                        "messages": [
-                            ToolMessage(
-                                id="hitl_skipped_" + call["id"],
-                                name=call["name"],
-                                tool_call_id=call["id"],
-                                status="error",
-                                content=before.feedback[-1].content,
-                            )
-                        ],
-                    },
+                    {"messages": [_skipped_tool(call, before.action)]},
+                    _defer_feedback(before.feedback),
                 ],
                 before.action,
             )
@@ -719,22 +871,25 @@ class HITLMiddleware(AgentMiddleware):
         result = await _durable(execute)
         tool_update = _tool_update(result, required=False)
         preview = _preview(preview, [tool_update])
-        after = await self._interact("after_tool", preview, request.runtime, call, result)
-        if not before.records and not after.records:
+        # Resuming an after_tool question also replays this call's before_tool plan.
+        after = await self._interact(
+            "after_tool",
+            after_policies,
+            preview,
+            request.runtime,
+            call,
+            result,
+            prior_plan=before.policy_plan,
+        )
+        if not before.feedback and not after.feedback:
             return result
         _tool_update(result)  # Validate only outputs from tools actually gated by HITL.
-        if after.action != "continue":
-            tool_update = {
-                **tool_update,
-                "messages": [*tool_update.get("messages", []), *after.feedback],
-            }
+        # All parallel ToolMessages must precede the internal feedback, even on rejection.
         updates = [
             *before.updates,
             tool_update,
             *after.updates,
-            {
-                "hitl_history": {**before.records, **after.records},
-            },
+            _defer_feedback([*before.feedback, *after.feedback]),
         ]
         return self._tool_command(request, updates, after.action, result)
 
@@ -776,7 +931,6 @@ def compile_hitl(
         dict(
             answer_mode="auto",
             answer_service=auto_services[0].answer_service,
-            answer_budget=auto_services[0].answer_budget,
         )
         if auto_services
         else {}

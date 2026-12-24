@@ -3,11 +3,13 @@
 import pytest
 from conftest import ScriptedModel, call
 from langchain.tools import ToolRuntime
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
+from dataagent import read_plugin_state, reset_plugin_state, update_plugin_state
 from dataagent.config.declarations import PluginSpec
 from dataagent.core.graph import create_deep_agent
 from dataagent.extensions.compiler import compile_extensions
@@ -16,17 +18,18 @@ from dataagent.extensions.hitl import HITLMiddleware
 
 async def test_plugin_handler_state_and_namespaces_are_automatically_assembled(tmp_path):
     (tmp_path / "handler.py").write_text(
-        "from dataagent import HITLHandler, HITLState, ResumeDecision\n"
-        "class State(HITLState):\n"
+        "from dataagent import HITLHandler, ResumeDecision, update_plugin_state\n"
+        "from typing_extensions import TypedDict\n"
+        "class State(TypedDict):\n"
         "    choice: str\n"
         "class Handler(HITLHandler):\n"
-        "    state_schema = State\n"
         "    def resume_handler(self, context, *, params):\n"
-        "        return ResumeDecision(action='continue', state_update={'choice': context.answer})\n"
+        "        return ResumeDecision(action='continue', state_update=update_plugin_state('sample', {'choice': context.answer}))\n"
     )
     spec = PluginSpec.model_validate(
         {
             "id": "sample",
+            "state": {"schema": "handler.py:State"},
             "hitl": {
                 "policies": [
                     {
@@ -42,7 +45,7 @@ async def test_plugin_handler_state_and_namespaces_are_automatically_assembled(t
     @tool
     def consume(runtime: ToolRuntime) -> str:
         """Read the state contributed by the handler."""
-        return runtime.state["choice"]
+        return runtime.state["plugin_sample"]["choice"]
 
     kwargs = compile_extensions([(tmp_path, spec)], mcp_tools=[consume])
     assert sum(isinstance(m, HITLMiddleware) for m in kwargs["middleware"]) == 1
@@ -56,8 +59,9 @@ async def test_plugin_handler_state_and_namespaces_are_automatically_assembled(t
     item = result["__interrupt__"][0]
     assert item.value["policy_id"] == "sample/approval"
     result = await graph.ainvoke(Command(resume={item.id: "confirmed"}), config)
-    assert result["choice"] == "confirmed"
-    assert result["messages"][-2].content == "confirmed"
+    assert "plugin_sample" not in result
+    assert (await graph.aget_state(config)).values["plugin_sample"]["choice"] == "confirmed"
+    assert any(isinstance(m, ToolMessage) and m.content == "confirmed" for m in result["messages"])
 
 
 def test_plugin_schema_rejects_invalid_hitl():
@@ -123,7 +127,6 @@ async def test_model_feedback_waits_before_parallel_work_and_returns_raw_reply(t
             {
                 "id": name,
                 "hitl": {
-                    "enabled": True,
                     "instructions": "hitl.md",
                 },
             }
@@ -177,3 +180,72 @@ async def test_model_feedback_waits_before_parallel_work_and_returns_raw_reply(t
         if isinstance(m, AIMessage)
         for c in m.tool_calls
     )
+
+
+async def test_parallel_hitl_deltas_survive_resume_and_tool_preview(tmp_path):
+    (tmp_path / "plugin.py").write_text("""
+import operator
+from typing_extensions import Annotated, TypedDict
+from dataagent import HITLHandler, ResumeDecision, update_plugin_state
+
+class State(TypedDict, total=False):
+    choices: Annotated[dict[str, str], operator.or_]
+    count: Annotated[int, operator.add]
+
+class Approve(HITLHandler):
+    def resume_handler(self, context, *, params):
+        return ResumeDecision(action="continue", state_update=update_plugin_state(
+            "sample", {"choices": {context.tool_call["id"]: context.answer}, "count": 1}
+        ))
+""")
+    spec = PluginSpec.model_validate(
+        {
+            "id": "sample",
+            "state": {"schema": "plugin.py:State"},
+            "hitl": {
+                "policies": [
+                    {"id": "approve", "matcher": "consume", "handler": "plugin.py:Approve"}
+                ]
+            },
+        }
+    )
+    seen = {}
+
+    @tool
+    def consume(runtime: ToolRuntime) -> Command:
+        """Read the local approval and contribute a second counter delta."""
+        key = runtime.tool_call_id
+        seen[key] = read_plugin_state(runtime.state, "sample")
+        return Command(
+            update={
+                **update_plugin_state("sample", {"count": 1}),
+                "messages": [ToolMessage(content="ok", tool_call_id=key)],
+            }
+        )
+
+    def build(saver, responses):
+        return create_deep_agent(
+            model=ScriptedModel(responses=responses),
+            checkpointer=saver,
+            **compile_extensions([(tmp_path, spec)], mcp_tools=[consume]),
+        )
+
+    path = str(tmp_path / "state.sqlite")
+    config = {"configurable": {"thread_id": "parallel"}}
+    message = AIMessage(
+        content="", tool_calls=[call("consume", {}, k).tool_calls[0] for k in ("a", "b")]
+    )
+    async with AsyncSqliteSaver.from_conn_string(path) as saver:
+        graph = build(saver, [message])
+        pending = await graph.ainvoke({"messages": [("user", "go")]}, config)
+        answers = {i.id: i.value["tool_call_id"].upper() for i in pending["__interrupt__"]}
+        assert len(answers) == 2 and not seen
+    async with AsyncSqliteSaver.from_conn_string(path) as saver:
+        graph = build(saver, [AIMessage(content="done")])
+        result = await graph.ainvoke(Command(resume=answers), config)
+        assert "plugin_sample" not in result
+        assert seen == {key: {"choices": {key: key.upper()}, "count": 1} for key in ("a", "b")}
+        snapshot = await graph.aget_state(config)
+        assert snapshot.values["plugin_sample"] == {"choices": {"a": "A", "b": "B"}, "count": 4}
+        await graph.aupdate_state(config, reset_plugin_state("sample"), as_node="model")
+        assert (await graph.aget_state(config)).values["plugin_sample"] == {}

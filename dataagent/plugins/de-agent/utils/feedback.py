@@ -3,6 +3,7 @@
 import json
 import re
 
+from dataagent import format_hitl_question
 from utils.data_task_ir.session_store import atomic_json
 
 
@@ -72,12 +73,12 @@ def sync_selection(context, state):
     processed = set(ledger.get("processed", []))
     decisions = ledger.setdefault("tables", {})
     changed = False
-    for identity, reply in state.get("hitl_answers", {}).items():
+    for identity, reply in state.get("hitl_history", {}).items():
         if identity in processed:
             continue
         rejected_now = False
         question, answer = (
-            reply.get("question", "").replace("`", ""),
+            format_hitl_question(reply).replace("`", ""),
             reply.get("answer", "").replace("`", ""),
         )
         if re.search(r"输出列|列数|主键|时间窗口", question) and not re.search(

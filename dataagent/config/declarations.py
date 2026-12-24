@@ -251,9 +251,13 @@ class HITLPolicySpec(StrictModel):
     id: str = Field(pattern=f"^{NAME_PATTERN}$")
     version: str = Field(default="1", min_length=1)
     at: HITLStage = "before_tool"
+    priority: int = Field(default=100, strict=True)
     matcher: str | None = Field(default=None, min_length=1)
     handler: str | None = Field(default=None, min_length=1)
     params: dict[str, JsonValue] = Field(default_factory=dict)
+
+    def matches_resume(self, *, version: object, at: object) -> bool:
+        return self.version == version and self.at == at
 
     @field_validator("matcher")
     @classmethod

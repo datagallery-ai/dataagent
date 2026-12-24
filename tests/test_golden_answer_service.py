@@ -89,7 +89,7 @@ def test_compiler_enables_service_from_hitl_config(index):
     )
     compiled = compile_extensions([(ROOT, spec)])
     mw = next(m for m in compiled["middleware"] if isinstance(m, HITLMiddleware))
-    assert mw.answer_mode == "auto" and mw.answer_budget == 8
+    assert mw.answer_mode == "auto" and mw.answer_service.budget == 8
     spec = spec.model_copy(
         update={"hitl": spec.hitl.model_copy(update={"hitl_auto_resolve": False})}
     )
@@ -154,7 +154,7 @@ def test_compiler_merges_plugin_hitl_with_one_shared_service(tmp_path, auto_plug
     assert len(middlewares) == 1
     middleware = middlewares[0]
     assert set(middleware.policies) == {"first/gate", "second/gate"}
-    assert middleware.answer_mode == "auto" and middleware.answer_budget == 3
+    assert middleware.answer_mode == "auto"
     assert [tool.name for tool in middleware.tools] == ["request_human_feedback"]
 
 
@@ -206,7 +206,7 @@ def test_from_config_reads_nested_auto_answer_fields(index):
     config = read_yaml(ROOT / ".plugin.yaml")["hitl"]
     config.update(hitl_auto_resolve=True, hitl_task_index_path=str(index), hitl_budget=8)
     middleware = HITLMiddleware.from_config(config, root=ROOT, namespace="de-agent")
-    assert middleware.answer_mode == "auto" and middleware.answer_budget == 8
+    assert middleware.answer_mode == "auto" and middleware.answer_service.budget == 8
     assert middleware.answer_service.index_path == str(index)
 
 
@@ -224,3 +224,38 @@ def test_nested_auto_answer_fields_are_validated(field, value):
 
     with pytest.raises(ValueError):
         HITLConfig.model_validate({field: value})
+
+
+@pytest.mark.parametrize("budget", [-1, True, "4"])
+def test_golden_resolver_validates_its_budget(index, budget):
+    cls = PythonLoader().load(ROOT, "hitl/golden_answer.py:GoldenSQLAnswerService")
+    with pytest.raises(ValueError, match="budget"):
+        cls({"hitl_task_index_path": str(index), "hitl_budget": budget})
+
+
+async def test_golden_resolver_owns_deduplication_and_budget(index):
+    cls = PythonLoader().load(ROOT, "hitl/golden_answer.py:GoldenSQLAnswerService")
+    resolve = cls({"hitl_task_index_path": str(index), "hitl_budget": 2})
+    query = "用户事件次数统计"
+    history = {"one": {"answer": "原始确认", "question_norm": "q", "query": query}}
+    request = {"question": "确认源表？", "question_norm": "q", "query": query, "history": history}
+    assert (await resolve.answer(request, None))["action"] == "DEDUP_HIT"
+    history["two"] = {"answer": "另一个答复"}
+    assert (await resolve.answer(request, None))["action"] == "BUDGET_EXHAUSTED"
+
+
+async def test_golden_resolver_reuses_last_matching_answer(index):
+    cls = PythonLoader().load(ROOT, "hitl/golden_answer.py:GoldenSQLAnswerService")
+    resolve = cls({"hitl_task_index_path": str(index)})
+    match = {"question_norm": "确认源表", "query": "用户事件次数统计"}
+    history = {
+        "one": {**match, "answer": "表 A"},
+        "two": {**match, "answer": "表 B"},
+        "other": {**match, "query": "其他任务", "answer": "表 C"},
+    }
+    request = {**match, "question": "确认源表？", "history": history}
+    assert await resolve.answer(request, None) == {
+        "answer": "表 B",
+        "action": "DEDUP_HIT",
+        "reply_mode": "reused",
+    }

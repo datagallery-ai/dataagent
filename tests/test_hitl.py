@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 from conftest import ScriptedModel, call
 from langchain.tools import ToolRuntime
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -98,11 +98,11 @@ async def test_defaults_interrupt_then_replan_without_running_original_tool():
     assert not executed
     result = await graph.ainvoke(resume(result, "user_id"), config)
     assert not executed
-    message = result["messages"][-2]
+    message = next(m for m in result["messages"] if isinstance(m, ToolMessage))
     assert message.tool_call_id == "original" and message.status == "error"
-    assert "user_id" in message.content
+    assert "user_id" not in message.content and "重新规划" in message.content
     history = (await graph.aget_state(config)).values["hitl_history"]
-    assert history["original:main/gate"]["action"] == "replan"
+    assert history["original:main/gate"]["policy"]["resume"]["action"] == "replan"
     assert "hitl_history" not in result
 
 
@@ -133,7 +133,27 @@ async def test_resume_actions_and_runtime_business_state(action):
     result = await graph.ainvoke(resume(result, "user_id"), config)
     assert result["ir"] == {"identity": "user_id"}
     assert executed == ([{"identity": "user_id"}] if action == "continue" else [])
-    assert result["messages"][-2].tool_call_id == "original"
+    assert any(
+        isinstance(m, ToolMessage) and m.tool_call_id == "original" for m in result["messages"]
+    )
+
+
+@pytest.mark.parametrize("stage", [None, "before_tool", "after_tool"])
+async def test_unmatched_tool_skips_hitl_tasks(monkeypatch, stage):
+    def unexpected_task(*args, **kwargs):
+        pytest.fail("No HITL task should be created for an unmatched call")
+
+    monkeypatch.setattr("dataagent.extensions.hitl.task", unexpected_task)
+    policies = []
+    if stage:
+        spec = HITLPolicySpec(id="other", at=stage, matcher="other_tool")
+        policies.append(HITLPolicy(spec, HITLHandler()))
+    executed = []
+    graph = build(HITLMiddleware(policies, model_feedback=True), InMemorySaver(), executed)
+    config = {"configurable": {"thread_id": "unmatched"}}
+    result = await graph.ainvoke({"messages": [("user", "SQL")], "ir": {}}, config)
+    assert executed == [{}]
+    assert result["messages"][-1].content == "done"
 
 
 async def test_trigger_false_passes_without_building_interaction():
@@ -197,16 +217,42 @@ async def test_sqlite_rebuild_freezes_question_params_and_keeps_original_call(tm
 
 
 @pytest.mark.parametrize("change", ["remove", "version"])
-async def test_pending_policy_change_cannot_bypass_gate(change):
+@pytest.mark.parametrize("stage", ["before_tool", "after_tool"])
+async def test_pending_policy_change_cannot_bypass_gate(change, stage):
     saver, executed = InMemorySaver(), []
     config = {"configurable": {"thread_id": "change"}}
-    graph = build(middleware(), saver, executed)
+    graph = build(middleware(at=stage), saver, executed)
     result = await graph.ainvoke({"messages": [("user", "SQL")], "ir": {}}, config)
-    mw = HITLMiddleware([]) if change == "remove" else middleware(version="2")
+    mw = HITLMiddleware([]) if change == "remove" else middleware(at=stage, version="2")
     graph = build(mw, saver, executed, responses=[])
     with pytest.raises(ValueError, match="incompatible version"):
         await graph.ainvoke(resume(result, "yes"), config)
-    assert not executed
+    assert executed == ([{}] if stage == "after_tool" else [])
+
+
+async def test_native_resume_checks_entire_saved_plan_before_handler_side_effects():
+    resumed, executed = [], []
+
+    class Gate(HITLHandler):
+        def resume_handler(self, context, *, params):
+            resumed.append(context.policy_id)
+            return ResumeDecision(action="continue")
+
+    first, second = [
+        HITLPolicy(HITLPolicySpec(id=name, matcher="consume"), Gate()) for name in ("a", "b")
+    ]
+    saver = InMemorySaver()
+    config = {"configurable": {"thread_id": "removed-later-policy"}}
+    graph = build(HITLMiddleware([first, second]), saver, executed)
+    result = await graph.ainvoke({"messages": [("user", "SQL")], "ir": {}}, config)
+    assert result["__interrupt__"][0].value["policy_plan"] == [
+        {"policy_id": "main/a", "policy_version": "1", "at": "before_tool"},
+        {"policy_id": "main/b", "policy_version": "1", "at": "before_tool"},
+    ]
+    rebuilt = build(HITLMiddleware([first]), saver, executed, responses=[])
+    with pytest.raises(ValueError, match="incompatible version"):
+        await rebuilt.ainvoke(resume(result, "yes"), config)
+    assert not resumed and not executed
 
 
 async def test_multiple_policies_require_all_confirmations():
@@ -226,6 +272,45 @@ async def test_multiple_policies_require_all_confirmations():
     result = await graph.ainvoke(resume(result, "yes"), config)
     assert executed == [{}]
     assert len((await graph.aget_state(config)).values["hitl_history"]) == 2
+
+
+@pytest.mark.parametrize("distinct_priorities", [True, False])
+async def test_policy_priority_and_previous_answer_control_next_trigger(distinct_priorities):
+    seen = []
+
+    class SelectIdentity(HITLHandler):
+        def trigger_policy(self, context, *, params):
+            seen.append("select")
+            return TriggerDecision()
+
+        def resume_handler(self, context, *, params):
+            return ResumeDecision(
+                action="continue", state_update={"ir": {"identity": context.answer}}
+            )
+
+    class CheckIdentity(HITLHandler):
+        def trigger_policy(self, context, *, params):
+            previous = context.state["hitl_history"]["original:first/select"]
+            assert previous["answer"] == "user_id"
+            assert previous["policy"]["resume"] == {"action": "continue"}
+            seen.append(context.state["ir"].get("identity"))
+            return TriggerDecision(triggered=not context.state["ir"].get("identity"))
+
+    check = HITLPolicy(HITLPolicySpec(id="check"), CheckIdentity(), "second")
+    select = HITLPolicy(
+        HITLPolicySpec(id="select", priority=10 if distinct_priorities else 100),
+        SelectIdentity(),
+        "first",
+    )
+    policies = [check, select] if distinct_priorities else [select, check]
+    graph = build(HITLMiddleware(policies), InMemorySaver(), [])
+    config = {"configurable": {"thread_id": "policy-priority"}}
+    result = await graph.ainvoke({"messages": [("user", "SQL")], "ir": {}}, config)
+    assert result["__interrupt__"][0].value["policy_id"] == "first/select"
+    assert seen == ["select"]
+    result = await graph.ainvoke(resume(result, "user_id"), config)
+    assert not result.get("__interrupt__") and seen == ["select", "user_id"]
+    assert len((await graph.aget_state(config)).values["hitl_history"]) == 1
 
 
 async def test_parallel_resume_preserves_history_and_completed_execution():

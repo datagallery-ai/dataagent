@@ -535,10 +535,36 @@ async def test_context_usage_stream_compaction_and_checkpoint(runtime):
         assert detail["contextUsage"] == usage[-1]
 
 
-async def test_native_child_progress_visible_but_internal_content_hidden(runtime, monkeypatch):
+@pytest.mark.parametrize("hitl", ["disabled", "unmatched", "matched"])
+async def test_native_child_progress_visible_but_internal_content_hidden(
+    runtime, monkeypatch, common_plugin, hitl
+):
     import importlib
 
     from dataagent.assembly.graph import build_graph
+
+    if hitl != "disabled":
+        (common_plugin / "review.py").write_text(
+            """from pathlib import Path
+from dataagent import HITLHandler, TriggerDecision
+
+class Review(HITLHandler):
+    def trigger_policy(self, context, *, params):
+        Path(__file__).with_suffix(".called").touch()
+        return TriggerDecision(triggered=False)
+"""
+        )
+        matcher = "task" if hitl == "matched" else "other_tool"
+        with (common_plugin / ".plugin.yaml").open("a") as manifest:
+            manifest.write(
+                f"""
+hitl:
+  policies:
+    - id: review
+      matcher: {matcher}
+      handler: review.py:Review
+"""
+            )
 
     recorder = RecordingCallback()
     monkeypatch.setattr(
@@ -578,6 +604,7 @@ async def test_native_child_progress_visible_but_internal_content_hidden(runtime
         starts = {
             name: details for name, event, details in recorder.events if event == "on_chain_start"
         }
+        assert (common_plugin / "review.called").exists() == (hitl == "matched")
         root, child = starts["dataagent"], starts["general-purpose"]
         assert child["parent_run_id"] is not None
         assert child["run_id"] != root["run_id"]

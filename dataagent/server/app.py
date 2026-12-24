@@ -22,6 +22,7 @@ from ag_ui.encoder import EventEncoder
 from ag_ui_langgraph.utils import langchain_messages_to_agui
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import ConfigDict, Field, model_validator
 from starlette.background import BackgroundTask
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -38,7 +39,7 @@ from dataagent.host import (
 from dataagent.server.a2a.agent_card import JSONRPC_PATH
 from dataagent.server.a2a.request_context import route_path
 from dataagent.server.agents import ExtensionReloadError, SessionAgents, open_session_agents
-from dataagent.server.envelopes import register_error_handlers, success
+from dataagent.server.envelopes import ApiError, register_error_handlers, success
 from dataagent.server.instances import (
     DEFAULT_AGENT,
     ActiveInstance,
@@ -55,14 +56,20 @@ from dataagent.server.product import ConversationReadyGuard, register_product_ro
 from dataagent.server.sessions import (
     Sessions,
     SessionTurn,
-    archived_session_messages,
+    archived_session_state,
     continuation_configurable,
     home_lock,
+    pending_hitl_interrupts,
     pending_interactions,
     public_session,
 )
 
 logger = logging.getLogger("dataagent.api")
+
+_HITL_RESUME_ERROR = {
+    "code": "HITL_POLICY_INCOMPATIBLE",
+    "message": "The confirmation policy has changed. Start a new conversation to continue.",
+}
 
 
 class RequestLogging:
@@ -393,7 +400,56 @@ def _a2a_owns_interruption(state) -> bool:
     return bool(state.interrupts and (state.metadata or {}).get("dataagent_a2a_task_id"))
 
 
-async def load_session_checkpoint(agents, row, thread_id: str):
+def _has_incompatible_hitl(state, context, *, status: str) -> bool:
+    pending = [item.value for item in pending_hitl_interrupts(state)]
+    if not pending:
+        # Removing the middleware can hide its pending interrupt from the graph.
+        return status == "waiting_for_input" and not context.hitl_enabled
+    # Plugins may also call interrupt() directly without using the middleware.
+    for item in pending:
+        if isinstance(item.get("policy_id"), str) and not context.can_resume_hitl_plan(item):
+            return True
+        if item.get("at") == "model_request" and not context.hitl_enabled:
+            return True
+    return False
+
+
+def _public_messages(state):
+    """Project checkpoint messages for both AG-UI snapshots and session reloads."""
+    history = state.get("hitl_history", {})
+    visible = []
+    for message in state.get("messages", []):
+        identity = str(message.id or "")
+        if isinstance(message, HumanMessage) and (
+            message.additional_kwargs.get("hitl_feedback") is True
+            or (
+                identity.startswith("hitl_feedback_")
+                and (
+                    identity.removeprefix("hitl_feedback_") in history
+                    or message.text.startswith("HITL 交互：")
+                )
+            )
+        ):
+            continue
+        # Older checkpoints copied the full feedback into public status messages.
+        if (
+            isinstance(message, AIMessage)
+            and identity.startswith("hitl_feedback_")
+            and identity.endswith("_rejected")
+        ):
+            message = message.model_copy(update={"content": "本次执行已被拒绝。"})
+        elif (
+            isinstance(message, ToolMessage)
+            and identity == f"hitl_skipped_{message.tool_call_id}"
+            and message.content
+            not in ("本次工具调用已被拒绝。", "本次工具调用已取消，请重新规划。")
+        ):
+            message = message.model_copy(update={"content": "本次工具调用已跳过。"})
+        visible.append(message)
+    return langchain_messages_to_agui(visible)
+
+
+async def load_session_checkpoint(agents, row, thread_id: str, *, refresh: bool):
     """Return the session row and the messages the next turn continues from.
 
     A saved checkpoint is that continuation. Without one, the latest graph state
@@ -401,32 +457,34 @@ async def load_session_checkpoint(agents, row, thread_id: str):
     turn is still running.
     """
     try:
-        opened = await agents.get(thread_id, create=False)
+        opened = await agents.get(thread_id, create=False, refresh=refresh)
+    except ExtensionReloadError as error:
+        raise HTTPException(500, str(error)) from None
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
     if opened is None:
         raise HTTPException(409, "Session binding is missing. Start a new conversation.")
-    _, agent, _ = opened
+    _, agent, run_runtime = opened
     state = await agent.graph.aget_state(
         {
             "configurable": continuation_configurable(thread_id, row),
         }
     )
-    messages = _public_messages(state.values.get("messages", []))
+    messages = [message.model_dump(by_alias=True) for message in _public_messages(state.values)]
     row["contextUsage"] = state.values.get("_context_usage")
-    row["pendingInteractions"] = (
-        [] if _a2a_owns_interruption(state) else pending_interactions(state)
-    )
+    if _a2a_owns_interruption(state):
+        row["pendingInteractions"] = []
+    elif not run_runtime.settings.dataagent.entry and _has_incompatible_hitl(
+        state, agent.context, status=row["status"]
+    ):
+        row.update(status="interrupted", pendingInteractions=[], resumeError=_HITL_RESUME_ERROR)
+    else:
+        row["pendingInteractions"] = pending_interactions(state)
     return row, messages
-
-
-def _public_messages(messages):
-    return [message.model_dump(by_alias=True) for message in langchain_messages_to_agui(messages)]
 
 
 def session_detail(row: dict, messages: list, agents: SessionAgents | None) -> dict:
     """Session document both clients load. Messages are the AG-UI continuation."""
-    incomplete = row["status"] in {"interrupted", "error"}
     deleted = agents is None
     context = (
         {}
@@ -436,23 +494,30 @@ def session_detail(row: dict, messages: list, agents: SessionAgents | None) -> d
             "contextUsage": row.get("contextUsage"),
         }
     )
-    return {
+    resume_error = row.get("resumeError")
+    notice = None
+    if deleted:
+        notice = "实例已删除，会话仅供查看"
+    elif resume_error:
+        notice = resume_error["message"]
+    elif row["status"] == "waiting":
+        notice = "This run is waiting for human input."
+    elif row["status"] in {"interrupted", "error"}:
+        notice = (
+            "Previous run did not complete. Restored the saved checkpoint."
+            if row["last_checkpoint_id"]
+            else "No checkpoint was saved. Continue this conversation."
+        )
+    detail = {
         **public_session(row),
         **context,
         "messages": messages,
         "pendingInteractions": [] if deleted else row.get("pendingInteractions", []),
-        "notice": (
-            "实例已删除，会话仅供查看"
-            if deleted
-            else "This run is waiting for human input."
-            if row["status"] == "waiting"
-            else None
-            if not incomplete
-            else "Previous run did not complete. Restored the saved checkpoint."
-            if row["last_checkpoint_id"]
-            else "No checkpoint was saved. Continue this conversation."
-        ),
+        "notice": notice,
     }
+    if resume_error:
+        detail["resumeError"] = resume_error
+    return detail
 
 
 async def _acquire_run(
@@ -597,13 +662,20 @@ def register_conversation_routes(
         row = await session_row(thread_id, agent_id)
         async with read_agents(app, agent_id) as agents:
             if agents is None:
-                messages = _public_messages(
-                    await archived_session_messages(
-                        get_instances(app).home, agent_id, thread_id, row
-                    )
+                archived = await archived_session_state(
+                    get_instances(app).home, agent_id, thread_id, row
                 )
+                messages = [
+                    message.model_dump(by_alias=True) for message in _public_messages(archived)
+                ]
             else:
-                row, messages = await load_session_checkpoint(agents, row, thread_id)
+                refresh = (
+                    row["status"] in {"waiting", "waiting_for_input", "interrupted", "error"}
+                    and (user_id, thread_id) not in busy
+                )
+                row, messages = await load_session_checkpoint(
+                    agents, row, thread_id, refresh=refresh
+                )
             return success(session_detail(row, messages, agents))
 
     @app.post("/api/v1/runs")
@@ -660,10 +732,24 @@ def register_conversation_routes(
                 state = await graph.aget_state({"configurable": config["configurable"]})
                 if _a2a_owns_interruption(state):
                     raise HTTPException(409, "Answer the pending interaction through A2A")
+                if not run_runtime.settings.dataagent.entry and _has_incompatible_hitl(
+                    state, agent.context, status=row["status"]
+                ):
+                    raise ApiError(409, **_HITL_RESUME_ERROR)
                 pending = pending_interactions(state)
                 if body.answers is not None:
                     if not set(body.answers).issubset({item["interruptId"] for item in pending}):
                         raise HTTPException(409, "Interaction is no longer pending")
+                    if config["configurable"].get("checkpoint_id"):
+                        head = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+                        if (
+                            head.config["configurable"].get("checkpoint_id")
+                            != config["configurable"]["checkpoint_id"]
+                        ):
+                            raise HTTPException(409, "The paused checkpoint is no longer current")
+                        # An explicit checkpoint runs in replay mode and can rebuild the
+                        # prompts. Resume the verified head with its saved task writes.
+                        config["configurable"].pop("checkpoint_id")
                 elif pending:
                     raise HTTPException(
                         409, "Answer the pending interaction before sending a new message"
@@ -801,7 +887,7 @@ def register_conversation_routes(
                     yield encoder.encode(CustomEvent(name="human_feedback", value=pending))
                     yield encoder.encode(
                         MessagesSnapshotEvent(
-                            messages=langchain_messages_to_agui(latest.values.get("messages", [])),
+                            messages=_public_messages(latest.values),
                         )
                     )
                     yield encoder.encode(

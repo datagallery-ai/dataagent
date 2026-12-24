@@ -10,6 +10,7 @@ from sqlglot import exp
 from utils.data_task_ir.session_store import atomic_json
 from utils.evidence import output_file
 from utils.feedback import confirmed_tables, sync_selection, tables_match
+from utils.sql_artifacts import classify_sql_artifact
 
 
 def _scope(state):
@@ -103,8 +104,6 @@ def _missing_sources(context, paths):
     return [t for t in confirmed if not any(tables_match(t, source) for source in sources)]
 
 
-_CREATE_PREFIX_RE = re.compile(r"^(create_|alter_)", re.IGNORECASE)
-_INSERT_PREFIX_RE = re.compile(r"^(modified_insert_|insert_)", re.IGNORECASE)
 # Retain legacy multi-statement tolerance, including quoted identifiers.
 _IDENTIFIER = r"`?[a-zA-Z_][\w]*`?(?:\.`?[a-zA-Z_][\w]*`?)*"
 _CREATE_TABLE_RE = re.compile(
@@ -136,17 +135,18 @@ def _targets(path, pattern):
 
 
 def _missing_inserts(files):
-    creates = [p for p in files if _CREATE_PREFIX_RE.match(p.name)]
-    inserts = [p for p in files if _INSERT_PREFIX_RE.match(p.name)]
-    targets = set().union(*(_targets(p, _INSERT_TARGET_RE) for p in inserts))
-    missing = []
-    for path in creates:
-        created = _targets(path, _CREATE_TABLE_RE)
-        if created:
-            matched = bool(created & targets)
+    definitions = []
+    targets, insert_names = set(), set()
+    for path, (kind, table) in files.items():
+        if kind == "ddl":
+            definitions.append((path, table))
         else:
-            stem = _CREATE_PREFIX_RE.sub("", path.stem, count=1)
-            matched = any(_INSERT_PREFIX_RE.sub("", p.stem, count=1) == stem for p in inserts)
+            targets.update(_targets(path, _INSERT_TARGET_RE))
+            insert_names.add(table)
+    missing = []
+    for path, table in definitions:
+        created = _targets(path, _CREATE_TABLE_RE)
+        matched = bool(created & targets) if created else table in insert_names
         if not matched:
             missing.append(path.name)
     return missing
@@ -174,17 +174,20 @@ def delivery_guard(state, runtime, *, params):
         fires = 0
     if fires >= 2:
         return None
-    files = [
-        output_file(context, str(p))
-        for p in sorted(context.session.outputs.rglob("*.sql"))
-        if p.is_file() and (_CREATE_PREFIX_RE.match(p.name) or _INSERT_PREFIX_RE.match(p.name))
-    ]
-    substantive = [p for p in files if _substantive(p)]
-    hollow = [p.name for p in files if p not in substantive]
+    substantive, hollow = {}, []
+    for candidate in sorted(context.session.outputs.rglob("*.[sS][qQ][lL]")):
+        artifact = classify_sql_artifact(candidate)
+        if artifact is None or not candidate.is_file():
+            continue
+        file = output_file(context, str(candidate))
+        if _substantive(file):
+            substantive[file] = artifact
+        else:
+            hollow.append(file.name)
     missing = _missing_inserts(substantive)
     sources = _missing_sources(context, substantive)
     issues = []
-    if not files:
+    if not substantive and not hollow:
         issues.append("尚未发现交付 SQL，请补齐 create_*.sql / insert_*.sql。")
     if hollow:
         issues.append("以下 SQL 为空或仅含注释：" + "、".join(hollow))

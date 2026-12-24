@@ -1,5 +1,7 @@
 """Exercise manifest loading, native Hook/tool writes and real SQLite recovery."""
 
+import operator
+
 import pytest
 from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage
@@ -7,6 +9,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
+from typing_extensions import Annotated, NotRequired, Required, TypedDict
 
 from dataagent import (
     LaunchOptions,
@@ -18,7 +21,7 @@ from dataagent import (
 from dataagent.config.declarations import PluginSpec
 from dataagent.core.graph import create_deep_agent
 from dataagent.extensions.compiler import compile_extensions
-from dataagent.extensions.plugin_state import PluginStateMiddleware
+from dataagent.extensions.plugin_state import PluginStateMiddleware, _make_reducer
 
 SCHEMA = """
 from typing_extensions import TypedDict
@@ -352,7 +355,7 @@ def test_legacy_plugin_skips_state_loader_and_middleware(tmp_path):
     assert not any(isinstance(m, PluginStateMiddleware) for m in compiled["middleware"])
 
 
-def test_existing_hitl_state_cannot_override_private_plugin_channel(tmp_path):
+def test_handler_state_schema_requires_manifest_migration(tmp_path):
     (tmp_path / "state.py").write_text(
         SCHEMA
         + """
@@ -372,7 +375,7 @@ class Handler(HITLHandler):
             "hitl": {"policies": [{"id": "review", "handler": "state.py:Handler"}]},
         }
     )
-    with pytest.raises(ValueError, match="Conflicting plugin state field: plugin_sample"):
+    with pytest.raises(TypeError, match="HITLHandler.state_schema.*plugin state.schema"):
         compile_extensions([(tmp_path, spec)])
 
 
@@ -415,3 +418,117 @@ def test_reducer_rejects_unknown_or_invalid_fields(tmp_path, state_runtime, patc
         with pytest.raises(ValueError, match=error) as caught:
             agent.invoke({"messages": [("user", "invalid")]})
         assert "rejected-value" not in str(caught.value)
+
+
+def test_field_reducers_preserve_unmodified_fields_and_validate_each_delta():
+    class State(TypedDict, total=False):
+        count: Required[Annotated[int, operator.add]]
+        items: NotRequired[Annotated[list[str], operator.add]]
+        mapping: Annotated[dict[str, str], operator.or_]
+        replace: dict[str, str]
+
+    merge = _make_reducer("sample", State)
+    with pytest.raises(ValueError, match="count.*missing"):
+        merge({}, {"items": []})
+    first = merge({}, {"count": 0, "items": ["a"], "mapping": {"a": "A"}, "replace": {"a": "A"}})
+    delta = {"count": 2, "items": ["b"], "mapping": {"b": "B"}, "replace": {"b": "B"}}
+    second = merge(first, delta)
+    assert second == {
+        "count": 2,
+        "items": ["a", "b"],
+        "mapping": {"a": "A", "b": "B"},
+        "replace": {"b": "B"},
+    }
+    assert merge(second, {"count": 1}) == {**second, "count": 3}
+    assert first["items"] == ["a"] and delta["items"] == ["b"]
+    with pytest.raises(ValueError, match="count.*int_type"):
+        merge(first, {"count": True})
+
+
+@pytest.mark.parametrize(
+    "definition,reason",
+    [
+        ("async def reduce(a, b): return a", "synchronous"),
+        ("def reduce(a, b): yield b", "synchronous"),
+        ("async def reduce(a, b): yield b", "synchronous"),
+        ("def reduce(a): return a", "two positional"),
+        ("def reduce(*args): return 1", "two positional"),
+        ("def reduce(a, *, b): return a", "two positional"),
+        ("def reduce(a, b, c): return a", "two positional"),
+    ],
+)
+def test_invalid_reducer_fails_at_assembly(tmp_path, definition, reason):
+    (tmp_path / "state.py").write_text(
+        "from typing_extensions import Annotated, TypedDict\n"
+        f"{definition}\n"
+        "class State(TypedDict):\n    count: Annotated[int, reduce]\n"
+    )
+    spec = PluginSpec.model_validate({"id": "sample", "state": {"schema": "state.py:State"}})
+    with pytest.raises(TypeError, match=f"sample.*count.*{reason}"):
+        compile_extensions([(tmp_path, spec)])
+
+
+def test_field_reducer_rejects_ambiguous_metadata():
+    class State(TypedDict):
+        n: Annotated[int, operator.add, operator.mul]
+
+    with pytest.raises(TypeError, match="multiple reducers"):
+        _make_reducer("sample", State)
+
+
+def test_reducer_output_validation_does_not_change_inputs():
+    def invalid(current, delta):
+        current.clear()
+        delta.clear()
+        return ["bad"]
+
+    class State(TypedDict):
+        values: Annotated[list[int], invalid]
+
+    merge = _make_reducer("sample", State)
+    current = merge({}, {"values": [1]})
+    delta = {"values": [2]}
+    with pytest.raises(ValueError, match="values.0.*int_type"):
+        merge(current, delta)
+    assert current == {"values": [1]}
+    assert delta == {"values": [2]}
+
+
+def test_field_reducer_failure_does_not_expose_input():
+    def fail(a, b):
+        raise RuntimeError(b)
+
+    class State(TypedDict):
+        text: Annotated[str, fail]
+
+    merge = _make_reducer("sample", State)
+    with pytest.raises(ValueError, match="sample.*text") as caught:
+        merge({"text": "first"}, {"text": "private-value"})
+    assert "private-value" not in str(caught.value)
+
+
+def test_mapping_union_revalidates_combined_size():
+    from pydantic import Field
+
+    class State(TypedDict):
+        mapping: Annotated[dict[str, int], Field(max_length=1), operator.or_]
+
+    merge = _make_reducer("sample", State)
+    current = merge({}, {"mapping": {"a": 1}})
+    assert merge(current, {"mapping": {"a": 2}}) == {"mapping": {"a": 2}}
+    # Both operands are valid separately, but their union violates the schema.
+    with pytest.raises(ValueError, match="mapping.*too_long"):
+        merge(current, {"mapping": {"b": 2}})
+    assert current == {"mapping": {"a": 1}}
+
+
+def test_async_callable_reducer_fails_at_assembly():
+    class Reducer:
+        async def __call__(self, current, delta):
+            return current | delta
+
+    class State(TypedDict):
+        mapping: Annotated[dict[str, int], Reducer()]
+
+    with pytest.raises(TypeError, match="sample.*mapping.*synchronous"):
+        _make_reducer("sample", State)

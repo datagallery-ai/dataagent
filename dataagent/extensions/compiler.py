@@ -81,7 +81,7 @@ def compile_extensions(
     compiled_skill_sources = list(dict.fromkeys(compiled_skill_sources))
     all_hook_entries.extend(hook_entries)
 
-    plugin_state = compile_plugin_state(selected_plugins, loader, hitl_sources)
+    plugin_state = compile_plugin_state(selected_plugins, loader)
     validate_update = plugin_state.validate_update if plugin_state else None
     compiled_hooks = compile_hooks(
         all_hook_entries, loader, agent_name=ROOT_AGENT_NAME, validate_update=validate_update

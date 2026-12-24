@@ -27,5 +27,5 @@
 - 当代码→中文名称的对照字典（映射关系）无法从元数据确定且影响输出列取值时，需向用户确认对照字典的来源
 - 当任务的业务词（筛选项/状态词/分类词）在候选源表的对应取值无法从字段注释确定时，需向用户确认业务词在本表的对应取值
 - 当 DataTaskIR 存在未确认口径（关键字段 unresolved 且带 question）时，优先调用 request_human_feedback 澄清后再调用 `task(subagent_type="nl2sql")` / `check_and_repair_sql`；若交互预算已用尽、同一未决问题已澄清仍未写入 IR、或系统已降级为 confirmed-only，则必须调用 `task(subagent_type="nl2sql")`，基于已确认口径 best-effort 生成 SQL，把未决项写入交付说明——禁止因 IR 未确认而改由主 agent 手写 SQL
-- 在调用 `check_and_repair_sql` 完成 SQL 校验后、最终交付前，必须向用户确认最终输出表的列数、列名与列顺序是否符合预期
+- 在调用 `check_and_repair_sql` 完成 SQL 校验后，最终交付前，由最终交付 policy 统一请求确认；不要再自主发起重复的交付确认
 - 若同一 BLOCKED 问题连续 2 次修复后仍未通过，必须通过 HITL 请求用户决策，禁止继续重复调用 `check_and_repair_sql` 工具反复 execute
