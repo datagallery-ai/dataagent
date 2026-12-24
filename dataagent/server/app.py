@@ -955,5 +955,8 @@ def create_runtime_app(
     register_product_routes(app, multi_agent=True)
     register_extension_routes(app, multi_agent=True)
     register_instance_routes(app)
+    from dataagent.server.authoring import router as authoring_router
+
+    app.include_router(authoring_router)
     register_conversation_routes(app, user_id, instance_id=identity, multi_agent=True)
     return app

@@ -8,10 +8,11 @@ from pathlib import Path
 
 from dataagent.bootstrap.config_files import ConfigurationFieldError, layer_from_mapping
 from dataagent.bootstrap.environment import load_env, selected_env_path
+from dataagent.bootstrap.manifest_prompt import ManifestResourceError, load_manifest_prompt
 from dataagent.bootstrap.runtime import PluginEntry, PreparedRuntime
 from dataagent.bootstrap.startup import _prepare_layers
 from dataagent.config.declarations import NAME_PATTERN, OPAQUE_ID_PATTERN
-from dataagent.config.plugins import load_declared_subagents
+from dataagent.config.plugins import contained_path, load_declared_subagents, resolve_plugins
 from dataagent.config.strict_yaml import parse_yaml
 
 # Only preinstalled plugin roots inside immutable build packages launched by
@@ -183,3 +184,44 @@ def _prepare_registered(raw, agent_id, home, user_id, env_file, *, named):
             raise InstanceConfigError("Invalid registration configuration or dependency") from None
 
     return replace(prepare(), refresh_registered=prepare)
+
+
+def check_static_agent_configuration(runtime, *, plugins=None, subagents=None):
+    """Shared registration/preflight checks; never import plugin code or open a model."""
+    try:
+        selected = (
+            resolve_plugins(runtime.settings.plugins, runtime.extensions.plugin_roots)
+            if plugins is None
+            else plugins
+        )
+        children = (
+            [
+                (root, spec.id, child)
+                for root, spec in selected
+                for child in load_declared_subagents(root, spec)
+            ]
+            if subagents is None
+            else subagents
+        )
+        for root, spec in selected:
+            if spec.system_prompt_file is not None:
+                contained_path(root, spec.system_prompt_file).read_text(encoding="utf-8")
+        for root, _pid, child in children:
+            if child.system_prompt_file is not None:
+                contained_path(root, child.system_prompt_file).read_text(encoding="utf-8")
+        entry, owner = runtime.settings.dataagent.entry, runtime.plugin_entry
+        if owner is not None and owner.kind == "manifest":
+            load_manifest_prompt(runtime, owner)
+        if entry and (owner is None or owner.kind != "manifest"):
+            matches = [
+                child
+                for root, pid, child in children
+                if child.name == entry
+                and (owner is None or (root, pid) == (owner.root, owner.manifest.id))
+            ]
+            if len(matches) != 1 or matches[0].kind != "compiled":
+                raise InstanceConfigError("Entry must name one installed compiled subagent")
+    except ManifestResourceError as error:
+        raise InstanceConfigError(str(error)) from None
+    except (ValueError, OSError, TypeError):
+        raise InstanceConfigError("Invalid static Agent entry or plugin resource") from None
