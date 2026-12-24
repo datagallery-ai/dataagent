@@ -408,6 +408,12 @@ def test_public_sdk_exports_only_the_high_level_path():
         "log_context",
         "register_log_secrets",
         "safe_interrupt_fields",
+        "SkillEntry",
+        "ExtensionCatalog",
+        "skill_sources_for_selection",
+        "read_skill_document",
+        "is_directly_invocable",
+        "build_extension_catalog",
     }
     assert dataagent.lowlevel.__all__ == ["build_graph"]
     for name in ("build_graph", "load_extensions", "refresh_extensions", "error_code"):

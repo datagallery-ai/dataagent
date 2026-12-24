@@ -10,9 +10,24 @@ from dataagent.bootstrap.config_files import ConfigurationFieldError, layer_from
 from dataagent.bootstrap.environment import load_env, selected_env_path
 from dataagent.bootstrap.runtime import PluginEntry, PreparedRuntime
 from dataagent.bootstrap.startup import _prepare_layers
-from dataagent.config.declarations import NAME_PATTERN
+from dataagent.config.declarations import NAME_PATTERN, OPAQUE_ID_PATTERN
 from dataagent.config.plugins import load_declared_subagents
 from dataagent.config.strict_yaml import parse_yaml
+
+# Only preinstalled plugin roots inside immutable build packages launched by
+# the Runtime or the Runtime Home plugins directory may be referenced from a
+# submitted instance configuration.
+_BUILD_PLUGIN_PATH = re.compile(
+    rf"\$env\{{DG_RUNTIME_ROOT\}}/builds/{OPAQUE_ID_PATTERN}/plugins/{NAME_PATTERN}"
+)
+_HOME_PLUGIN_PATH = re.compile(rf"\$env\{{DATAAGENT_HOME\}}/plugins/{NAME_PATTERN}")
+
+
+def _preinstalled_plugin_path(item) -> bool:
+    return isinstance(item, str) and (
+        _BUILD_PLUGIN_PATH.fullmatch(item) is not None
+        or _HOME_PLUGIN_PATH.fullmatch(item) is not None
+    )
 
 
 class InstanceConfigError(ValueError):
@@ -76,10 +91,14 @@ def _registration_values(raw):
         }
     plugins = raw.get("plugins")
     if isinstance(plugins, dict):
-        if plugins.get("paths"):
-            raise InstanceConfigError(
-                "plugins.paths is unavailable; select preinstalled plugins by ID"
-            )
+        paths = plugins.get("paths")
+        if paths:
+            if not isinstance(paths, (list, tuple)) or any(
+                not _preinstalled_plugin_path(item) for item in paths
+            ):
+                raise InstanceConfigError(
+                    "plugins.paths must reference preinstalled plugins in the Runtime Home or a build package"
+                )
         params = plugins.get("config")
         if isinstance(params, dict) and any(
             isinstance(value, dict) and "run_hooks" in value for value in params.values()

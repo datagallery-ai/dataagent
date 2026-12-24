@@ -15,9 +15,23 @@ def is_conversation_path(path: str) -> bool:
 
     The Agent Card is static discovery data, so it stays available while the engine starts.
     """
-    if path in {"/api/v1/runs", "/api/v1/sessions", "/a2a/jsonrpc"}:
+    if path in {
+        "/api/v1/runs",
+        "/api/v1/sessions",
+        "/api/v1/extensions/plugins",
+        "/api/v1/extensions/revision",
+        "/api/v1/skills",
+        "/a2a/jsonrpc",
+    }:
         return True
-    return path.startswith(("/api/v1/runs/", "/api/v1/sessions/"))
+    return path.startswith(
+        (
+            "/api/v1/runs/",
+            "/api/v1/sessions/",
+            "/api/v1/extensions/plugins/",
+            "/api/v1/skills/",
+        )
+    )
 
 
 def conversation_status(app: FastAPI, agent_id: str | None = None) -> dict:
