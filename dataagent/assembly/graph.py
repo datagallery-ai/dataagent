@@ -5,8 +5,6 @@ extensions with native host policies and a session-scoped filesystem backend.
 Named entries mount a plugin-defined or manifest-built Graph as the session root.
 """
 
-import json
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,18 +27,18 @@ from dataagent.assembly.prompts import (
     render_subagent_prompt,
 )
 from dataagent.bootstrap import PreparedRuntime
+from dataagent.bootstrap.manifest_prompt import ManifestResourceError, load_manifest_prompt
 from dataagent.bootstrap.paths import SessionPaths, WorkspaceInput
 from dataagent.bootstrap.runtime import PluginEntry
 from dataagent.config.declarations import PluginSpec, SubAgentSpec
 from dataagent.config.settings import Limits, LoopDetectionSettings
 from dataagent.core.graph import _RECURSION_LIMIT, create_deep_agent
 from dataagent.core.middleware.filesystem.filesystem import FilesystemMiddleware
-from dataagent.diagnostics.render import is_secret_name, redact_log_text
 from dataagent.extensions import compile_extensions, select_plugins
 from dataagent.extensions.compiler import ROOT_AGENT_NAME
 from dataagent.extensions.context_usage import ContextUsageCallback, ContextUsageMiddleware
 from dataagent.extensions.filesystem_backend import build_filesystem_backend
-from dataagent.extensions.loading import PythonLoader, load_plugin_prompt
+from dataagent.extensions.loading import PythonLoader
 from dataagent.extensions.loop_detection import loop_callbacks, loop_middleware, propagate_loops
 from dataagent.extensions.skills import VersionedSkillsMiddleware, compile_skill_sources
 from dataagent.extensions.subagents import collect_subagents
@@ -219,58 +217,10 @@ def build_entry_graph(runnable, *, entry, checkpointer, session, context, loop_d
     )
 
 
-class ManifestResourceError(ValueError):
-    """A manifest resource failed to load. The message is safe for API clients."""
-
-
-_MANIFEST_PROMPT_PARAM = re.compile(r"\$\{params\.([A-Za-z_][A-Za-z0-9_-]*)\}")
-
-
-def _render_manifest_prompt(
-    prompt: str, runtime: PreparedRuntime, plugin_id: str
-) -> tuple[str, bool]:
-    """Resolve scalar parameters and report whether any supplied an absolute path."""
-    if _MANIFEST_PROMPT_PARAM.search(prompt) is None:
-        return prompt, False
-
-    params = runtime.settings.plugins.config.get(plugin_id, {})
-    secrets = runtime.redaction_secrets
-    used_absolute_path = False
-
-    def substitute(match: re.Match[str]) -> str:
-        nonlocal used_absolute_path
-        key = match[1]
-        if is_secret_name(key):
-            raise ManifestResourceError(f"Plugin prompt parameter {key!r} is sensitive")
-        if key not in params:
-            raise ManifestResourceError(f"Missing plugin prompt parameter {key!r}")
-        value = params[key]
-        if not isinstance(value, (str, int, float, bool)):
-            raise ManifestResourceError(
-                f"Plugin prompt parameter {key!r} must be a string, number or boolean"
-            )
-        text = value if isinstance(value, str) else json.dumps(value)
-        if text in secrets or redact_log_text(text, secrets) != text:
-            raise ManifestResourceError(
-                f"Plugin prompt parameter {key!r} contains a credential or unsupported text"
-            )
-        used_absolute_path = used_absolute_path or Path(text).is_absolute()
-        return text
-
-    rendered = _MANIFEST_PROMPT_PARAM.sub(substitute, prompt)
-    return rendered, used_absolute_path
-
-
 def load_manifest_resources(runtime: PreparedRuntime, entry: PluginEntry):
     """Load the owning package's role, Skills and tools without invoking a model or tool."""
     root, spec = entry.root, entry.manifest
-    try:
-        prompt = (load_plugin_prompt(root, spec) or "").strip()
-        if not prompt:
-            raise ValueError("Empty prompt")
-    except (OSError, ValueError):
-        raise ManifestResourceError("Cannot read a nonempty plugin system_prompt_file") from None
-    prompt, used_absolute_path = _render_manifest_prompt(prompt, runtime, spec.id)
+    prompt, used_absolute_path = load_manifest_prompt(runtime, entry)
     try:
         skills = compile_skill_sources(root, spec.skills, label=spec.id)
     except (OSError, ValueError):

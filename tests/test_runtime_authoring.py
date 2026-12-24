@@ -1,0 +1,336 @@
+"""Authoring is a read-only HTTP contract owned by Runtime."""
+
+import json
+
+import httpx
+import pytest
+
+from dataagent.server.app import create_runtime_app
+
+
+@pytest.mark.asyncio
+async def test_authoring_validation_and_catalog(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTHORING_TEST_KEY", "not-a-real-secret")
+    home = tmp_path / "home"
+    app = create_runtime_app(host_home=home)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            catalog = (await client.get("/api/v1/runtime/resources")).json()["data"]
+            assert catalog["contract_version"] == 1
+            assert "nl2sql" in [p["id"] for p in catalog["plugins"]]
+            assert "not-a-real-secret" not in str(catalog)
+            before = sorted(str(p.relative_to(home)) for p in home.rglob("*"))
+            text = """schema_version: 4
+models:
+  primary:
+    provider: openai
+    name: offline
+    base_url: http://localhost:9999/v1
+    api_key: $env{AUTHORING_TEST_KEY}
+dataagent:
+  model: primary
+"""
+            good = (await client.post("/api/v1/runtime/validate", json={"yaml": text})).json()[
+                "data"
+            ]
+            assert good["valid"], good
+            manifest = next(p for p in catalog["plugins"] if p["id"] == "nl2sql")["files"][
+                ".plugin.yaml"
+            ]
+            equivalent = await client.post(
+                "/api/v1/runtime/validate",
+                json={"yaml": text, "plugin_manifests": {"nl2sql": manifest + "\n# comment\n"}},
+            )
+            assert equivalent.json()["data"]["valid"] is True
+            for bad in [
+                text + "\nunknown_field: true",
+                text.replace("$env{AUTHORING_TEST_KEY}", "$env{MISSING_AUTHORING_KEY}"),
+                "a: 1\na: 2",
+                "plugins: []",
+            ]:
+                result = (await client.post("/api/v1/runtime/validate", json={"yaml": bad})).json()[
+                    "data"
+                ]
+                assert result["valid"] is False
+                assert "not-a-real-secret" not in str(result)
+            changed = (
+                await client.post(
+                    "/api/v1/runtime/validate",
+                    json={"yaml": text, "plugin_manifests": {"nl2sql": "id: changed"}},
+                )
+            ).json()["data"]
+            assert changed["valid"] is False
+            assert (await client.get("/api/v1/agents")).json()["data"]["agents"] == []
+            assert sorted(str(p.relative_to(home)) for p in home.rglob("*")) == before
+
+
+@pytest.mark.asyncio
+async def test_user_plugin_catalog_revision_and_invalid_catalog(tmp_path):
+    home = tmp_path / "home"
+    plugin = home / "plugins" / "authoring-example"
+    plugin.mkdir(parents=True)
+    manifest = plugin / ".plugin.yaml"
+    manifest.write_text("schema_version: 3\nid: authoring-example\n", encoding="utf-8")
+    (plugin / "README.md").write_text("User plugin documentation", encoding="utf-8")
+    implementation = plugin / "tool.py"
+    implementation.write_text(
+        "raise RuntimeError('must not import plugin code')\n", encoding="utf-8"
+    )
+    app = create_runtime_app(host_home=home)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.get("/api/v1/runtime/resources")
+            assert response.status_code == 200
+            first = response.json()["data"]
+            user_plugin = next(p for p in first["plugins"] if p["id"] == "authoring-example")
+            assert user_plugin["files"]["README.md"] == "User plugin documentation"
+            assert "tool.py" not in user_plugin["files"]
+            repeat = (await client.get("/api/v1/runtime/resources")).json()["data"]
+            assert repeat["catalog_revision"] == first["catalog_revision"]
+            implementation.write_text(
+                "raise RuntimeError('changed implementation')\n", encoding="utf-8"
+            )
+            changed = (await client.get("/api/v1/runtime/resources")).json()["data"]
+            assert changed["catalog_revision"] != first["catalog_revision"]
+            manifest.write_text("id: mismatched-id\n", encoding="utf-8")
+            invalid = await client.get("/api/v1/runtime/resources")
+            assert invalid.status_code == 200
+            assert invalid.json()["data"]["diagnostics"]
+            assert "authoring-example" not in [p["id"] for p in invalid.json()["data"]["plugins"]]
+            assert str(home) not in invalid.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{}, {"yaml": 42}, {"yaml": "", "unexpected": True}])
+async def test_validation_rejects_malformed_request(tmp_path, body):
+    app = create_runtime_app(host_home=tmp_path / "home")
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            assert (await client.post("/api/v1/runtime/validate", json=body)).status_code == 422
+
+
+CONFIG = """models:
+  primary: {name: test, base_url: 'http://localhost', api_key: test}
+"""
+
+
+@pytest.mark.asyncio
+async def test_original_manifest_and_readme_roundtrip_preserves_types(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    root = home / "plugins" / "private-plugin"
+    root.mkdir(parents=True)
+    monkeypatch.setenv("PRIVATE_AUTHORING_VALUE", "expanded-secret-marker")
+    raw = {
+        "id": "private-plugin",
+        "params": {
+            "database": {
+                "password": "literal-secret-marker",
+                "nested": [{"token": "$env{PRIVATE_AUTHORING_VALUE}"}],
+            }
+        },
+        "hitl": {"enabled": True, "hitl_budget": 4},
+    }
+    (root / ".plugin.yaml").write_text(json.dumps(raw))
+    (root / "README.md").write_text("literal-secret-marker expanded-secret-marker")
+    app = create_runtime_app(host_home=home)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.get("/api/v1/runtime/resources")
+            plugin = next(
+                p for p in response.json()["data"]["plugins"] if p["id"] == "private-plugin"
+            )
+            manifest = plugin["files"][".plugin.yaml"]
+            assert manifest == json.dumps(raw)
+            assert plugin["files"]["README.md"] == "literal-secret-marker expanded-secret-marker"
+            assert "$env{PRIVATE_AUTHORING_VALUE}" in manifest
+            assert "expanded-secret-marker" not in manifest
+            for text, valid in [
+                (manifest, True),
+                ("# comment\n" + json.dumps(dict(reversed(list(raw.items())))), True),
+                (manifest.replace("true", "1"), False),
+                (manifest.replace("true", "1.0"), False),
+                (manifest.replace('"hitl_budget": 4', '"hitl_budget": true'), False),
+                (manifest.replace('"hitl_budget": 4', '"hitl_budget": 4.0'), False),
+                (json.dumps(raw), True),
+            ]:
+                result = await client.post(
+                    "/api/v1/runtime/validate",
+                    json={"yaml": CONFIG, "plugin_manifests": {"private-plugin": text}},
+                )
+                assert result.json()["data"]["valid"] is valid
+                assert "literal-secret-marker" not in result.text
+                assert "expanded-secret-marker" not in result.text
+
+
+@pytest.mark.asyncio
+async def test_unselected_broken_plugin_does_not_block_validation(tmp_path):
+    from test_multi_agent_api import host
+
+    home = tmp_path / "home"
+    root = home / "plugins" / "broken"
+    root.mkdir(parents=True)
+    (root / ".plugin.yaml").write_text("id: broken\nrequires: [missing-dependency]\n")
+    async with host(home) as client:
+        for enabled, valid in [(False, True), (True, False)]:
+            text = CONFIG + ("plugins: {enabled: [broken]}\n" if enabled else "")
+            response = await client.post("/api/v1/runtime/validate", json={"yaml": text})
+            assert response.json()["data"]["valid"] is valid
+            registered = await client.post(
+                "/api/v1/agents", content=text, headers={"content-type": "application/yaml"}
+            )
+            assert registered.status_code == (201 if valid else 422)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["missing-entry", "standard-entry", "missing-prompt", "valid-entry"]
+)
+async def test_preflight_matches_registration_static_checks(tmp_path, case, monkeypatch):
+    from test_multi_agent_api import host
+
+    home = tmp_path / "home"
+    root = home / "plugins" / "worker"
+    root.mkdir(parents=True)
+    (root / ".plugin.yaml").write_text(
+        "id: worker\nsubagents: [worker.yaml]\n"
+        + ("system_prompt_file: missing.md\n" if case == "missing-prompt" else "")
+    )
+    if case == "standard-entry":
+        child = "name: worker\ndescription: Test\nsystem_prompt_file: prompt.md\n"
+        (root / "prompt.md").write_text("Test")
+    else:
+        child = "kind: compiled\nname: worker\ndescription: Test\nentrypoint: worker.py:build\n"
+    (root / "worker.yaml").write_text(child)
+    # Registration defers factories; preflight must not even import the module.
+    (root / "worker.py").write_text(
+        "def build(params, services):\n    raise RuntimeError('must not run')\n"
+    )
+    entry = "missing" if case == "missing-entry" else "worker"
+    text = (
+        CONFIG
+        + f"agentId: example\nplugins: {{enabled: [worker]}}\ndataagent: {{entry: {entry}}}\n"
+    )
+    async with host(home) as client:
+        before = {p.relative_to(home) for p in home.rglob("*")}
+        from dataagent.extensions.loading import PythonLoader
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                PythonLoader,
+                "load",
+                lambda *a, **kw: pytest.fail("preflight imported plugin Python"),
+            )
+            result = await client.post("/api/v1/runtime/validate", json={"yaml": text})
+        valid = case == "valid-entry"
+        assert result.json()["data"]["valid"] is valid, result.text
+        assert {p.relative_to(home) for p in home.rglob("*")} == before
+        assert (await client.get("/api/v1/agents")).json()["data"]["agents"] == []
+        registered = await client.post(
+            "/api/v1/agents", content=text, headers={"content-type": "application/yaml"}
+        )
+        assert registered.status_code == (201 if valid else 422), registered.text
+
+
+@pytest.mark.asyncio
+async def test_plugin_upload_validation_is_read_only(tmp_path):
+    files = {
+        ".plugin.yaml": "id: upload-demo\nsystem_prompt_file: prompts/main.md\nsubagents: [subagents/helper.yaml]\ntools:\n  echo:\n    entrypoint: tools/echo.py:echo\n",
+        "prompts/main.md": "Main prompt",
+        "prompts/helper.md": "Helper prompt",
+        "subagents/helper.yaml": "name: helper\ndescription: Helper\nsystem_prompt_file: prompts/helper.md\n",
+        "tools/echo.py": "raise RuntimeError('must never execute during validation')\n",
+        "assets/picture.png": None,
+    }
+    app = create_runtime_app(host_home=tmp_path)
+    async with app.router.lifespan_context(app):
+        before = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+
+            async def validate(package):
+                response = await client.post(
+                    "/api/v1/runtime/validate-plugin", json={"files": package}
+                )
+                assert response.status_code == 200, response.text
+                return response.json()["data"]
+
+            valid = await validate(files)
+            assert valid["valid"], valid
+            assert valid["preview"] == {"id": "upload-demo", "tools": 1, "skills": 0}
+            for bad in (
+                {key: value for key, value in files.items() if key != "prompts/helper.md"},
+                {**files, ".plugin.yaml": "id: upload-demo\nunknown: true\n"},
+                {**files, "tools/echo.py": "def broken(:"},
+                {**files, "../escape.py": ""},
+                {**files, "nested/.plugin.yaml": "id: other"},
+                {**files, ".plugin.yaml": "id: duplicate\nid: duplicate"},
+            ):
+                result = await validate(bad)
+                assert result["valid"] is False, result
+        assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*")) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prompt,params,valid",
+    [
+        (None, {}, False),
+        ("  \n \n", {}, False),
+        ("Use ${params.language}.", {}, False),
+        ("Use ${params.language}.", {"language": "zh"}, True),
+        ("You are a helpful assistant.", {}, True),
+    ],
+)
+async def test_manifest_prompt_preflight_matches_registration(
+    tmp_path, monkeypatch, prompt, params, valid
+):
+    from test_multi_agent_api import host
+
+    from dataagent.extensions.loading import PythonLoader
+
+    home = tmp_path / "home"
+    root = home / "plugins" / "demo"
+    root.mkdir(parents=True)
+    (root / ".plugin.yaml").write_text("id: demo\nsystem_prompt_file: role.md\n")
+    if prompt is not None:
+        (root / "role.md").write_text(prompt)
+    text = (
+        CONFIG
+        + "plugins: "
+        + json.dumps({"enabled": ["demo"], "config": {"demo": params}})
+        + "\ndataagent: {entry: demo}\n"
+    )
+    async with host(home) as client:
+
+        def snapshot():
+            return {
+                str(p.relative_to(home)): p.read_bytes() if p.is_file() else None
+                for p in home.rglob("*")
+            }
+
+        before = snapshot()
+        with monkeypatch.context() as patch:
+
+            def forbidden(*args, **kwargs):
+                pytest.fail("preflight loaded plugin Python or constructed a model")
+
+            patch.setattr(PythonLoader, "load", forbidden)
+            patch.setattr("dataagent.assembly.context.build_model", forbidden)
+            response = await client.post("/api/v1/runtime/validate", json={"yaml": text})
+        assert response.status_code == 200
+        assert response.json()["data"]["valid"] is valid, response.text
+        assert snapshot() == before
+        assert (await client.get("/api/v1/agents")).json()["data"]["agents"] == []
+        registered = await client.post(
+            "/api/v1/agents", content=text, headers={"content-type": "application/yaml"}
+        )
+        assert registered.status_code == (201 if valid else 422), registered.text

@@ -385,6 +385,10 @@ def test_public_sdk_exports_only_the_high_level_path():
         "update_plugin_state",
     }
     assert set(dataagent.host.__all__) == {
+        "authoring_catalog",
+        "validate_authoring_config",
+        "validate_plugin_package",
+        "check_static_agent_configuration",
         "InstanceConfigError",
         "parse_instance_config",
         "host_home",

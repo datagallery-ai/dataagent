@@ -10,8 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from dataagent.bootstrap import extension_revision, refresh_extensions, server_listen
+from dataagent.bootstrap.authoring import (
+    authoring_catalog,
+    validate_authoring_config,
+    validate_plugin_package,
+)
 from dataagent.bootstrap.instance_config import (
     InstanceConfigError,
+    check_static_agent_configuration,
     parse_instance_config,
 )
 from dataagent.bootstrap.paths import (
@@ -49,6 +55,13 @@ def check_agent_configuration(runtime, *, semantic_client, mcp_tools=None):
     )
 
     declarations = check(runtime, semantic_client=semantic_client, mcp_tools=mcp_tools)
+    # Reuse this assembly's declarations; a second YAML read can observe a
+    # different file revision and violates the single-read assembly contract.
+    check_static_agent_configuration(
+        runtime,
+        plugins=declarations.plugins if declarations is not None else None,
+        subagents=declarations.subagents if declarations is not None else None,
+    )
     entry = runtime.plugin_entry
     if entry is not None and entry.kind == "manifest":
         try:
@@ -286,6 +299,10 @@ def build_extension_catalog(runtime, *, mcp_tools=None) -> ExtensionCatalog:
 
 
 __all__ = [
+    "authoring_catalog",
+    "validate_authoring_config",
+    "validate_plugin_package",
+    "check_static_agent_configuration",
     "InstanceConfigError",
     "parse_instance_config",
     "host_home",
