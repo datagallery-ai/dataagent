@@ -1584,3 +1584,23 @@ async def test_load_rejects_missing_or_changed_saved_identity(tmp_path):
         path.write_text(original)
         assert (await client.post("/api/v1/agents/worker/load")).status_code == 200
         assert (await client.post("/api/v1/agents/missing/load")).status_code == 404
+
+
+async def test_parallel_background_sessions_and_bindings_do_not_lock_database(tmp_path):
+    from test_api import sse, terminal
+
+    async with host(tmp_path / "home") as client:
+        assert (await register(client, "parallel")).status_code == 201
+        headers = {"X-Agent-Id": "parallel"}
+        bodies = [{**message(f"parallel-{i}"), "background": True} for i in range(12)]
+
+        async def run(body):
+            response = await client.post("/api/v1/runs", json=body, headers=headers)
+            assert response.status_code == 200, response.text
+            assert terminal(sse(response)) == ["RUN_FINISHED"]
+            detail = await client.get("/api/v1/runs/" + body["runId"], headers=headers)
+            assert detail.json()["data"]["status"] == "completed"
+            saved = await client.get("/api/v1/sessions/" + body["threadId"], headers=headers)
+            assert saved.json()["data"]["messages"][-1]["content"] == "plugin echo: hello"
+
+        await asyncio.wait_for(asyncio.gather(*(run(body) for body in bodies)), 30)

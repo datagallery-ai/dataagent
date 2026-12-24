@@ -10,6 +10,7 @@ import json
 import logging
 from collections import deque
 
+import anyio
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
@@ -24,6 +25,7 @@ class RunStreams:
         self.sessions = sessions
         self.tasks = set()
         self.admission = asyncio.Lock()
+        self._unpersisted = {}
 
     async def open(self):
         db = self.sessions.db
@@ -51,19 +53,44 @@ class RunStreams:
         row = dict(row)
         if row["owner"] != owner or row["agent"] != (agent or ""):
             raise HTTPException(404, "Run not found")
+        # A failed producer is never reported as running even if storage is
+        # still unavailable. Polling also retries persistence after recovery.
+        if run in self._unpersisted:
+            row["status"] = self._unpersisted[run]
+            try:
+                await self.persist_terminal(run, row["status"])
+            except Exception:
+                pass  # The producer logged the failure; retain the terminal state.
         return row
+
+    async def persist_terminal(self, run, status):
+        async with self.sessions.transaction() as db:
+            await db.execute("UPDATE browser_runs SET status=? WHERE id=?", (status, run))
+            # Cleanup may itself have failed. Repair only this turn, never a
+            # newer run or an already-settled checkpoint/status.
+            await db.execute(
+                "UPDATE sessions SET status=? WHERE status='running' AND last_run_id=? "
+                "AND (user_id,thread_id) IN "
+                "(SELECT owner,thread FROM browser_runs WHERE id=?)",
+                (status, run, run),
+            )
+            await db.execute(
+                "DELETE FROM browser_events WHERE run IN (SELECT id FROM browser_runs "
+                "WHERE status!='running' ORDER BY rowid DESC LIMIT -1 OFFSET ?)",
+                (MAX_FINISHED_RUNS,),
+            )
+        self._unpersisted.pop(run, None)
 
     @staticmethod
     def digest(body):
         return hashlib.sha256(body.model_dump_json(by_alias=True).encode()).hexdigest()
 
     async def start(self, body, owner, agent, events, release):
-        async with self.sessions._write_lock:
+        async with self.sessions.transaction():
             await self.sessions.db.execute(
                 "INSERT INTO browser_runs VALUES (?,?,?,?,?,?)",
                 (body.run_id, owner, agent or "", body.thread_id, self.digest(body), "running"),
             )
-            await self.sessions.db.commit()
         task = asyncio.create_task(self.produce(body.run_id, events, release))
         self.tasks.add(task)
         task.add_done_callback(self.finished)
@@ -87,14 +114,13 @@ class RunStreams:
                 while len(sizes) > 1 and (len(sizes) > MAX_EVENTS or total > MAX_REPLAY_BYTES):
                     _, expired = sizes.popleft()
                     total -= expired
-                async with self.sessions._write_lock:
+                async with self.sessions.transaction():
                     await self.sessions.db.execute(
                         "INSERT INTO browser_events VALUES (?,?,?)", (run, seq, data)
                     )
                     await self.sessions.db.execute(
                         "DELETE FROM browser_events WHERE run=? AND seq<=?", (run, sizes[0][0] - 1)
                     )
-                    await self.sessions.db.commit()
                 for line in data.splitlines():
                     if line.startswith("data:"):
                         event = json.loads(line[5:])
@@ -108,20 +134,23 @@ class RunStreams:
                                 else ("cancelled" if event.get("code") == "CANCELLED" else "error")
                             )
         finally:
-            try:
-                await events.aclose()
-            finally:
-                await release()
-            async with self.sessions._write_lock:
-                await self.sessions.db.execute(
-                    "UPDATE browser_runs SET status=? WHERE id=?", (status, run)
-                )
-                # Keep small idempotency tombstones, prune the expensive event bodies.
-                await self.sessions.db.execute(
-                    "DELETE FROM browser_events WHERE run IN (SELECT id FROM browser_runs WHERE status!='running' ORDER BY rowid DESC LIMIT -1 OFFSET ?)",
-                    (MAX_FINISHED_RUNS,),
-                )
-                await self.sessions.db.commit()
+            # Neither closing the generator nor releasing its session may skip
+            # terminalization. Shield cleanup from a disconnected/shutting-down
+            # host's cancellation scope, while still releasing the busy lock.
+            with anyio.CancelScope(shield=True):
+                try:
+                    try:
+                        await events.aclose()
+                    finally:
+                        await release()
+                finally:
+                    self._unpersisted[run] = status
+                    try:
+                        await self.persist_terminal(run, status)
+                    except Exception:
+                        logger.exception(
+                            "Could not persist terminal run status; retained in memory"
+                        )
 
     async def response(self, run, owner, agent, after=0):
         row = await self.row(run, owner, agent)
@@ -170,8 +199,8 @@ class RunStreams:
                             + json.dumps(
                                 {
                                     "type": "RUN_ERROR",
-                                    "code": "RUNTIME_RESTARTED",
-                                    "message": "Runtime stopped; reload the saved conversation",
+                                    "code": "RUN_INTERRUPTED",
+                                    "message": "Run interrupted; reload the saved conversation",
                                 }
                             )
                             + "\n\n"

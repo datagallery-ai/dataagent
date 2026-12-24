@@ -287,6 +287,127 @@ async def test_shutdown_marks_detached_run_interrupted_and_keeps_history(runtime
             "status"
         ] == "interrupted"
         replay = await client.get("/api/v1/runs/" + body["runId"] + "/events")
-        assert any(e.get("code") == "RUNTIME_RESTARTED" for e in sse(replay))
+        assert any(e.get("code") == "RUN_INTERRUPTED" for e in sse(replay))
         detail = (await client.get("/api/v1/sessions/thread-1")).json()["data"]
         assert detail["messages"][0]["content"] == "hello"
+
+
+async def test_failed_event_commit_and_cleanup_do_not_leave_running(runtime, monkeypatch):
+    import sqlite3
+
+    from dataagent.server.app import QueryInput
+
+    body = QueryInput(**query(background=True))
+    async with client_for(runtime, ScriptedModel(responses=[])) as (client, app):
+        streams = app.state.run_streams
+        sessions = streams.sessions
+        await sessions.start(runtime.paths.user_id, body.thread_id, body.run_id, "hello")
+        gate = asyncio.Event()
+        closed = asyncio.Event()
+        released = asyncio.Event()
+        commit = sessions.db.commit
+
+        async def broken_commit():
+            raise sqlite3.OperationalError("database is locked")
+
+        async def events():
+            try:
+                await gate.wait()
+                yield 'data: {"type":"RUN_STARTED"}\n\n'
+            finally:
+                closed.set()
+                raise RuntimeError("generator cleanup failed")
+
+        async def broken_release():
+            released.set()
+            raise RuntimeError("session cleanup failed")
+
+        await streams.start(body, runtime.paths.user_id, None, events(), broken_release)
+        task = next(iter(streams.tasks))
+        monkeypatch.setattr(sessions.db, "commit", broken_commit)
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
+        assert closed.is_set() and released.is_set()
+        assert not sessions.db.in_transaction
+        # Even while final persistence fails, HTTP polling/replay must terminate.
+        result = await client.get("/api/v1/runs/" + body.run_id)
+        assert result.json()["data"]["status"] == "interrupted"
+        response = await asyncio.wait_for(client.get("/api/v1/runs/" + body.run_id + "/events"), 2)
+        assert any(e.get("code") == "RUN_INTERRUPTED" for e in sse(response))
+        assert streams._unpersisted[body.run_id] == "interrupted"
+        monkeypatch.setattr(sessions.db, "commit", commit)
+        assert (await client.get("/api/v1/runs/" + body.run_id)).json()["data"][
+            "status"
+        ] == "interrupted"
+        assert not streams._unpersisted
+        assert (await sessions.get(runtime.paths.user_id, body.thread_id))[
+            "status"
+        ] == "interrupted"
+        async with sessions.db.execute("SELECT COUNT(*) FROM browser_events") as cursor:
+            assert (await cursor.fetchone())[0] == 0  # failed event was rolled back
+        await sessions.start(runtime.paths.user_id, body.thread_id, "next-run", "retry")
+        await sessions.finish(runtime.paths.user_id, body.thread_id, "completed")
+
+
+async def test_release_failure_still_persists_terminal_status(runtime):
+    from dataagent.server.app import QueryInput
+
+    body = QueryInput(**query(background=True))
+    async with client_for(runtime, ScriptedModel(responses=[])) as (client, app):
+        streams = app.state.run_streams
+
+        async def events():
+            yield 'data: {"type":"RUN_FINISHED"}\n\n'
+
+        async def broken_release():
+            raise RuntimeError("cleanup failed after completion")
+
+        await streams.start(body, runtime.paths.user_id, None, events(), broken_release)
+        await asyncio.wait_for(asyncio.gather(*streams.tasks, return_exceptions=True), 5)
+        assert (await client.get("/api/v1/runs/" + body.run_id)).json()["data"][
+            "status"
+        ] == "completed"
+        response = await client.get("/api/v1/runs/" + body.run_id + "/events")
+        assert terminal(sse(response)) == ["RUN_FINISHED"]
+
+
+async def test_session_writes_recover_after_real_external_lock_and_cancellation(tmp_path):
+    import sqlite3
+
+    import aiosqlite
+    import pytest
+
+    from dataagent.server.sessions import Sessions
+
+    async with Sessions(tmp_path / "sessions.sqlite") as sessions:
+        await sessions.start("owner", "thread", "run", "hello")
+        async with aiosqlite.connect(sessions.path) as other:
+            # A binding writer and active event readers can coexist in WAL mode.
+            async with other.execute("SELECT * FROM sessions") as reader:
+                await sessions.save_turn_origin("owner", "thread", "run", "message", "checkpoint")
+                assert await reader.fetchone()
+            await sessions.db.execute("PRAGMA busy_timeout=20")
+            await other.execute("BEGIN IMMEDIATE")
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                await sessions.finish("owner", "thread", "completed")
+            assert not sessions.db.in_transaction
+            await other.rollback()
+            await sessions.finish("owner", "thread", "completed")
+            assert (await sessions.get("owner", "thread"))["status"] == "completed"
+
+        entered = asyncio.Event()
+
+        async def cancelled_write():
+            async with sessions.transaction() as db:
+                await db.execute("UPDATE sessions SET title='not committed'")
+                entered.set()
+                await asyncio.Event().wait()
+
+        task = asyncio.create_task(cancelled_write())
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not sessions.db.in_transaction
+        assert (await sessions.get("owner", "thread"))["title"] == "hello"
+        await sessions.start("owner", "other", "run-2", "still writable")
