@@ -278,7 +278,8 @@ import { useSessionNotice } from "./components/chat/session-notice";
 import { SessionConversationScrollRestore } from "./components/chat/SessionConversationScrollRestore";
 import { SessionArtifactsRestore } from "./components/chat/SessionArtifactsRestore";
 import { CollaborationInterruptHandler } from "./components/chat/CollaborationInterruptHandler";
-import { HitlInteractionHandler, HitlQuestion, useHitlInteraction } from "./components/chat/HitlInteractionHandler";
+import { HitlInteractionHandler, HitlQuestion, HitlRunNotice, useHitlInteraction } from "./components/chat/HitlInteractionHandler";
+import { blocksNewMessages } from "../../lib/hitl-state";
 import { RestoredInterruptHandler } from "./components/chat/RestoredInterruptHandler";
 import { CollaborationPendingInterruptSlot } from "./components/chat/CollaborationPendingInterruptSlot";
 import { usePendingCollaborationInterrupt } from "./components/chat/pending-collaboration-interrupt";
@@ -446,14 +447,19 @@ function StableDataTaskChatInput({
   const bindings = useDataTaskChatInputBindings();
   const { agent } = useAgent({ agentId: bindings.agentId });
   const { copilotkit } = useCopilotKit();
-  const hitl = useHitlInteraction(bindings.agentId, bindings.activeThreadId);
-  const hasPendingInteraction = hitl.pending.length > 0;
   const activeThreadRef = useRef(bindings.activeThreadId);
   activeThreadRef.current = bindings.activeThreadId;
   const [queuedPrompts, setQueuedPrompts] = useState<QueuedChatPrompt[]>([]);
   const [draftText, setDraftText] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [remoteActiveRun, setRemoteActiveRun] = useState<SessionActiveRunDto | null>(null);
+  const { isThreadRestoring } = useConversationRestoreGate();
+  const restoring = isThreadRestoring(bindings.activeThreadId);
+  const hitl = useHitlInteraction(bindings.agentId, bindings.activeThreadId, restoring || !!remoteActiveRun);
+  const hasPendingInteraction = hitl.pending.length > 0;
+  const inputLocked = restoring || hitl.locked;
+  const hitlControls = hasPendingInteraction || inputLocked ? hitl.inputControls : undefined;
+  const inputText = hasPendingInteraction ? hitl.draft : draftText;
   const [sessionBusyDialog, setSessionBusyDialog] = useState<SessionBusyDialogState | null>(null);
   const [busyAction, setBusyAction] = useState<"idle" | "waiting" | "interrupting">("idle");
   const awaitingQueuedRunCompletionRef = useRef(false);
@@ -587,7 +593,7 @@ function StableDataTaskChatInput({
         // Ignore cancel failures; retry below if the lock is already gone.
       }
       setRemoteActiveRun(null);
-      if (pending && agent) {
+      if (pending && agent && !blocksNewMessages(activeThreadRef.current)) {
         // Message was already appended by the failed dispatch; only retry the run.
         agent.setState(buildAgentRunStatePatch(pending.forwardedProps, agent.state));
         void copilotkit
@@ -613,7 +619,7 @@ function StableDataTaskChatInput({
     }) => {
       const pending: PendingBusySubmit = { text, attachments, forwardedProps };
       invokeWithReportedError(() => {
-        if (!agent) return;
+        if (!agent || blocksNewMessages(bindings.activeThreadId)) return;
         lastSentTextRef.current = text;
         bindings.onUserMessageSubmitted(text);
         agent.setState(buildAgentRunStatePatch(forwardedProps, agent.state));
@@ -700,16 +706,10 @@ function StableDataTaskChatInput({
     queuedPrompts.length,
   ]);
 
-  const handleFeedbackAnswer = (value: string) => {
-    const threadId = bindings.activeThreadId;
-    void hitl.submitAnswer(value).then((submitted) => {
-      if (activeThreadRef.current === threadId) setDraftText(submitted ? "" : value);
-    });
-  };
-
   const handleSubmitMessage = (value: string) => {
+    if (inputLocked) return;
     if (hasPendingInteraction) {
-      handleFeedbackAnswer(value);
+      hitl.answer(value);
       return;
     }
     setDraftText("");
@@ -818,11 +818,16 @@ function StableDataTaskChatInput({
 
   const handleInputChange = useCallback(
     (value: string) => {
+      if (inputLocked) return;
+      if (hasPendingInteraction) {
+        hitl.setDraft(value);
+        return;
+      }
       setDraftText(value);
       if (submitError) setSubmitError(null);
       inputProps.onChange?.(value);
     },
-    [inputProps, submitError],
+    [inputLocked, hasPendingInteraction, hitl.setDraft, inputProps, submitError],
   );
   const handleStop = useMemo(
     () =>
@@ -837,7 +842,7 @@ function StableDataTaskChatInput({
     if (!agent || queuedPrompts.length === 0) {
       return;
     }
-    if (remoteActiveRun) {
+    if (remoteActiveRun || inputLocked || blocksNewMessages(bindings.activeThreadId)) {
       return;
     }
     const activeRun = resolveQueuedSubmitMode({
@@ -867,7 +872,7 @@ function StableDataTaskChatInput({
     setQueuedPrompts(next.queue);
     const runInput = queuedPromptToRunInput(next.prompt);
     dispatchRun(runInput);
-  }, [agent, bindings.liveRunStatus, dispatchRun, hasPendingInteraction, queuedPrompts, remoteActiveRun]);
+  }, [agent, bindings.activeThreadId, bindings.liveRunStatus, dispatchRun, hasPendingInteraction, inputLocked, queuedPrompts, remoteActiveRun]);
 
   const handleEditQueuedPrompt = useCallback((id: string, text: string) => {
     setQueuedPrompts((current) => editQueuedChatPrompt(current, id, text));
@@ -879,13 +884,14 @@ function StableDataTaskChatInput({
 
   const handleSendQueuedPromptNow = useCallback(
     (id: string) => {
+      if (inputLocked || hasPendingInteraction) return;
       setQueuedPrompts((current) => markQueuedChatPromptInterrupting(current, id));
       void performChatRunCancellation({
         onCancelRun: bindings.onCancelRun,
         onStopFrontend: inputProps.onStop,
       });
     },
-    [bindings.onCancelRun, inputProps.onStop],
+    [bindings.onCancelRun, inputProps.onStop, hasPendingInteraction, inputLocked],
   );
 
   const showStopControl = shouldShowRunningStopControl({
@@ -910,35 +916,27 @@ function StableDataTaskChatInput({
     <DataTaskChatInput
       {...inputProps}
       {...bindings}
-      value={draftText}
+      value={inputText}
       attachmentsApi={attachmentsApi}
       onChange={handleInputChange}
       onSubmitMessage={handleSubmitMessage}
       onStop={handleStop}
-      isRunning={hasPendingInteraction ? false : showStopControl}
-      textArea={hasPendingInteraction ? {
+      isRunning={hitlControls?.isRunning ?? showStopControl}
+      textArea={hitlControls ? {
         ...(typeof inputProps.textArea === "object" ? inputProps.textArea : {}),
-        placeholder: t("chatInput.feedbackPlaceholder"),
-        "aria-label": t("chatInput.feedbackSend"),
-        disabled: hitl.disabled,
+        ...hitlControls.textArea,
       } : inputProps.textArea}
-      sendButton={hasPendingInteraction ? {
-        disabled: hitl.disabled || !draftText.trim(),
-        "aria-label": t("chatInput.feedbackSend"),
-      } : inputProps.sendButton}
-      interactionSlot={hitl.current ? <HitlQuestion
-        interaction={hitl.current}
-        pendingCount={hitl.pending.length}
-        disabled={hitl.disabled}
-        error={hitl.error}
-        onAnswer={handleFeedbackAnswer}
-      /> : null}
+      sendButton={hitlControls ? hitlControls.sendButton : inputProps.sendButton}
+      interactionSlot={<>
+        {hitl.current ? <HitlQuestion hitl={hitl} /> : null}
+        <HitlRunNotice hitl={hitl} onNewSession={bindings.onNewSession} />
+      </>}
       queuedPrompts={queuedPrompts}
       onEditQueuedPrompt={handleEditQueuedPrompt}
       onDeleteQueuedPrompt={handleDeleteQueuedPrompt}
-      onSendQueuedPromptNow={handleSendQueuedPromptNow}
+      onSendQueuedPromptNow={inputLocked || hasPendingInteraction ? undefined : handleSendQueuedPromptNow}
       submitError={
-        (submitError ?? bindings.liveRunErrorMessage)
+        !hitl.resumeError && (submitError ?? bindings.liveRunErrorMessage)
           ? formatRunErrorMessage(submitError ?? bindings.liveRunErrorMessage ?? undefined, t)
           : null
       }
@@ -2052,6 +2050,7 @@ function DataTaskWorkspace({
       chatColumnWidth,
       agentId: activeAgentId,
       activeThreadId: activeThreadId ?? null,
+      onNewSession: createSession,
       capabilitiesReady,
       onUserMessageSubmitted: handleUserMessageSubmitted,
       liveRunStatus: liveRun.runStatus,
@@ -2070,6 +2069,7 @@ function DataTaskWorkspace({
       activeThreadId,
       capabilitiesReady,
       draftPromptRequest,
+      createSession,
       consumeDraftPromptRequest,
       handleUserMessageSubmitted,
       cancelCurrentRun,
@@ -3215,7 +3215,7 @@ function StepUserMessage(props: CopilotChatUserMessageProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(content);
   const [busy, setBusy] = useState(false);
-  const canRewrite = Boolean(branchState);
+  const canRewrite = Boolean(branchState) && !blocksNewMessages(chatConfig?.threadId);
 
   useEffect(() => {
     if (!editing) {
@@ -3225,7 +3225,7 @@ function StepUserMessage(props: CopilotChatUserMessageProps) {
 
   const submitRewrite = async () => {
     const text = draft.trim();
-    if (!text || !branchState) {
+    if (!text || !branchState || blocksNewMessages(chatConfig?.threadId)) {
       setEditing(false);
       return;
     }
@@ -3248,6 +3248,7 @@ function StepUserMessage(props: CopilotChatUserMessageProps) {
         if (!idle) {
           throw new Error("Could not stop the current run before rewriting.");
         }
+        if (blocksNewMessages(chatConfig?.threadId)) return;
         const currentMessages = agent.messages ?? [];
         const index = currentMessages.findIndex((message) => message.id === props.message.id);
         agent.setMessages(index >= 0 ? currentMessages.slice(0, index) : []);
@@ -7585,6 +7586,7 @@ function PendingBranchRunDispatcher({
       return;
     }
     const timeout = window.setTimeout(() => {
+      if (blocksNewMessages(chatConfig?.threadId)) return;
       const forwardedProps = getRunForwardedProps();
       onUserMessageSubmitted(pending.text);
       agent.setState(buildAgentRunStatePatch(forwardedProps, agent.state));
@@ -7658,6 +7660,7 @@ function SessionChatRuntime({
       <SessionConversationRestore
         agentId={agentId}
         capabilitiesReady={capabilitiesReady}
+        isActive={isActive}
       />
       {isActive ? <SessionConversationScrollRestore agentId={agentId} /> : null}
       {isActive ? (

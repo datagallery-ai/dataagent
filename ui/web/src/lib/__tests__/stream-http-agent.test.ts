@@ -35,12 +35,26 @@ describe("StreamHttpAgent", () => {
     } });
     const events = await firstValueFrom(agent.run({
       threadId: "thread-1", runId: "run-1", messages: [], tools: [], context: [], state: {},
-      forwardedProps: { hitlAnswers: { first: "user_id" } },
+      forwardedProps: { hitlAnswers: { first: "user_id", second: "前者 " }, hitlSubmissionId: "local-id" },
     }).pipe(toArray()));
     expect(body).toEqual({ threadId: "thread-1", runId: "run-1", messages: [],
-      answers: { first: "user_id" }, tools: [], context: [], state: {}, forwardedProps: {} });
+      answers: { first: "user_id", second: "前者 " }, tools: [], context: [], state: {}, forwardedProps: {} });
     expect(events[1]).toMatchObject({ name: "human_feedback", value: pending });
     expect(events.at(-1)).toMatchObject({ metadata: { status: "waiting_for_input" } });
+  });
+  it("preserves a policy conflict from the HTTP error envelope", async () => {
+    const agent = new StreamHttpAgent({
+      fetch: async () => Response.json({
+        success: false,
+        error: { code: "HITL_POLICY_INCOMPATIBLE", message: "Policy changed" },
+      }, { status: 409 }),
+    });
+    await expect(firstValueFrom(agent.run({
+      threadId: "thread-1", runId: "run-1", messages: [], tools: [], context: [], state: {},
+      forwardedProps: { hitlAnswers: { first: "user_id" } },
+    }))).rejects.toMatchObject({
+      status: 409, code: "HITL_POLICY_INCOMPATIBLE", message: "HTTP 409: Policy changed",
+    });
   });
   it("posts one user message and rewrites child progress for the old client", async () => {
     let captured: { url: string; body: unknown; accept: string | null } | undefined;

@@ -48,6 +48,7 @@ export type DataTaskChatInputBindings = {
   chatColumnWidth: number;
   agentId: string;
   activeThreadId: string | null;
+  onNewSession: () => void;
   capabilitiesReady: boolean;
   onUserMessageSubmitted: (text: string) => void;
   liveRunStatus: LiveRunStatus;

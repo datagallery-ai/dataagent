@@ -7,6 +7,8 @@ export type ApiErrorCode =
   | "DATASOURCE_TEST_FAILED"
   | "EMAIL_NOT_VERIFIED"
   | "FORBIDDEN"
+  | "HITL_CHECKPOINT_INCOMPATIBLE"
+  | "HITL_POLICY_INCOMPATIBLE"
   | "INTERNAL_ERROR"
   | "JOB_NOT_FOUND"
   | "METHOD_NOT_ALLOWED"
@@ -528,6 +530,11 @@ export type PendingInteraction = {
   validationError?: string;
 };
 
+export type HitlResumeError = {
+  code: "HITL_POLICY_INCOMPATIBLE" | "HITL_CHECKPOINT_INCOMPATIBLE";
+  message: string;
+};
+
 /** Same document as `GET /sessions/{threadId}`. */
 export type NativeSessionDetail = {
   threadId: string;
@@ -539,6 +546,7 @@ export type NativeSessionDetail = {
   messages: Array<{ id?: string; role?: string; content?: unknown }>;
   notice: string | null;
   pendingInteractions?: PendingInteraction[];
+  resumeError?: HitlResumeError;
 };
 
 export type SessionConversationDto = {

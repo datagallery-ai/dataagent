@@ -178,6 +178,7 @@ export type LiveRun = {
   artifacts: DataArtifact[];
   audits: LiveAudit[];
   runStatus: LiveRunStatus;
+  waitingForInput?: boolean;
   errorMessage?: string;
   toolCalls: LiveToolCallRecord[];
   runStartedAt?: number;
@@ -401,6 +402,7 @@ export function reduceLiveRunEvent(state: LiveRun, event: AgUiLikeEvent): LiveRu
           ...state,
           ...(runId ? { runId } : {}),
           runStatus: "running",
+          waitingForInput: undefined,
           errorMessage: undefined,
         };
       }
@@ -429,7 +431,7 @@ export function reduceLiveRunEvent(state: LiveRun, event: AgUiLikeEvent): LiveRu
       };
     case "RUN_FINISHED":
       if ((event.metadata as Record<string, unknown> | undefined)?.status === "waiting_for_input") {
-        return { ...state, runStatus: "suspended", runFinishedAt: Date.now() };
+        return { ...state, runStatus: "suspended", waitingForInput: true, runFinishedAt: Date.now() };
       }
       if (state.runStatus === "completed" || state.runStatus === "canceled") {
         // STATE_DELTA may mark the run completed before RUN_FINISHED; still finalize
@@ -518,7 +520,7 @@ function downgradeCompletedRunIfToolFailed(state: LiveRun): LiveRun {
   return { ...state, runStatus: "failed" };
 }
 
-function applyTerminalRunStatus(
+export function applyTerminalRunStatus(
   state: LiveRun,
   runStatus: LiveRunStatus,
   extra: Partial<LiveRun> = {},

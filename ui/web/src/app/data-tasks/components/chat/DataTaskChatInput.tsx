@@ -513,13 +513,13 @@ function DataTaskChatInputLayout({
   );
 }
 
-function QueuedPromptStrip({
+export function QueuedPromptStrip({
   prompts,
   onEdit,
   onDelete,
   onSendNow,
 }: {
-  prompts: QueuedChatPrompt[];
+  prompts: Pick<QueuedChatPrompt, "id" | "text" | "attachments" | "status">[];
   onEdit?: (id: string, text: string) => void;
   onDelete?: (id: string) => void;
   onSendNow?: (id: string) => void;
@@ -622,7 +622,7 @@ function QueuedPromptStrip({
                   type="button"
                   title={t("chatInput.sendNow")}
                   aria-label={t("chatInput.sendQueuedNow")}
-                  disabled={isInterrupting}
+                  disabled={isInterrupting || !onSendNow}
                   onClick={() => onSendNow?.(prompt.id)}
                   className="grid h-6 w-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted transition-colors hover:bg-surface hover:text-primary disabled:cursor-default disabled:opacity-50"
                 >
