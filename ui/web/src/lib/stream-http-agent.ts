@@ -10,7 +10,7 @@ import { Observable } from "rxjs";
 import { reportClientError } from "./client-errors";
 import {
   STREAM_RUNTIME_PATH,
-  formatStreamHttpError,
+  StreamHttpError,
   sseData,
   takeClientEvents,
   takeSseFrames,
@@ -68,7 +68,7 @@ export class StreamHttpAgent extends HttpAgent {
           const response = await this.fetch(this.url, { ...init, signal: controller.signal });
           requestId = response.headers.get("x-request-id") ?? undefined;
           if (!response.ok) {
-            throw new Error(formatStreamHttpError(response.status, await response.text()));
+            throw new StreamHttpError(response.status, await response.text());
           }
           const contentType = response.headers.get("content-type") ?? "";
           if (!response.body || !contentType.includes("text/event-stream")) {

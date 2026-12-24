@@ -45,20 +45,26 @@ export function isParentStreamEvent(value: unknown): boolean {
   return typeof event.subagentRunId !== "string" || event.subagentRunId.length === 0;
 }
 
-export function formatStreamHttpError(status: number, body: string): string {
-  let detail = body.trim();
-  if (detail) {
+export class StreamHttpError extends Error {
+  readonly code?: string;
+
+  constructor(readonly status: number, body: string) {
+    let detail = body.trim();
+    let code: string | undefined;
     try {
-      const parsed = JSON.parse(detail) as { error?: { message?: unknown } };
-      const message = parsed.error?.message;
+      const parsed = JSON.parse(detail) as { error?: { message?: unknown; code?: unknown } } | null;
+      const message = parsed?.error?.message;
       if (typeof message === "string" && message.trim()) {
         detail = message.trim();
       }
+      if (typeof parsed?.error?.code === "string") code = parsed.error.code;
     } catch {
       // Keep the raw body when it is not a JSON error envelope.
     }
+    super(detail ? `HTTP ${status}: ${detail}` : `HTTP ${status}`);
+    this.name = "StreamHttpError";
+    this.code = code;
   }
-  return detail ? `HTTP ${status}: ${detail}` : `HTTP ${status}`;
 }
 
 export function takeSseFrames(buffer: string): { frames: string[]; rest: string } {

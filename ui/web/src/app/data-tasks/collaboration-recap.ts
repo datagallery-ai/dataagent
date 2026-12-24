@@ -74,7 +74,7 @@ export function reconcileSuspendedLiveRunState(
     return liveRun;
   }
   // Native HITL may pause in middleware without a collaboration tool call.
-  if (hasPendingInteraction) {
+  if (liveRun.waitingForInput || hasPendingInteraction) {
     return liveRun;
   }
   // HITL suspend can arrive before TOOL_CALL_* events land in LiveRun.

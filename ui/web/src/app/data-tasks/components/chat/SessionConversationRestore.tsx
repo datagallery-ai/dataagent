@@ -23,21 +23,24 @@ import {
   useLiveRunSetters,
 } from "../../use-data-gallery-run";
 import { clearConversationBranchSnapshot } from "../../conversation-branch-store";
-import { setHitlPending } from "../../../../lib/hitl-state";
+import { applyTerminalRunStatus } from "../../live-run-state";
+import { applyHitlSession, blocksNewMessages, getHitlState, setHitlPhase } from "../../../../lib/hitl-state";
 import { setSessionNotice } from "./session-notice";
 
 export function SessionConversationRestore({
   agentId,
   capabilitiesReady,
+  isActive,
 }: {
   agentId: string;
   capabilitiesReady: boolean;
+  isActive: boolean;
 }) {
   const chatConfig = useCopilotChatConfiguration();
   const threadId = chatConfig?.threadId;
   const { agent } = useAgent({ agentId });
   const { liveRun } = useLiveRun(threadId);
-  const { setLiveRunForThread } = useLiveRunSetters();
+  const { setLiveRunForThread, syncRunningThreadStatus } = useLiveRunSetters();
   const { setThreadRestoring, markThreadRestored } = useConversationRestoreGate();
   const fetchGenerationRef = useRef(0);
   const prevThreadIdRef = useRef<string | undefined>(undefined);
@@ -46,7 +49,7 @@ export function SessionConversationRestore({
   agentRef.current = agent;
   const restoreRunActive = isConversationRestoreRunActive({
     agentIsRunning: Boolean(agent.isRunning),
-    liveRunStatus: liveRun.runStatus,
+    liveRunStatus: liveRun.waitingForInput && liveRun.runStatus === "suspended" ? "idle" : liveRun.runStatus,
   });
 
   useLayoutEffect(() => {
@@ -112,6 +115,7 @@ export function SessionConversationRestore({
     const generation = fetchGenerationRef.current + 1;
     fetchGenerationRef.current = generation;
     let cancelled = false;
+    const hitlRevision = getHitlState(threadId).revision;
 
     void (async () => {
       try {
@@ -119,8 +123,25 @@ export function SessionConversationRestore({
         if (cancelled || fetchGenerationRef.current !== generation || agentRef.current.isRunning) {
           return;
         }
-        setSessionNotice(threadId, session.notice);
-        setHitlPending(threadId, session.pendingInteractions ?? []);
+        const hitl = getHitlState(threadId);
+        if (hitl.revision !== hitlRevision || hitl.phase === "submitting" || hitl.phase === "resuming") {
+          return;
+        }
+        applyHitlSession(threadId, session, hitlRevision);
+        const blocked = getHitlState(threadId).resumeError;
+        setSessionNotice(threadId, blocked ? null : session.notice);
+        // Another window can finish a paused run while we keep the local transcript.
+        const completed = session.status === "completed" && !blocksNewMessages(threadId);
+        if (blocked || completed) {
+          const status = blocked ? "canceled" : "completed";
+          setLiveRunForThread(threadId, (current) => {
+            const waiting = current.runStatus === "suspended" && current.waitingForInput;
+            return blocked || waiting
+              ? applyTerminalRunStatus(current, status, { waitingForInput: undefined })
+              : current;
+          });
+          syncRunningThreadStatus(threadId, status);
+        }
 
         const currentAgent = agentRef.current;
         if (
@@ -146,6 +167,13 @@ export function SessionConversationRestore({
           }
         }
       } catch (error) {
+        if (cancelled || fetchGenerationRef.current !== generation || agentRef.current.isRunning) {
+          return;
+        }
+        const hitl = getHitlState(threadId);
+        if (hitl.revision === hitlRevision && hitl.pending.length && hitl.phase === "ready") {
+          setHitlPhase(threadId, "unsynced");
+        }
         if (isIgnorableConversationRestoreError(error)) {
           setSessionNotice(threadId, null);
           return;
@@ -169,9 +197,12 @@ export function SessionConversationRestore({
     };
   }, [
     capabilitiesReady,
+    isActive,
     markThreadRestored,
     restoreRunActive,
+    setLiveRunForThread,
     setThreadRestoring,
+    syncRunningThreadStatus,
     threadId,
   ]);
 
