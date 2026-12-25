@@ -15,6 +15,7 @@ import aiosqlite
 import anyio
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 
+from dataagent.bootstrap.paths import async_sqlite_write_lock
 from dataagent.host import (
     AGENT_ID_PATTERN,
     InstanceConfigError,
@@ -77,11 +78,12 @@ class ActiveInstance:
 
 
 class Instances:
-    def __init__(self, home, user_id, env_file, db, resources, model):
+    def __init__(self, home, user_id, env_file, db, database, resources, model):
         self.home = home
         self.user_id = user_id
         self.env_file = env_file
         self.db = db
+        self.database = database
         self.resources = resources
         self.model = model
         self.active: dict[str, ActiveInstance] = {}
@@ -197,12 +199,13 @@ class Instances:
 
     async def _mark_deleted(self, agent_id):
         try:
-            async with self.db.execute(
-                "UPDATE agent_instances SET deleted_at=? WHERE agent_id=? AND deleted_at IS NULL",
-                (datetime.now(UTC).isoformat(), agent_id),
-            ) as cursor:
-                if not cursor.rowcount:
-                    raise HTTPException(404, "Agent instance not found")
+            async with async_sqlite_write_lock(self.database):
+                async with self.db.execute(
+                    "UPDATE agent_instances SET deleted_at=? WHERE agent_id=? AND deleted_at IS NULL",
+                    (datetime.now(UTC).isoformat(), agent_id),
+                ) as cursor:
+                    if not cursor.rowcount:
+                        raise HTTPException(404, "Agent instance not found")
         except (aiosqlite.Error, ValueError):
             raise HTTPException(500, "Could not delete the agent instance") from None
 
@@ -270,10 +273,11 @@ class Instances:
                 )
                 if body is not None:
                     await asyncio.to_thread(_save_config, instance_dir / "config.yaml", body)
-                    await self.db.execute(
-                        "INSERT INTO agent_instances(agent_id, digest, plugin_id) VALUES (?, ?, ?)",
-                        (agent_id, digest, plugin_id),
-                    )
+                    async with async_sqlite_write_lock(self.database):
+                        await self.db.execute(
+                            "INSERT INTO agent_instances(agent_id, digest, plugin_id) VALUES (?, ?, ?)",
+                            (agent_id, digest, plugin_id),
+                        )
                 self.publish(agent_id, agents, candidate.pop_all())
         except BaseException as exc:
             if created:
@@ -313,7 +317,7 @@ async def instance_lifespan(app, home, user_id, env_file, model, *, home_locked=
                 await db.execute("ALTER TABLE agent_instances ADD COLUMN plugin_id TEXT")
             if "deleted_at" not in columns:
                 await db.execute("ALTER TABLE agent_instances ADD COLUMN deleted_at TEXT")
-            instances = Instances(home, user_id, env_file, db, resources, model)
+            instances = Instances(home, user_id, env_file, db, path, resources, model)
             app.state.sessions = sessions
             app.state.instances = instances
             try:

@@ -6,12 +6,14 @@ when a host opens one. Resource discovery belongs to discovery; workspace select
 belongs to startup, and model file permissions belong to extensions.filesystem_backend.
 """
 
+import asyncio
 import json
 import os
 import re
 import sqlite3
 import sys
-from contextlib import closing, nullcontext
+import threading
+from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from importlib.resources import files
 from pathlib import Path
@@ -20,6 +22,39 @@ from dataagent.config.declarations import OPAQUE_ID_PATTERN
 
 TEMPLATES = (("config.yaml", "config.yaml"), (".env", "env.example"))
 _OPAQUE_ID = re.compile(OPAQUE_ID_PATTERN)
+_SQLITE_WRITE_LOCKS: dict[Path, threading.Lock] = {}
+_SQLITE_WRITE_LOCKS_GUARD = threading.Lock()
+
+
+def _sqlite_write_lock(database: Path) -> threading.Lock:
+    path = database.resolve()
+    with _SQLITE_WRITE_LOCKS_GUARD:
+        return _SQLITE_WRITE_LOCKS.setdefault(path, threading.Lock())
+
+
+@contextmanager
+def sqlite_write_lock(database: Path):
+    """Coordinate all in-process writers that share a SQLite file."""
+    lock = _sqlite_write_lock(database)
+    with lock:
+        yield
+
+
+@asynccontextmanager
+async def async_sqlite_write_lock(database: Path):
+    """Acquire the same SQLite writer lock without blocking the event loop."""
+    lock = _sqlite_write_lock(database)
+    acquisition = asyncio.create_task(asyncio.to_thread(lock.acquire))
+    try:
+        await asyncio.shield(acquisition)
+    except asyncio.CancelledError:
+        await acquisition
+        lock.release()
+        raise
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def opaque_id(value: str, label: str) -> str:
@@ -425,66 +460,73 @@ def _write_session_binding(
         raise ValueError("Session binding does not match this user")
     database = _binding_db(session.root, session.host_home, session.agent_id)
     ensure_private_dir(database.parent)
-    with closing(sqlite3.connect(database, timeout=5)) as connection, connection:
-        connection.execute("BEGIN IMMEDIATE")
-        extra = "agent_id TEXT NOT NULL, UNIQUE(thread_id)," if session.agent_id else ""
-        connection.execute(f"""
-            CREATE TABLE IF NOT EXISTS session_bindings (
-                user_id TEXT NOT NULL, thread_id TEXT NOT NULL,
-                output_dir TEXT NOT NULL UNIQUE, workspaces TEXT NOT NULL,
-                {extra} PRIMARY KEY (user_id, thread_id)
+    # First turns from different Agent instances can bind output directories
+    # concurrently. Other Runtime connections also write the shared session DB,
+    # so wait for their short transactions instead of failing at SQLite's
+    # default five-second lock window.
+    with sqlite_write_lock(database):
+        with closing(sqlite3.connect(database, timeout=30)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            extra = "agent_id TEXT NOT NULL, UNIQUE(thread_id)," if session.agent_id else ""
+            connection.execute(f"""
+                CREATE TABLE IF NOT EXISTS session_bindings (
+                    user_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+                    output_dir TEXT NOT NULL UNIQUE, workspaces TEXT NOT NULL,
+                    {extra} PRIMARY KEY (user_id, thread_id)
+                )
+            """)
+            # Resolve again under the write lock, including aliases in stored paths.
+            session = replace(session, outputs=output_directory(session.outputs))
+            existing = find_session_binding(
+                session.root,
+                _connection=connection,
+                host_home=session.host_home,
+                agent_id=session.agent_id,
             )
-        """)
-        # Resolve again under the write lock, including aliases in stored paths.
-        session = replace(session, outputs=output_directory(session.outputs))
-        existing = find_session_binding(
-            session.root,
-            _connection=connection,
-            host_home=session.host_home,
-            agent_id=session.agent_id,
-        )
-        if existing:
-            if path_key(existing.outputs) != path_key(session.outputs):
-                raise ValueError("Session is already bound to a different output directory")
-            workspaces = existing.workspaces
-        validate_outputs(session, workspaces)
-        for owner_user, owner_thread, output in connection.execute(
-            "SELECT user_id, thread_id, output_dir FROM session_bindings"
-        ):
-            if (owner_user, owner_thread) != (user_id, thread_id) and paths_overlap(
-                session.outputs, Path(output)
+            if existing:
+                if path_key(existing.outputs) != path_key(session.outputs):
+                    raise ValueError("Session is already bound to a different output directory")
+                workspaces = existing.workspaces
+            validate_outputs(session, workspaces)
+            for owner_user, owner_thread, output in connection.execute(
+                "SELECT user_id, thread_id, output_dir FROM session_bindings"
             ):
-                raise ValueError(f"Output directory is used by session {owner_user}/{owner_thread}")
-        if (
-            not existing
-            and not adopt
-            and session.outputs.exists()
-            and any(
-                item.name != "artifacts" or not item.is_dir() or any(item.iterdir())
-                for item in session.outputs.iterdir()
+                if (owner_user, owner_thread) != (user_id, thread_id) and paths_overlap(
+                    session.outputs, Path(output)
+                ):
+                    raise ValueError(
+                        f"Output directory is used by session {owner_user}/{owner_thread}"
+                    )
+            if (
+                not existing
+                and not adopt
+                and session.outputs.exists()
+                and any(
+                    item.name != "artifacts" or not item.is_dir() or any(item.iterdir())
+                    for item in session.outputs.iterdir()
+                )
+            ):
+                raise ValueError(
+                    f"Output directory {session.outputs} already contains files that no session "
+                    "owns. Pass it explicitly as the SDK output_dir to adopt it, or empty it."
+                )
+            ensure_session(instance_home, session)
+            columns = "user_id, thread_id, output_dir, workspaces"
+            values = (
+                user_id,
+                thread_id,
+                str(session.outputs),
+                json.dumps([{"name": item.name, "path": str(item.path)} for item in workspaces]),
             )
-        ):
-            raise ValueError(
-                f"Output directory {session.outputs} already contains files that no session owns. "
-                "Pass it explicitly as the SDK output_dir to adopt it, or empty it."
+            if session.agent_id is not None:
+                columns += ", agent_id"
+                values += (session.agent_id,)
+            placeholders = ", ".join("?" for _ in values)
+            connection.execute(
+                f"INSERT INTO session_bindings ({columns}) VALUES ({placeholders}) "
+                "ON CONFLICT(user_id, thread_id) DO NOTHING",
+                values,
             )
-        ensure_session(instance_home, session)
-        columns = "user_id, thread_id, output_dir, workspaces"
-        values = (
-            user_id,
-            thread_id,
-            str(session.outputs),
-            json.dumps([{"name": item.name, "path": str(item.path)} for item in workspaces]),
-        )
-        if session.agent_id is not None:
-            columns += ", agent_id"
-            values += (session.agent_id,)
-        placeholders = ", ".join("?" for _ in values)
-        connection.execute(
-            f"INSERT INTO session_bindings ({columns}) VALUES ({placeholders}) "
-            "ON CONFLICT(user_id, thread_id) DO NOTHING",
-            values,
-        )
 
 
 def read_session_binding(session: SessionPaths, *, check_inputs: bool = True) -> SessionBinding:

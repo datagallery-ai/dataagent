@@ -1,11 +1,8 @@
 """A small durable session index. Conversation state belongs to LangGraph."""
 
-import asyncio
 import os
 import sqlite3
 import sys
-import threading
-import weakref
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,29 +11,8 @@ import aiosqlite
 import anyio
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
+from dataagent.bootstrap.paths import async_sqlite_write_lock
 from dataagent.host import checkpoint_messages, instance_checkpoint_path
-
-_SESSION_WRITE_LOCKS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-_SESSION_WRITE_LOCKS_GUARD = threading.Lock()
-
-
-def _session_write_lock(path: Path) -> asyncio.Lock:
-    """Serialize session-index writers across connections to the same database.
-
-    Multi-Agent Runtime opens more than one ``Sessions`` connection for a Home.
-    An instance-local lock leaves those connections competing for SQLite's one
-    writer slot, so share the lock by event loop and resolved database path.
-    """
-    loop = asyncio.get_running_loop()
-    key = path.resolve()
-    with _SESSION_WRITE_LOCKS_GUARD:
-        locks = _SESSION_WRITE_LOCKS.setdefault(loop, {})
-        lock = locks.get(key)
-        if lock is None:
-            lock = asyncio.Lock()
-            locks[key] = lock
-        return lock
-
 
 if sys.platform == "win32":
     import msvcrt
@@ -135,10 +111,8 @@ class Sessions:
     def __init__(self, path: Path, *, multi_agent: bool = False):
         self.multi_agent = multi_agent
         self.path = path
-        self._write_lock = None
 
     async def __aenter__(self):
-        self._write_lock = _session_write_lock(self.path)
         self.db = await aiosqlite.connect(self.path)
         self.db.row_factory = aiosqlite.Row
         try:
@@ -191,7 +165,7 @@ class Sessions:
         this database through a separate connection. A deferred read transaction
         cannot safely upgrade after that connection has committed.
         """
-        async with self._write_lock:
+        async with async_sqlite_write_lock(self.path):
             try:
                 await self.db.execute("BEGIN IMMEDIATE")
                 yield self.db

@@ -193,6 +193,17 @@ class RunStreams:
                     yield f"id: {seq}\n{data}"
                 row = await self.row(run, owner, agent)
                 if not rows and row["status"] != "running":
+                    # The terminal event and status are committed in order, but
+                    # this poll can read the event table just before that commit
+                    # and the status just after it. Re-read once after observing
+                    # the terminal status so the final event is not skipped.
+                    async with self.sessions.db.execute(
+                        "SELECT seq,data FROM browser_events WHERE run=? AND seq>? ORDER BY seq LIMIT 128",
+                        (run, cursor),
+                    ) as cur:
+                        terminal_rows = await cur.fetchall()
+                    if terminal_rows:
+                        continue
                     if row["status"] == "interrupted":
                         yield (
                             "data: "
