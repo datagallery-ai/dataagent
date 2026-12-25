@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1280" viewBox="0 0 1800 1280" role="img" aria-labelledby="title desc"><title id="title">DataGallery 系统上下文与能力分层图</title><desc id="desc">基于最新上下文与组件架构整理：统一 API、DataAgent、非结构化数据分析、本体语义引擎、评测自演进、系统管理与存储服务。框内为系统能力，框外为用户角色。层级表示能力组织，非部署拓扑。</desc><defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10" fill="none" stroke="#7c91ab" stroke-width="1.5"/></marker></defs><style>text{font-family:'Noto Sans CJK SC','Microsoft YaHei',sans-serif;fill:#20334c} .title{font-size:34px;font-weight:700}.section{font-size:24px;font-weight:700}.body{font-size:19px}.small{font-size:16px;fill:#61738a}.label{font-size:20px;font-weight:600}</style>
+<rect x="0" y="0" width="1800" height="1280" rx="0" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.5"/>
+<text x="46" y="57" class="title" text-anchor="start">DataGallery 系统上下文与能力分层图</text>
+<text x="48" y="88" class="body" text-anchor="start" style="fill:#61738a">统一接入 · 插件化智能体 · 知识与本体语义 · 评测自演进</text>
+<text x="1752" y="58" class="small" text-anchor="end">架构总览</text>
+<rect x="48" y="118" width="274" height="81" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="185.0" y="149" class="body" text-anchor="middle">知识构建工程师</text>
+<text x="185.0" y="177" class="small" text-anchor="middle">知识化任务启动与管理</text>
+<rect x="334" y="118" width="274" height="81" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="471.0" y="149" class="body" text-anchor="middle">本体语义工程师</text>
+<text x="471.0" y="177" class="small" text-anchor="middle">语义导入 / 建模 / 实例化</text>
+<rect x="620" y="118" width="274" height="81" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="757.0" y="149" class="body" text-anchor="middle">业务 / 数据分析师</text>
+<text x="757.0" y="177" class="small" text-anchor="middle">数据查询与分析</text>
+<rect x="906" y="118" width="274" height="81" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="1043.0" y="149" class="body" text-anchor="middle">企业 Agents 应用</text>
+<text x="1043.0" y="177" class="small" text-anchor="middle">REST / A2A 查询分析</text>
+<rect x="1192" y="118" width="274" height="81" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="1329.0" y="149" class="body" text-anchor="middle">系统评测工程师</text>
+<text x="1329.0" y="177" class="small" text-anchor="middle">评测与自演进任务管理</text>
+<rect x="1478" y="118" width="274" height="81" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="1615.0" y="149" class="body" text-anchor="middle">系统管理运维人员</text>
+<text x="1615.0" y="177" class="small" text-anchor="middle">部署、配置与运行维护</text>
+<rect x="30" y="229" width="1740" height="1020" rx="18" fill="#fff" stroke="#9db6d2" stroke-width="1.5"/>
+<text x="52" y="258" class="small" text-anchor="start" style="fill:#42638d">DataGallery 系统边界</text>
+<path d="M185 201 V216 H300 V274" fill="none" stroke="#7c91ab" stroke-width="1.8" marker-end="url(#arrow)"/>
+<path d="M471 201 L471 274" stroke="#7c91ab" stroke-width="1.8" fill="none" marker-end="url(#arrow)"/>
+<path d="M757 201 L757 274" stroke="#7c91ab" stroke-width="1.8" fill="none" marker-end="url(#arrow)"/>
+<path d="M1043 201 L1043 274" stroke="#7c91ab" stroke-width="1.8" fill="none" marker-end="url(#arrow)"/>
+<path d="M1329 201 L1329 274" stroke="#7c91ab" stroke-width="1.8" fill="none" marker-end="url(#arrow)"/>
+<path d="M1615 201 L1615 274" stroke="#7c91ab" stroke-width="1.8" fill="none" marker-end="url(#arrow)"/>
+<rect x="50" y="277" width="1700" height="92" rx="12" fill="#eaf1ff" stroke="#b4c9f3" stroke-width="1.5"/>
+<text x="74" y="310" class="section" text-anchor="start" style="fill:#254f95">统一 API / API Gateway</text>
+<text x="74" y="342" class="small" text-anchor="start">消息转发 · 用户鉴权</text>
+<text x="840.0" y="310" class="label" text-anchor="middle" style="fill:#254f95">REST</text>
+<text x="840.0" y="342" class="small" text-anchor="middle">查询分析 / 知识构建 / 语义与任务管理</text>
+<text x="1482.5" y="310" class="label" text-anchor="middle" style="fill:#254f95">A2A</text>
+<text x="1482.5" y="342" class="small" text-anchor="middle">企业 Agents 查询分析请求</text>
+<rect x="50" y="390" width="1245" height="280" rx="12" fill="#fff8ed" stroke="#ead4b0" stroke-width="1.5"/>
+<text x="72" y="425" class="section" text-anchor="start" style="fill:#936326">DataAgent</text>
+<text x="1272" y="423" class="small" text-anchor="end">用户自定义 Agent plugin 可接入</text>
+<rect x="70" y="444" width="231" height="80" rx="9" fill="#fff" stroke="#ead4b0" stroke-width="1.5"/>
+<text x="185.5" y="475" class="body" text-anchor="middle">数据自主分析</text>
+<text x="185.5" y="503" class="small" text-anchor="middle">归因下钻 / 智能圈群等</text>
+<rect x="313" y="444" width="231" height="80" rx="9" fill="#fff" stroke="#ead4b0" stroke-width="1.5"/>
+<text x="428.5" y="475" class="body" text-anchor="middle">智能决策</text>
+<text x="428.5" y="503" class="small" text-anchor="middle">影响评估 / 风险研判 / 策略优化</text>
+<rect x="556" y="444" width="231" height="80" rx="9" fill="#fff" stroke="#ead4b0" stroke-width="1.5"/>
+<text x="671.5" y="475" class="body" text-anchor="middle">非结构化数据问答与分析</text>
+<text x="671.5" y="503" class="small" text-anchor="middle">知识检索与分析</text>
+<rect x="799" y="444" width="231" height="80" rx="9" fill="#fff" stroke="#ead4b0" stroke-width="1.5"/>
+<text x="914.5" y="475" class="body" text-anchor="middle">Text2SQL</text>
+<text x="914.5" y="503" class="small" text-anchor="middle">结构化数据查询</text>
+<rect x="1042" y="444" width="231" height="80" rx="9" fill="#fff" stroke="#ead4b0" stroke-width="1.5"/>
+<text x="1157.5" y="475" class="body" text-anchor="middle">数据工程</text>
+<text x="1157.5" y="503" class="small" text-anchor="middle">数据工程 plugin</text>
+<rect x="70" y="537" width="1205" height="52" rx="9" fill="#f8edd9" stroke="#e5cda6" stroke-width="1.5"/>
+<text x="672.5" y="568" class="label" text-anchor="middle">DataAgent core plugin：本体语义增强 · 数据 IR · plugin 适配</text>
+<rect x="70" y="602" width="1205" height="48" rx="9" fill="#f8edd9" stroke="#e5cda6" stroke-width="1.5"/>
+<text x="672.5" y="633" class="body" text-anchor="middle">Agent Runtime：第三方 Agent core（DeepAgent）</text>
+<rect x="1315" y="390" width="210" height="707" rx="12" fill="#f5f0ff" stroke="#d3c4ef" stroke-width="1.5"/>
+<text x="1420" y="427" class="section" text-anchor="middle" style="fill:#694998">评测自演进</text>
+<rect x="1330" y="447" width="180" height="118" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="1420.0" y="478" class="label" text-anchor="middle">评测归因</text>
+<text x="1420.0" y="506" class="small" text-anchor="middle">QA 评测集</text>
+<text x="1420.0" y="531" class="small" text-anchor="middle">启动 DataAgent</text>
+<text x="1420.0" y="556" class="small" text-anchor="middle">结果与轨迹输出</text>
+<path d="M1347 574 L1347 610" stroke="#7c91ab" stroke-width="1.8" fill="none" marker-end="url(#arrow)"/>
+<text x="1420" y="600" class="small" text-anchor="middle">启动自动实验</text>
+<rect x="1330" y="623" width="180" height="118" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="1420.0" y="654" class="label" text-anchor="middle">语义自演进</text>
+<text x="1420.0" y="682" class="small" text-anchor="middle">读取评测结果与轨迹</text>
+<text x="1420.0" y="707" class="small" text-anchor="middle">修改语义并实验</text>
+<text x="1420.0" y="732" class="small" text-anchor="middle">驱动评测闭环</text>
+<text x="1420" y="796" class="label" text-anchor="middle" style="fill:#694998">横向支撑</text>
+<text x="1420" y="835" class="body" text-anchor="middle">DataAgent 执行</text>
+<text x="1420" y="870" class="body" text-anchor="middle">本体语义优化</text>
+<text x="1420" y="905" class="body" text-anchor="middle">评测任务管理</text>
+<text x="1420" y="940" class="body" text-anchor="middle">记忆与轨迹读写</text>
+<rect x="1545" y="390" width="205" height="707" rx="12" fill="#eff7f8" stroke="#bfdcdf" stroke-width="1.5"/>
+<text x="1647" y="427" class="section" text-anchor="middle" style="fill:#356f76">系统管理</text>
+<rect x="1560" y="447" width="175" height="59" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="1647.5" y="478" class="label" text-anchor="middle">部署升级</text>
+<rect x="1560" y="523" width="175" height="59" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="1647.5" y="554" class="label" text-anchor="middle">配置管理</text>
+<rect x="1560" y="599" width="175" height="59" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="1647.5" y="630" class="label" text-anchor="middle">安全认证</text>
+<rect x="1560" y="675" width="175" height="59" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="1647.5" y="706" class="label" text-anchor="middle">告警日志</text>
+<text x="1647" y="796" class="label" text-anchor="middle" style="fill:#356f76">外部集成</text>
+<text x="1647" y="835" class="body" text-anchor="middle">用户鉴权中心</text>
+<text x="1647" y="870" class="body" text-anchor="middle">用户监控系统</text>
+<text x="1647" y="905" class="body" text-anchor="middle">K8S</text>
+<path d="M245 703 L245 674" stroke="#7c91ab" stroke-width="1.8" fill="none" marker-end="url(#arrow)"/>
+<path d="M830 703 L830 674" stroke="#7c91ab" stroke-width="1.8" fill="none" marker-end="url(#arrow)"/>
+<text x="390" y="695" class="small" text-anchor="middle">知识检索 / 语义分析 pipeline</text>
+<text x="1000" y="695" class="small" text-anchor="middle">语义增强 / SQL / 本体实例查询</text>
+<rect x="50" y="707" width="535" height="390" rx="12" fill="#eff8f6" stroke="#b9dcd3" stroke-width="1.5"/>
+<text x="70" y="744" class="section" text-anchor="start" style="fill:#2a7665">非结构化数据分析</text>
+<rect x="70" y="762" width="241" height="108" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="190.5" y="793" class="body" text-anchor="middle">知识提取与索引构建</text>
+<text x="190.5" y="821" class="small" text-anchor="middle">知识构建算子 / pipeline 生成</text>
+<text x="190.5" y="846" class="small" text-anchor="middle">知识构建作业管理</text>
+<rect x="324" y="762" width="241" height="108" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="444.5" y="793" class="body" text-anchor="middle">知识管理与检索</text>
+<text x="444.5" y="821" class="small" text-anchor="middle">知识检索 / 索引组织</text>
+<text x="444.5" y="846" class="small" text-anchor="middle">知识存储管理</text>
+<rect x="70" y="885" width="495" height="110" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="317.5" y="916" class="label" text-anchor="middle">语义计算 pipeline 执行引擎</text>
+<text x="317.5" y="944" class="small" text-anchor="middle">语义算子 · 自定义算子执行 · 批量推理优化</text>
+<text x="317.5" y="969" class="small" text-anchor="middle">数据并行 / 分布式 pipeline 并行 runtime</text>
+<rect x="70" y="1009" width="495" height="65" rx="9" fill="#dcefed" stroke="#b9dbd5" stroke-width="1.5"/>
+<text x="317.5" y="1040" class="body" text-anchor="middle">Ray 分布式执行支撑</text>
+<rect x="605" y="707" width="690" height="390" rx="12" fill="#eff8f6" stroke="#b9dcd3" stroke-width="1.5"/>
+<text x="625" y="744" class="section" text-anchor="start" style="fill:#2a7665">本体语义引擎</text>
+<rect x="625" y="762" width="650" height="80" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="950.0" y="793" class="label" text-anchor="middle">智能语义建模</text>
+<text x="950.0" y="821" class="small" text-anchor="middle">元数据增强 · 指标建模 · 本体建模 · 业务规则 / 术语挖掘</text>
+<rect x="625" y="857" width="335" height="140" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="792.5" y="888" class="label" text-anchor="middle">本体语义管理与检索</text>
+<text x="792.5" y="916" class="small" text-anchor="middle">语义整合消歧 / 语义检索</text>
+<text x="792.5" y="941" class="small" text-anchor="middle">语义驱动的查询 / 全局语义关联</text>
+<text x="792.5" y="966" class="small" text-anchor="middle">表、列、指标、本体等语义</text>
+<text x="792.5" y="991" class="small" text-anchor="middle">本体语义存储管理与增量更新</text>
+<rect x="975" y="857" width="300" height="140" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="1125.0" y="888" class="label" text-anchor="middle">本体实例化</text>
+<text x="1125.0" y="916" class="small" text-anchor="middle">本体实例查询 / 本体推理</text>
+<text x="1125.0" y="941" class="small" text-anchor="middle">ETL / NoETL 本体实例化</text>
+<text x="1125.0" y="966" class="small" text-anchor="middle">实例存储管理与增量同步</text>
+<rect x="625" y="1011" width="650" height="63" rx="9" fill="#dcefed" stroke="#b9dbd5" stroke-width="1.5"/>
+<text x="950.0" y="1042" class="body" text-anchor="middle">统一元数据：元数据采集 · 结构化数据采样</text>
+<rect x="50" y="1118" width="1700" height="109" rx="12" fill="#f3f5f8" stroke="#d6dfe9" stroke-width="1.5"/>
+<text x="70" y="1150" class="label" text-anchor="start">存储与运行状态</text>
+<text x="70" y="1181" class="small" text-anchor="start">内部后端与外接服务</text>
+<rect x="290" y="1135" width="430" height="72" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="505.0" y="1166" class="label" text-anchor="middle">知识/语义存储服务</text>
+<text x="505.0" y="1194" class="small" text-anchor="middle">知识存储 / 本体语义存储 / 作业 ID、检查点等状态</text>
+<rect x="735" y="1135" width="335" height="72" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="902.5" y="1166" class="label" text-anchor="middle">本体实例存储后端</text>
+<text x="902.5" y="1194" class="small" text-anchor="middle">实例数据存储与增量同步</text>
+<rect x="1085" y="1135" width="645" height="72" rx="9" fill="#fff" stroke="#d8e2ee" stroke-width="1.5"/>
+<text x="1407.5" y="1166" class="label" text-anchor="middle">记忆/轨迹存储服务</text>
+<text x="1407.5" y="1194" class="small" text-anchor="middle">记忆 / 轨迹 / 评测结果存储（如 AntTrail）</text>
+</svg>

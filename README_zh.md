@@ -62,7 +62,7 @@ cd dataagent
 
 ## 选择使用入口
 
-**Web 工作台**适合日常分析和文件预览，**TUI** 适合在终端或 SSH 环境下操作。两者连接同一个 Server，都可以恢复其中的会话。需要把 Agent 接入自己的应用时，可使用 [REST 与 AG-UI](docs/zh/reference/1.3-http-ag-ui.md)、[A2A](docs/zh/reference/1.4-a2a-integration.md) 或 [Python SDK](docs/zh/reference/1.2-python-sdk.md)。
+**Web 工作台**适合日常分析和文件预览，**TUI** 适合在终端或 SSH 环境下操作。两者连接同一个 Server，都可以恢复其中的会话。需要把 Agent 接入自己的应用时，可使用 [REST 与 AG-UI](docs/zh/reference/1.3-http-ag-ui.md) 或 [A2A](docs/zh/reference/1.4-a2a-integration.md)。
 
 <p align="center">
   <a href="docs/assets/readme/readme-tui.webp"><img src="docs/assets/readme/readme-tui.webp" alt="DataAgent TUI 在终端显示季度订单分析、写入 CSV 的工具记录和会话状态" width="100%" /></a><br />
@@ -75,7 +75,7 @@ cd dataagent
 | --- | --- |
 | 分析本地文件或查询数据库 | [本地输入目录](docs/zh/data-analysis/1.1-data-sources.md) · [NL2SQL 配置示例](examples/nl2sql-entry.yaml) |
 | 恢复对话或找回生成的文件 | [会话与产物](docs/zh/administration/2.2-sessions-and-outputs.md) |
-| 接入应用或扩展工具 | [REST 与 AG-UI](docs/zh/reference/1.3-http-ag-ui.md) · [A2A](docs/zh/reference/1.4-a2a-integration.md) · [Python SDK](docs/zh/reference/1.2-python-sdk.md) · [插件与 MCP](docs/zh/reference/2.1-extension-overview.md) |
+| 接入应用或扩展工具 | [REST 与 AG-UI](docs/zh/reference/1.3-http-ag-ui.md) · [A2A](docs/zh/reference/1.4-a2a-integration.md) · [插件与 MCP](docs/zh/reference/2.1-extension-overview.md) |
 | 配置模型、服务或排查问题 | [配置](docs/zh/getting-started/4.1-configuration.md) · [安全边界](docs/zh/getting-started/2.4-security.md) · [故障排查](docs/zh/administration/3.1-troubleshooting.md) |
 | 开发 DataAgent 或从旧版迁移 | [开发者文档](docs/zh/development/1.1-developer-guide.md) · [旧版 Python Runtime 与 CLI 迁移](docs/zh/administration/2.4-main-legacy-migration.md) |
 

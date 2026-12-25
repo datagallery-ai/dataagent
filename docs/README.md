@@ -7,7 +7,7 @@ This directory in the [DataAgent repository on GitCode](https://gitcode.com/data
 - Developer guides in [English](en/development/1.1-developer-guide.md) and [Chinese](zh/development/1.1-developer-guide.md)
 - [Community](en/development/3.1-community.md) and [社区](zh/development/3.1-community.md)
 
-Keep request fields, responses, and examples together in the [Python SDK](en/reference/1.2-python-sdk.md), [HTTP and AG-UI](en/reference/1.3-http-ag-ui.md), and [A2A](en/reference/1.4-a2a-integration.md) guides and their Chinese counterparts. Link directly to the relevant section from other pages. Keep compatibility redirects out of the navigation and search results.
+Keep request fields, responses, and examples together in the [HTTP and AG-UI](en/reference/1.3-http-ag-ui.md) and [A2A](en/reference/1.4-a2a-integration.md) guides and their Chinese counterparts. Link directly to the relevant section from other pages. Keep compatibility redirects out of the navigation and search results.
 
 ## Documentation scope
 
