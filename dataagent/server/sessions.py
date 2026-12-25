@@ -4,6 +4,8 @@ import asyncio
 import os
 import sqlite3
 import sys
+import threading
+import weakref
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,6 +15,28 @@ import anyio
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from dataagent.host import checkpoint_messages, instance_checkpoint_path
+
+_SESSION_WRITE_LOCKS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_SESSION_WRITE_LOCKS_GUARD = threading.Lock()
+
+
+def _session_write_lock(path: Path) -> asyncio.Lock:
+    """Serialize session-index writers across connections to the same database.
+
+    Multi-Agent Runtime opens more than one ``Sessions`` connection for a Home.
+    An instance-local lock leaves those connections competing for SQLite's one
+    writer slot, so share the lock by event loop and resolved database path.
+    """
+    loop = asyncio.get_running_loop()
+    key = path.resolve()
+    with _SESSION_WRITE_LOCKS_GUARD:
+        locks = _SESSION_WRITE_LOCKS.setdefault(loop, {})
+        lock = locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            locks[key] = lock
+        return lock
+
 
 if sys.platform == "win32":
     import msvcrt
@@ -111,14 +135,18 @@ class Sessions:
     def __init__(self, path: Path, *, multi_agent: bool = False):
         self.multi_agent = multi_agent
         self.path = path
-        self._write_lock = asyncio.Lock()
+        self._write_lock = None
 
     async def __aenter__(self):
+        self._write_lock = _session_write_lock(self.path)
         self.db = await aiosqlite.connect(self.path)
         self.db.row_factory = aiosqlite.Row
         try:
             await self.db.execute("PRAGMA journal_mode=WAL")
-            await self.db.execute("PRAGMA busy_timeout=5000")
+            # Checkpoint persistence uses another SQLite connection and cannot
+            # participate in the in-process session lock above. Give short
+            # checkpoint writes time to release the shared file writer slot.
+            await self.db.execute("PRAGMA busy_timeout=30000")
             agent_column = "agent_id TEXT NOT NULL," if self.multi_agent else ""
             await self.db.execute(f"""
                 CREATE TABLE IF NOT EXISTS sessions (

@@ -302,6 +302,7 @@ async def instance_lifespan(app, home, user_id, env_file, model, *, home_locked=
             path = state_dir / "sessions.sqlite"
             sessions = await resources.enter_async_context(Sessions(path, multi_agent=True))
             db = await resources.enter_async_context(aiosqlite.connect(path, isolation_level=None))
+            await db.execute("PRAGMA busy_timeout=30000")
             await db.execute(
                 "CREATE TABLE IF NOT EXISTS agent_instances "
                 "(agent_id TEXT PRIMARY KEY, digest TEXT, plugin_id TEXT, deleted_at TEXT)"
