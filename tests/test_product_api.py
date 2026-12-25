@@ -257,6 +257,7 @@ async def test_same_app_registers_control_plane_and_conversation_routes(client) 
     capabilities = await client.get("/api/v1/capabilities")
     assert capabilities.status_code == 200
     assert capabilities.json()["data"]["interaction.resume"] is True
+    assert capabilities.json()["data"]["artifact.export"] is True
     removed = await client.get("/api/copilotkit/info")
     assert removed.status_code == 404
 

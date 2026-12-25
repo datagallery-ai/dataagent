@@ -92,7 +92,7 @@ def register_product_routes(app: FastAPI, *, multi_agent: bool = False) -> None:
             {
                 "interaction.resume": True,
                 "conversation.memory": True,
-                "artifact.export": False,
+                "artifact.export": True,
                 "artifact.list": True,
             }
         )

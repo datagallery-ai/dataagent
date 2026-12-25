@@ -54,7 +54,7 @@ from dataagent.server.instances import (
     register_instance_routes,
     require_agent_id,
 )
-from dataagent.server.outputs import list_outputs, preview_output
+from dataagent.server.outputs import list_outputs, preview_output, serve_output
 from dataagent.server.product import ConversationReadyGuard, register_product_routes
 from dataagent.server.sessions import (
     Sessions,
@@ -718,6 +718,39 @@ def register_conversation_routes(
                 return success(await asyncio.to_thread(preview_output, root, path))
             except OSError:
                 raise HTTPException(500, "Unable to read output preview") from None
+
+    @app.get("/api/v1/sessions/{thread_id}/outputs/download")
+    async def get_output_download(
+        thread_id: str,
+        path: str = Query(min_length=1),
+        agent_id: str | None = agent_header,
+    ):
+        async with outputs_root(thread_id, agent_id) as root:
+            return serve_output(root, path, inline=False)
+
+    @app.get("/api/v1/sessions/{thread_id}/outputs/content")
+    async def get_output_content(
+        thread_id: str,
+        path: str = Query(min_length=1),
+        agent_id: str | None = agent_header,
+    ):
+        async with outputs_root(thread_id, agent_id) as root:
+            return serve_output(root, path, inline=True)
+
+    @app.get("/api/v1/sessions/{thread_id}/outputs/content/{file_path:path}")
+    async def get_output_content_by_path(
+        thread_id: str,
+        file_path: str,
+        agent_id: str | None = agent_header,
+    ):
+        # Path-suffix twin of /outputs/content for iframe documents: relative
+        # subresources (chart.png, ./style.css, ../a.js) resolve against the
+        # document URL and land back on this route under the same session.
+        # The session boundary (thread_id in the path) and the safety checks
+        # (no "..", per-component symlink refusal, hidden internal dirs) stay
+        # identical — output_file refuses anything that escapes the root.
+        async with outputs_root(thread_id, agent_id) as root:
+            return serve_output(root, file_path, inline=True)
 
     @app.get("/api/v1/sessions/{thread_id}")
     async def get_session(thread_id: str, agent_id: str | None = agent_header):

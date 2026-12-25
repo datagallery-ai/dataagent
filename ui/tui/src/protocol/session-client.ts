@@ -7,6 +7,7 @@ import { toolResultPayloadLooksFailed } from "../state/tool-result.js";
 import type { DataArtifact } from "../state/data-task-state.js";
 import { AguiClientError } from "./agui-client.js";
 import { contextUsageSchema, contextWindowSchema, type ContextWindow } from "./context-usage.js";
+import { downloadOutputFile } from "./output-downloader.js";
 
 const summary = z.object({
   threadId: z.string(), title: z.string(), createdAt: z.string(), updatedAt: z.string(),
@@ -177,7 +178,7 @@ export class SessionClient {
     if (preview.truncated !== true || typeof preview.content !== "string") return preview;
     return {
       ...preview,
-      content: `${preview.content}\n\n[Preview truncated at 64 KiB; open the file locally for full content.]`,
+      content: `${preview.content}\n\n[Preview truncated at 64 KiB; press d in /outputs to download the full file.]`,
     };
   }
 
@@ -201,6 +202,24 @@ export class SessionClient {
         `/api/v1/sessions/${encodeURIComponent(threadId)}/traces/${encodeURIComponent(runId)}`,
       ),
     );
+  }
+
+  /** Stream a session output file to a local path (works with a remote server). */
+  downloadOutput(
+    threadId: string,
+    path: string,
+    destPath: string,
+    options: { overwrite: boolean; signal?: AbortSignal | undefined } = { overwrite: false },
+  ): Promise<{ savedPath: string; bytes: number }> {
+    return downloadOutputFile({
+      fetchImpl: this.fetchImpl,
+      baseUrl: this.baseUrl,
+      threadId,
+      path,
+      destPath,
+      overwrite: options.overwrite,
+      signal: options.signal,
+    });
   }
 }
 
