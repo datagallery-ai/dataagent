@@ -208,7 +208,7 @@ def _validate_plugin_package(files):
         if not any(path.startswith(prefix) and path.endswith("/SKILL.md") for path in files):
             raise ValidationError_(422, "插件 Skill 目录缺少 SKILL.md: " + prefix)
     if spec.state:
-        require(spec.state.schema_ref, "Plugin State 文件")
+        require(spec.state.schema_ref.partition(":")[0], "Plugin State 文件")
     for path, content in files.items():
         if path.endswith(".py"):
             try:

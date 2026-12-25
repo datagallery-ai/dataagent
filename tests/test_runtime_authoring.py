@@ -280,6 +280,39 @@ async def test_plugin_upload_validation_is_read_only(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_plugin_upload_validation_resolves_state_schema_file(tmp_path):
+    files = {
+        ".plugin.yaml": "id: state-demo\nstate:\n  schema: state.py:KnowledgeState\n",
+        "state.py": (
+            "from typing_extensions import TypedDict\n"
+            "class KnowledgeState(TypedDict, total=False):\n"
+            "    documents: dict\n"
+        ),
+    }
+    app = create_runtime_app(host_home=tmp_path)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+
+            async def validate(package):
+                response = await client.post(
+                    "/api/v1/runtime/validate-plugin", json={"files": package}
+                )
+                assert response.status_code == 200, response.text
+                return response.json()["data"]
+
+            valid = await validate(files)
+            assert valid["valid"], valid
+            assert valid["preview"] == {"id": "state-demo", "tools": 0, "skills": 0}
+            missing = await validate(
+                {key: value for key, value in files.items() if key != "state.py"}
+            )
+            assert missing["valid"] is False
+            assert "缺少Plugin State 文件" in missing["diagnostics"][0]["message"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "prompt,params,valid",
     [
