@@ -1,3 +1,4 @@
+import { logFiles } from "../../ui/shared/log-files.mjs";
 import { parse, stringify } from "yaml";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -6,7 +7,7 @@ import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/pro
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { captureOutput, createLogger } from "../../ui/shared/logging.mjs";
+import { captureOutput, createLogger, logPath } from "../../ui/shared/logging.mjs";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const FIXTURE_SECRET = "fixture-deploy-secret-at-least-32-chars";
@@ -132,7 +133,7 @@ async function main() {
     );
     redactProbe.flush();
     const probeLog = await readFile(
-      path.join(home, "runtime/logs/backend.log"),
+      logPath("backend", { DATAAGENT_HOME: home }),
       "utf8"
     );
     scanForSecrets(probeLog);
@@ -242,16 +243,9 @@ async function main() {
       "native-deploy-sentinel\n"
     );
 
-    for (const relative of [
-      "dataagent-home/runtime/logs/backend.log",
-      "dataagent-home/runtime/logs/web.log",
-      "dataagent-home/runtime/logs/tui.log"
-    ]) {
-      try {
-        const logs = await readFile(path.join(tempRoot, relative), "utf8");
-        scanForSecrets(logs);
-      } catch (error) {
-        if (error?.code !== "ENOENT") throw error;
+    for (const module of ["backend", "web", "tui"]) {
+      for (const file of logFiles(path.join(home, "runtime/logs", module), module)) {
+        scanForSecrets(await readFile(file, "utf8"));
       }
     }
 

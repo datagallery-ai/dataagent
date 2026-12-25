@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import pytest
+from log_helpers import backend_log_position, read_backend_logs
 
 from dataagent import LaunchOptions, SemanticServiceClient, prepare_runtime
 from dataagent.diagnostics.logging import configure_logging, log_context, register_log_secrets
@@ -32,9 +33,9 @@ def test_console_level_does_not_change_file_level(tmp_path, level, visible):
         text=True,
         check=True,
     )
-    assert {json.loads(line)["level"] for line in result.stderr.splitlines()} == visible
-    records = (tmp_path / "runtime/logs/backend.log").read_text().splitlines()
-    assert {json.loads(line)["level"] for line in records} == {"INFO", "WARNING"}
+    assert {line.split()[1] for line in result.stderr.splitlines()} == visible
+    records = read_backend_logs(tmp_path / "runtime/logs/backend").splitlines()
+    assert {line.split()[1] for line in records} == {"INFO", "WARNING"}
 
 
 def test_invalid_console_level_fails(tmp_path):
@@ -53,13 +54,13 @@ def test_invalid_console_level_fails(tmp_path):
 
 
 @pytest.fixture
-def configured_logging(runtime, monkeypatch):
+def backend_log_dir(runtime, monkeypatch):
     monkeypatch.setattr("dataagent.diagnostics.logging._secrets", set())
     root = logging.getLogger()
     original = root.handlers[:]
     level = root.level
     configure_logging(runtime)
-    yield runtime.paths.state_dir / "logs" / "backend.log"
+    yield runtime.paths.state_dir / "logs/backend"
     for handler in root.handlers[:]:
         root.removeHandler(handler)
         handler.close()
@@ -67,7 +68,12 @@ def configured_logging(runtime, monkeypatch):
     root.setLevel(level)
 
 
-def test_full_diagnostics_and_hot_reload_secrets(configured_logging):
+def read_latest_backend_log(directory):
+    latest = max(directory.glob("backend_*.log"), key=lambda path: path.stem)
+    return latest.read_text()
+
+
+def test_full_diagnostics_and_hot_reload_secrets(backend_log_dir):
     logger = logging.getLogger("plugin.example")
     register_log_secrets(("old-key",))
     register_log_secrets(("new-key",))
@@ -80,21 +86,19 @@ def test_full_diagnostics_and_hot_reload_secrets(configured_logging):
             assert len(safe_error(error)["message"]) <= 1500
     finally:
         log_context.reset(token)
-    text = configured_logging.read_text()
-    record = json.loads(text.strip().splitlines()[-1])
-    assert record["component"] == "plugin.example"
-    assert record["runId"] == "run-test"
-    assert "test_full_diagnostics_and_hot_reload_secrets" in record["stack"]
-    assert "\nROOT_CAUSE_END" in record["stack"]
+    text = read_latest_backend_log(backend_log_dir)
+    assert " ERROR plugin.example threadId=thread-test runId=run-test | plugin failed" in text
+    assert "test_full_diagnostics_and_hot_reload_secrets" in text
+    assert "\n\tROOT_CAUSE_END" in text
     assert "old-key" not in text and "new-key" not in text
 
 
-def test_signed_urls_and_otlp_auth_are_redacted(configured_logging):
+def test_signed_urls_and_otlp_auth_are_redacted(backend_log_dir):
     logging.getLogger("plugin").error(
         "GET https://user:pass@example.invalid/log?X-Amz-Signature=private-signature "
         "Authorization: Bearer private-bearer"
     )
-    text = configured_logging.read_text()
+    text = read_latest_backend_log(backend_log_dir)
     assert "private-signature" not in text and "private-bearer" not in text
     assert "user:pass" not in text
 
@@ -111,24 +115,25 @@ def test_independent_backend_startup_failure_is_persisted(tmp_path):
         timeout=30,
     )
     assert result.returncode == 1
-    records = [
-        json.loads(line) for line in (home / "runtime/logs/backend.log").read_text().splitlines()
-    ]
-    assert any(record.get("stage") == "prepare" and record.get("stack") for record in records)
+    text = read_backend_logs(home / "runtime/logs/backend")
+    assert "stage=prepare" in text and "\n\tTraceback" in text
     assert not list(home.rglob("deploy-*.log"))
 
 
-def test_rotated_backend_files_remain_private(configured_logging):
+def test_rotated_backend_files_remain_private(backend_log_dir):
     from dataagent.diagnostics.logging import PrivateRotatingFileHandler
 
     handler = next(
         h for h in logging.getLogger().handlers if isinstance(h, PrivateRotatingFileHandler)
     )
-    handler.maxBytes = 200
+    handler.maximum = 200
+    handler.total = 600
     for _ in range(8):
         logging.getLogger("plugin").warning("x" * 300)
-    files = list(configured_logging.parent.glob("backend.log*"))
-    assert len(files) == 4
+    files = list(backend_log_dir.glob("backend_*.log"))
+    assert len(files) == 3
+    assert sum(f.stat().st_size for f in files) <= 600
+    assert all(f.stat().st_size <= 200 for f in files)
     if os.name != "nt":
         assert all(file.stat().st_mode & 0o777 == 0o600 for file in files)
 
@@ -149,16 +154,16 @@ def test_large_diagnostic_redaction_is_bounded():
     assert result.returncode == 0, result.stderr
 
 
-def test_quoted_credentials_with_spaces_are_fully_redacted(configured_logging):
+def test_quoted_credentials_with_spaces_are_fully_redacted(backend_log_dir):
     logging.getLogger("plugin").error(
         '{"password":"first middle last"} {"cookie": "session=first; id=last"}'
     )
-    text = configured_logging.read_text()
+    text = read_latest_backend_log(backend_log_dir)
     assert "first" not in text and "last" not in text
 
 
 def test_runtime_registers_credentials_without_scrubbing_addresses_and_parameters(
-    configured_logging, tmp_path, monkeypatch
+    backend_log_dir, tmp_path, monkeypatch
 ):
     monkeypatch.setenv("KEYBOARD_LAYOUT", "en")
     monkeypatch.setenv("TOKENIZERS_PARALLELISM", "false")
@@ -220,10 +225,10 @@ def test_runtime_registers_credentials_without_scrubbing_addresses_and_parameter
         )
     except ConnectionError:
         logging.getLogger("svc.worker").exception("connection failed")
-    record = json.loads(configured_logging.read_text().splitlines()[-1])
-    assert record["component"] == "svc.worker"
-    assert "target=http://10.0.0.8:8080 path=/opt/svc/npx/client.py open false" in record["stack"]
-    assert all(value not in json.dumps(record) for value in credentials)
+    text = read_latest_backend_log(backend_log_dir)
+    assert " ERROR svc.worker " in text
+    assert "target=http://10.0.0.8:8080 path=/opt/svc/npx/client.py open false" in text
+    assert all(value not in text for value in credentials)
 
 
 def test_short_credentials_redact_complete_values_without_corrupting_words_or_paths():
@@ -278,8 +283,7 @@ def test_history_sql_keeps_working_when_the_log_directory_cannot_be_created(tmp_
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["status"] == "disabled"
-    records = [json.loads(line) for line in result.stderr.splitlines()]
-    assert any(record.get("stage") == "logging" for record in records)
+    assert "stage=logging " in result.stderr
 
 
 def test_borrowed_semantic_credentials_do_not_register_the_username():
@@ -288,7 +292,7 @@ def test_borrowed_semantic_credentials_do_not_register_the_username():
         assert "private-password" in client.redaction_secrets
 
 
-def test_a2a_events_use_the_shared_json_writer_and_preserve_structured_fields(configured_logging):
+def test_a2a_events_use_the_shared_text_writer_and_preserve_structured_fields(backend_log_dir):
     log_event(
         logging.getLogger("dataagent.a2a"),
         "a2a.assembly.failed",
@@ -299,10 +303,293 @@ def test_a2a_events_use_the_shared_json_writer_and_preserve_structured_fields(co
         frames=[{"file": "/opt/svc/client.py", "line": 7}],
         message="failed test-secret",
     )
-    record = json.loads(configured_logging.read_text().splitlines()[-1])
-    assert record["event"] == "a2a.assembly.failed"
-    assert record["request_id"] == "request-review"
-    assert record["root_run_id"] == "run-review"
-    assert record["duration_ms"] == 12
-    assert record["frames"] == [{"file": "/opt/svc/client.py", "line": 7}]
-    assert record["message"] == "failed [REDACTED]"
+    record = read_latest_backend_log(backend_log_dir).splitlines()[-1]
+    assert "event=a2a.assembly.failed " in record
+    assert "request_id=request-review " in record
+    assert "root_run_id=run-review " in record
+    assert "duration_ms=12 " in record
+    assert 'frames=[{"file":"/opt/svc/client.py","line":7}]' in record
+    assert record.endswith(" | failed [REDACTED]")
+
+
+def test_python_output_matches_node_capture(tmp_path):
+    from pathlib import Path
+    from shutil import which
+
+    from dataagent.diagnostics.logging import JsonFormatter, TextFormatter
+
+    node = which("node")
+    if node is None:
+        pytest.skip("Node is required to compare the two runtime formatters")
+    record = logging.LogRecord(
+        "plugin.sql", logging.ERROR, __file__, 1, "查询失败\n详细信息", (), None
+    )
+    record.threadId = "thread 1"
+    record.runId = "r1"
+    record.stack = "Traceback\n位置"
+    direct = TextFormatter().format(record) + "\n"
+    result = subprocess.run(
+        [
+            node,
+            "--input-type=module",
+            "-e",
+            """
+import { createLogger, captureOutput } from "./ui/shared/logging.mjs";
+const output = captureOutput(createLogger(), { echo: process.stdout });
+process.stdin.setEncoding("utf8");
+for await (const chunk of process.stdin) output.append(chunk);
+output.flush();
+""",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        input=JsonFormatter().format(record) + "\n",
+        text=True,
+        capture_output=True,
+        env={
+            **os.environ,
+            "DATAAGENT_HOME": str(tmp_path),
+            "DATAAGENT_LOG_CAPTURE": "",
+            "DATAAGENT_CONSOLE_LOG_LEVEL": "INFO",
+        },
+        check=True,
+    )
+    assert ' ERROR plugin.sql threadId="thread 1" runId=r1 | 查询失败' in direct
+    assert direct.endswith("\n\t详细信息\n\tTraceback\n\t位置\n")
+    assert result.stdout == direct == read_backend_logs(tmp_path / "runtime/logs/backend")
+
+
+def test_backend_log_position_reads_only_this_round_across_rotations(tmp_path):
+    assert backend_log_position(tmp_path) is None
+    base = tmp_path / "backend_20261224120000.log"
+    first = tmp_path / "backend_20261224120000-000001.log"
+    second = tmp_path / "backend_20261224120000-000002.log"
+    base.write_text("old\n")
+    first.write_text("上一轮\n")
+    before = backend_log_position(tmp_path)
+    with first.open("a") as stream:
+        stream.write("hook.before_agent\n")
+    (tmp_path / "backend_20261224120001.log").write_text("hook.after_agent\n")
+    second.write_text("hook.before_tool\nhook.after_tool\n")
+    expected = "hook.before_agent\nhook.before_tool\nhook.after_tool\nhook.after_agent\n"
+    assert read_backend_logs(tmp_path, since=before) == expected
+    assert read_backend_logs(tmp_path) == "old\n上一轮\n" + expected
+    base.unlink()
+    first.unlink()
+    assert read_backend_logs(tmp_path, since=before) == expected.removeprefix("hook.before_agent\n")
+
+
+def test_python_and_node_rotate_in_one_directory(tmp_path):
+    from pathlib import Path
+    from shutil import which
+
+    node = which("node")
+    if not node:
+        pytest.skip("Node required for mixed writer test")
+    env = {
+        **os.environ,
+        "DATAAGENT_HOME": str(tmp_path),
+        "DATAAGENT_LOG_CAPTURE": "",
+    }
+    worker = """
+from dataagent.diagnostics.logging import PrivateRotatingFileHandler, configure_logging
+import logging
+configure_logging()
+handler = next(h for h in logging.getLogger().handlers if isinstance(h, PrivateRotatingFileHandler))
+handler.maximum, handler.total = 400, 20000
+for i in range(100):
+    logging.getLogger("worker").info("python-%d", i)
+"""
+    js = """
+import {createLogger} from './ui/shared/logging.mjs';
+const logger = createLogger({maxBytes: 400, totalMaxBytes: 20000});
+for (let i = 0; i < 100; i++) logger.info('node-' + i);
+"""
+    root = Path(__file__).resolve().parents[1]
+    with subprocess.Popen(
+        [sys.executable, "-c", worker], env=env, cwd=root, stderr=subprocess.PIPE
+    ) as py:
+        subprocess.run([node, "--input-type=module", "-e", js], env=env, cwd=root, check=True)
+        _, errors = py.communicate(timeout=20)
+        assert py.returncode == 0, errors
+    files = list((tmp_path / "runtime/logs/backend").glob("backend_*.log"))
+    assert len(files) > 1 and all(p.stat().st_size <= 400 for p in files)
+    messages = [line.split(" | ")[1] for p in files for line in p.read_text().splitlines()]
+    assert sorted(messages) == sorted(
+        f"{host}-{i}" for host in ("python", "node") for i in range(100)
+    )
+
+
+def test_append_checks_only_the_active_log(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from dataagent.diagnostics import log_files
+
+    for i in range(1000):
+        (tmp_path / f"backend_20261221165832-{i:06d}.log").write_bytes(b"x" * 1000)
+    log_files.append(tmp_path, b"first\n", 1000, 20_000_000)
+    active = max(tmp_path.glob("backend_*.log"), key=lambda path: path.stem)
+    iterdir, stat = Path.iterdir, Path.stat
+    checked = []
+
+    def scan(path):
+        assert path != tmp_path
+        return iterdir(path)
+
+    def check(path, *args, **kwargs):
+        if path.suffix == ".log":
+            checked.append(path)
+        return stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "iterdir", scan)
+        patch.setattr(Path, "stat", check)
+        log_files.append(tmp_path, b"next\n", 1000, 20_000_000)
+    assert checked == [active]
+    assert active.read_bytes() == b"first\nnext\n"
+
+
+def test_cached_append_recovers_after_quota_change_and_external_removal(tmp_path):
+    from dataagent.diagnostics import log_files
+
+    log_files.append(tmp_path, b"123456789\n", 10, 20)
+    log_files.append(tmp_path, b"a\n", 10, 20)
+    log_files.append(tmp_path, b"b\n", 10, 13)
+    (active,) = tmp_path.glob("backend_*.log")
+    assert active.read_bytes() == b"a\nb\n"
+    active.unlink()
+    log_files.append(tmp_path, b"fresh\n", 10, 20)
+    assert next(tmp_path.glob("backend_*.log")).read_bytes() == b"fresh\n"
+
+
+def test_rotation_from_epoch_filename_to_local_date(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    from dataagent.diagnostics import log_files
+
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls):
+            return cls(2026, 12, 21, 16, 58, 32)
+
+    monkeypatch.setattr(log_files, "datetime", FixedTime)
+    legacy = tmp_path / "backend_1798761599999.log"
+    legacy.write_bytes(b"a\n")
+    log_files.append(tmp_path, b"b\n", 4, 6)
+    first = tmp_path / "backend_20261221165832.log"
+    assert first.read_bytes() == b"b\n"
+    log_files.append(tmp_path, b"ccc\n", 4, 6)
+    assert not legacy.exists()
+    assert (tmp_path / "backend_20261221165832-000001.log").read_bytes() == b"ccc\n"
+
+
+def test_log_size_units(monkeypatch):
+    from dataagent.diagnostics.log_files import limits
+
+    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES", "1GB")
+    for value, size in [
+        ("1MB", 1_000_000),
+        (" 1000 kb ", 1_000_000),
+        ("1000000B", 1_000_000),
+        ("1000001", 1_000_001),
+    ]:
+        monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_BYTES", value)
+        assert limits() == (size, 1_000_000_000)
+    for value in ("0MB", "-5", "5XB", "1.5MB", "9007199254740992B", "2GB"):
+        monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_BYTES", value)
+        with pytest.raises(ValueError, match="DATAAGENT_BACKEND_LOG_"):
+            limits()
+    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_BYTES", "999999")
+    with pytest.raises(ValueError, match="MAX_BYTES.*minimum 1MB"):
+        limits()
+    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_BYTES", "1MB")
+    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES", "4999999B")
+    with pytest.raises(ValueError, match="TOTAL_MAX_BYTES.*minimum 5MB"):
+        limits()
+    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES", "5MB")
+    assert limits() == (1_000_000, 5_000_000)
+    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_BYTES", "5MB")
+    assert limits() == (5_000_000, 5_000_000)
+
+
+def test_writer_recovers_ticket_from_previous_process_with_same_pid(tmp_path, monkeypatch):
+    from dataagent.diagnostics import log_files
+
+    monkeypatch.setattr(log_files, "_own_generation", lambda pid: "f" * 15)
+    writers = tmp_path / ".writers"
+    writers.mkdir()
+    stale = writers / f".writer-0-{os.getpid()}-{'0' * 12}8000{'1' * 16}"
+    stale.touch()
+    with log_files.writer_lock(tmp_path):
+        assert not stale.exists()
+    assert list(writers.iterdir()) == []
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires Linux procfs")
+@pytest.mark.parametrize("writer", ["python", "node"])
+def test_writer_recovers_unreaped_process_tickets(tmp_path, writer):
+    from pathlib import Path
+    from shutil import which
+
+    from dataagent.diagnostics import log_files
+
+    node = which("node")
+    if writer == "node" and not node:
+        pytest.skip("Node required for Node writer test")
+
+    with subprocess.Popen([sys.executable, "-c", "pass"]) as child:
+        # Keep the zombie visible to both writers until the context manager reaps it.
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+        os.kill(child.pid, 0)
+        generation = log_files._generation(child.pid)
+        assert generation is not None
+        nonce = generation[:12] + "8" + generation[12:] + "0" * 16
+        writers = tmp_path / ".writers"
+        writers.mkdir()
+        (writers / f".writer-1-{child.pid}-{nonce}").touch()
+        (writers / f".writer-0-{child.pid}-{'0' * 12}4000{'0' * 16}").touch()
+
+        if writer == "python":
+            log_files.append(tmp_path, b"recovered\n", 400, 800)
+        else:
+            script = """
+import { appendLog } from "./ui/shared/log-files.mjs";
+appendLog(process.argv[1], "backend", "recovered\\n", { maximum: 400, total: 800 });
+"""
+            subprocess.run(
+                [node, "--input-type=module", "-e", script, str(tmp_path)],
+                cwd=Path(__file__).resolve().parents[1],
+                check=True,
+                timeout=10,
+            )
+        assert not list(writers.glob(".writer-*"))
+        assert next(tmp_path.glob("backend_*.log")).read_bytes() == b"recovered\n"
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_debug_file_threshold_with_warning_console(tmp_path, captured):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import logging; from dataagent.diagnostics.logging import configure_logging; configure_logging(); logging.debug('detail'); logging.warning('alert')",
+        ],
+        env={
+            **os.environ,
+            "DATAAGENT_HOME": str(tmp_path),
+            "DATAAGENT_FILE_LOG_LEVEL": " debug ",
+            "DATAAGENT_CONSOLE_LOG_LEVEL": "WARNING",
+            "DATAAGENT_LOG_CAPTURE": "backend" if captured else "",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    if captured:
+        assert [json.loads(line)["level"] for line in result.stderr.splitlines()] == [
+            "DEBUG",
+            "WARNING",
+        ]
+    else:
+        assert "detail" not in result.stderr and "alert" in result.stderr
+        text = next((tmp_path / "runtime/logs/backend").glob("*.log")).read_text()
+        assert "detail" in text and "alert" in text

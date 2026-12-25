@@ -440,6 +440,7 @@ def test_a2a_long_error_keeps_json_correlation_and_redacts_each_field(runtime, c
     from dataagent.diagnostics.render import log_event
 
     configured = {}
+    monkeypatch.setenv("DATAAGENT_LOG_CAPTURE", "backend")
     monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: configured.update(kwargs))
     configure_logging(runtime)
     caplog.set_level(logging.INFO)
@@ -461,7 +462,10 @@ def test_a2a_long_error_keeps_json_correlation_and_redacts_each_field(runtime, c
         for handler in configured["handlers"]:
             handler.close()
     assert payload["request_id"] == "report-id"
+    assert payload["root_run_id"] == "run-id"
     assert payload["task_id"] == "task-id"
+    assert payload["frames"] == [{"file": "[REDACTED].py"}]
+    assert payload["message"].startswith("[REDACTED] ")
     assert len(payload["message"]) == 1500
     assert "private-token" not in caplog.text
 

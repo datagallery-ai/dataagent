@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import fs, { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
+import { appendLog, clearLogFiles, logFiles } from "./log-files.mjs";
 import { captureOutput, createLogger, redactLogText, registerLogSecrets } from "./logging.mjs";
 
 for (const [consoleLevel, expected] of [["WARNING", ["WARNING"]], ["DEBUG", ["DEBUG", "INFO", "WARNING"]]]) test(`backend capture separates ${consoleLevel} console and file log levels`, () => {
@@ -15,8 +16,8 @@ for (const [consoleLevel, expected] of [["WARNING", ["WARNING"]], ["DEBUG", ["DE
     for (const level of ["DEBUG", "INFO", "WARNING"]) {
       output.append(JSON.stringify({ level, component: "backend", message: level }) + "\n");
     }
-    assert.deepEqual(readFileSync(logger.path, "utf8").trim().split("\n").map(line => JSON.parse(line).level), ["INFO", "WARNING"]);
-    assert.deepEqual(echoed.trim().split("\n").map(line => JSON.parse(line).level), expected);
+    assert.deepEqual(readFileSync(logger.path, "utf8").trim().split("\n").map(line => line.split(" ")[1]), ["INFO", "WARNING"]);
+    assert.deepEqual(echoed.trim().split("\n").map(line => line.split(" ")[1]), expected);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -40,15 +41,12 @@ test("all writers preserve correlation, full stacks and redact before persisting
       logger.error("Run failed", { threadId: "thread-1", runId: "run-1", code: "MODEL_ERROR", message: "failure" });
       logger.error("Transport failed", error, { threadId: "thread-1", runId: "run-2" });
       const text = readFileSync(logger.path, "utf8");
-      const records = text.trim().split("\n").map(JSON.parse);
-      assert.equal(records[0].runId, "run-1");
-      assert.equal(records[0].code, "MODEL_ERROR");
-      assert.equal(records[0].errorMessage, "failure");
-      assert(records[1].error.stack.includes("\nfinal-code-location"));
+      assert(text.includes(` ERROR ${file} threadId=thread-1 runId=run-1 code=MODEL_ERROR errorMessage=failure | Run failed`));
+      assert(text.includes("\n\tfinal-code-location"));
       assert(!text.includes("long-secret") && !text.includes("transport-key"));
       if (process.platform !== "win32") assert.equal(statSync(logger.path).mode & 0o777, 0o600);
     }
-    assert.deepEqual(readdirSync(path.join(home, "runtime/logs")).sort(), ["backend.log", "tui.log", "web.log"]);
+    assert.deepEqual(readdirSync(path.join(home, "runtime/logs")).sort(), ["backend", "tui", "web"]);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -66,24 +64,26 @@ test("captured output redacts split credentials and signed URLs, flushes tails a
     const text = readFileSync(logger.path, "utf8");
     assert(!text.includes("split-secret") && !text.includes("signed-secret"));
     assert(!echoed.includes("split-secret") && !echoed.includes("signed-secret"));
-    const records = text.trim().split("\n").map(JSON.parse);
-    assert.equal(records[2].component, "plugin");
-    assert.equal(records[2].runId, "run-3");
-    assert.equal(records[3].message, "last-line");
+    assert.equal(echoed, text);
+    assert(text.includes(" ERROR plugin runId=run-3 | failure\n"));
+    assert(text.endsWith(" | last-line\n"));
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 test("rotation is bounded and circular or BigInt metadata cannot break error handling", () => {
   const home = mkdtempSync(path.join(tmpdir(), "dataagent-rotation-"));
   try {
-    const logger = createLogger({ file: "tui", env: { DATAAGENT_HOME: home }, maxBytes: 250, backups: 2 });
+    const logger = createLogger({ file: "tui", env: { DATAAGENT_HOME: home }, maxBytes: 250, totalMaxBytes: 750 });
     logger.info("legacy log");
-    chmodSync(logger.path, 0o644);
+
     logger.warn("large".repeat(100));
-    if (process.platform !== "win32") assert.equal(statSync(`${logger.path}.1`).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(statSync(logger.path).mode & 0o777, 0o600);
     const metadata = { count: 1n }; metadata.self = metadata;
     for (let i = 0; i < 10; i++) assert.doesNotThrow(() => logger.warn("message".repeat(20), metadata));
-    assert.deepEqual(readdirSync(path.dirname(logger.path)).sort(), ["tui.log", "tui.log.1", "tui.log.2"]);
+    const names = readdirSync(path.dirname(logger.path)).filter(name => name !== ".writers");
+    assert.equal(names.length, 3);
+    assert(names.every(name => /^tui_\d{14}(?:-\d{6})?\.log$/.test(name)));
+    assert(names.every(name => statSync(path.join(path.dirname(logger.path), name)).size <= 250));
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -111,10 +111,10 @@ test("ordinary environment values survive while real credentials remain redacted
       LLM_API_KEY: "fixture-private-api-key",
     } });
     logger.error("open target=http://10.0.0.8:8080 tokenizer=false limit=128 credential=fixture-private-api-key", { token_count: 128 });
-    const record = JSON.parse(readFileSync(logger.path, "utf8"));
-    assert(record.message.includes("open target=http://10.0.0.8:8080 tokenizer=false limit=128"));
-    assert(!record.message.includes("fixture-private-api-key"));
-    assert.equal(record.token_count, 128);
+    const record = readFileSync(logger.path, "utf8");
+    assert(record.includes("open target=http://10.0.0.8:8080 tokenizer=false limit=128"));
+    assert(!record.includes("fixture-private-api-key"));
+    assert(record.includes(" token_count=128 | "));
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -137,4 +137,123 @@ test("short credentials remain private next to punctuation", () => {
       `Incorrect API key provided: [REDACTED]${suffix}`);
     assert.equal(redactLogText(`provided:abc123${suffix}`), `provided:[REDACTED]${suffix}`);
   }
+});
+
+test("each module enforces its own byte budgets and leaves other files alone", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "dataagent-budgets-"));
+  try {
+    for (const [index, file] of ["backend", "web", "tui"].entries()) {
+      const maximum = 200 + index * 100;
+      const env = { DATAAGENT_HOME: home };
+      const logger = createLogger({ file, env, maxBytes: maximum, totalMaxBytes: maximum * 2 });
+      for (let i = 0; i < 5; i++) logger.info(i + "中文".repeat(300));
+      const dir = path.dirname(logger.path);
+      const names = readdirSync(dir).filter(name => name !== ".writers").sort();
+      assert.equal(names.length, 2);
+      assert(names.every(name => statSync(path.join(dir, name)).size <= maximum));
+      assert(readFileSync(logger.path, "utf8").includes("| 4"));
+      assert.throws(() => createLogger({ file, env, maxBytes: maximum, totalMaxBytes: 1 }), /TOTAL_MAX_BYTES/);
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("module log limits accept decimal size units and raw bytes", async () => {
+  const { logLimits } = await import("./log-files.mjs");
+  for (const file of ["backend", "web", "tui"]) {
+    const prefix = "DATAAGENT_" + file.toUpperCase() + "_LOG_";
+    const read = (value, total = "1GB") => logLimits(file, { [prefix + "MAX_BYTES"]: value, [prefix + "TOTAL_MAX_BYTES"]: total });
+    for (const [value, maximum] of [["1MB", 1000000], [" 1000 kb ", 1000000], ["1000000B", 1000000], ["1000001", 1000001]]) {
+      assert.deepEqual(read(value), { maximum, total: 1000000000 });
+    }
+    assert.throws(() => read("999999"), new RegExp(prefix + "MAX_BYTES.*minimum 1MB"));
+    assert.throws(() => read("1MB", "4999999B"), new RegExp(prefix + "TOTAL_MAX_BYTES.*minimum 5MB"));
+    assert.deepEqual(read("1MB", "5MB"), { maximum: 1000000, total: 5000000 });
+    assert.deepEqual(read("5MB", "5MB"), { maximum: 5000000, total: 5000000 });
+    for (const value of ["0MB", "-5", "5XB", "1.5MB", "9007199254740992B", "2GB"]) {
+      assert.throws(() => read(value), new RegExp(prefix));
+    }
+  }
+});
+
+test("ordinary appends never enumerate or stat historical files", t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "dataagent-append-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const limits = { maximum: 1000, total: 20000000 };
+  for (let i = 0; i < 1000; i++) {
+    fs.writeFileSync(path.join(dir, `backend_20261221165832-${String(i).padStart(6, "0")}.log`), "x".repeat(1000));
+  }
+  appendLog(dir, "backend", "first\n", limits);
+  const active = logFiles(dir, "backend").at(-1);
+  const scans = t.mock.method(fs, "readdirSync");
+  const stats = [t.mock.method(fs, "statSync"), t.mock.method(fs, "lstatSync")];
+  appendLog(dir, "backend", "next\n", limits);
+  assert.equal(scans.mock.calls.filter(call => call.arguments[0] === dir).length, 0);
+  const logs = stats.flatMap(fn => fn.mock.calls.map(call => call.arguments[0])).filter(name => name.endsWith(".log"));
+  assert.deepEqual(logs, [active]);
+  assert.equal(readFileSync(active, "utf8"), "first\nnext\n");
+});
+
+test("cached appends enforce a reduced quota and recover after clear or invalid metadata", t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "dataagent-log-cache-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const append = (line, total = 20) => appendLog(dir, "web", line, { maximum: 10, total });
+  const contents = () => logFiles(dir, "web").map(name => readFileSync(name, "utf8"));
+  append("123456789\n");
+  append("a\n");
+  append("b\n", 13);
+  assert.deepEqual(contents(), ["a\nb\n"]);
+  const cache = path.join(dir, ".writers/web.active");
+  fs.writeFileSync(cache, "partial");
+  append("c\n");
+  assert.deepEqual(contents(), ["a\nb\nc\n"]);
+  clearLogFiles(dir, "web");
+  assert.equal(fs.existsSync(cache), false);
+  append("fresh\n");
+  assert.deepEqual(contents(), ["fresh\n"]);
+});
+
+test("a stale generation cannot block a restarted writer using the same PID", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "dataagent-pid-reuse-"));
+  try {
+    const script = `
+      import fs from "node:fs";
+      import path from "node:path";
+      import { createLogger } from ${JSON.stringify(new URL("./logging.mjs", import.meta.url).href)};
+      const dir = process.env.DATAAGENT_HOME;
+      const writers = path.join(dir, ".writers");
+      fs.mkdirSync(writers);
+      const ticket = path.join(writers, ".writer-0-" + process.pid + "-00000000000080000000000000000000");
+      fs.writeFileSync(ticket, "");
+      fs.utimesSync(ticket, 1, 1);
+      const legacy = ticket.replace("8000", "4000");
+      fs.writeFileSync(legacy, "");
+      fs.utimesSync(legacy, 1, 1);
+      createLogger({directory:dir}).info("recovered");
+      if (fs.existsSync(ticket) || fs.existsSync(legacy) || !fs.readdirSync(dir).some(name => name.endsWith(".log"))) process.exit(1);
+    `;
+    execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+      env: { ...process.env, DATAAGENT_HOME: home, DATAAGENT_LOG_CAPTURE: "" },
+    });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("file threshold filters all modules independently from captured console output", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "dataagent-file-level-"));
+  try {
+    for (const file of ["backend", "web", "tui"]) {
+      const env = { DATAAGENT_HOME: home, DATAAGENT_FILE_LOG_LEVEL: " warning ", DATAAGENT_CONSOLE_LOG_LEVEL: "DEBUG" };
+      const logger = createLogger({ file, env });
+      let echoed = "";
+      const output = captureOutput(logger, { echo: { write: s => { echoed += s; } } });
+      output.append(JSON.stringify({ level: "DEBUG", component: "worker", message: "console only" }) + "\n");
+      output.append("plain info\n");
+      logger.info("filtered");
+      logger.warn("persisted");
+      assert.match(echoed, /console only/);
+      const text = readFileSync(logger.path, "utf8");
+      assert.match(text, /persisted/);
+      assert.doesNotMatch(text, /console only|plain info|filtered/);
+      assert.throws(() => createLogger({ file, env: { ...env, DATAAGENT_FILE_LOG_LEVEL: "invalid" } }), /DATAAGENT_FILE_LOG_LEVEL/);
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

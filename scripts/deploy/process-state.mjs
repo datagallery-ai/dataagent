@@ -3,15 +3,15 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { createLogger, logPath } from "../../ui/shared/logging.mjs";
+import { createLogger, logDirectory, logPath } from "../../ui/shared/logging.mjs";
 
 const SENSITIVE_KEY = /KEY|SECRET|TOKEN|PASSWORD|COOKIE|AUTHORIZATION/i;
 
 export function deploymentPaths(root, env = process.env) {
   return {
-    logsDir: path.dirname(logPath("backend", env)),
+    logsDir: logDirectory("backend", env),
     runDir: path.join(root, "storage/run"),
-    runtimeLog: logPath("backend", env),
+    get runtimeLog() { return logPath("backend", env); },
     pidFile: path.join(root, "storage/run/datagallery.pid"),
     deploymentJson: path.join(root, "storage/run/deployment.json")
   };
@@ -155,7 +155,7 @@ export async function startManagedStack(root, options = {}) {
   }
 
   const paths = deploymentPaths(root, options.env ?? process.env);
-  await mkdir(paths.logsDir, { recursive: true });
+  await mkdir(paths.logsDir, { recursive: true, mode: 0o700 });
   await mkdir(paths.runDir, { recursive: true });
   const logger = createLogger({ component: "launcher", env: options.env ?? process.env });
   logger.info("Starting managed stack", { stage: "start" });

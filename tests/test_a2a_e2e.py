@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -11,8 +12,60 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
+import pytest
+from log_helpers import read_backend_logs
 from process_helpers import stop_child
 from test_a2a_server import message
+
+from dataagent.diagnostics.logging import _format_text
+
+# The formatter quotes with JSON, so only a double-quoted string can contain spaces.
+_HEADER_TOKEN = re.compile(r'(?:[^ "]|"(?:[^"\\]|\\.)*")+')
+
+
+def audit_records(text):
+    for line in text.splitlines():
+        if line.startswith("\t") or " event=" not in line:
+            continue
+        fields = {}
+        for index, match in enumerate(_HEADER_TOKEN.finditer(line)):
+            token = match.group()
+            if token == "|":
+                break
+            if index < 3:  # timestamp, level, component
+                continue
+            key, separator, value = token.partition("=")
+            if separator:
+                fields[key] = json.loads(value) if value.startswith('"') else value
+        if fields.get("event", "").startswith("a2a."):
+            yield fields
+
+
+@pytest.mark.parametrize(
+    "trace_file",
+    [
+        r"C:\Users\alice\traces\run.json",
+        "/home/O'Brien/logs/run.json",
+        r"C:\Users\Alice Smith\traces\run.json",
+        '/home/O\'Brien/日志 | "trace"=1/run.json',
+        "/home/alice/tab\tname/run.json",
+    ],
+)
+def test_audit_records_preserve_trace_paths(trace_file):
+    line = _format_text(
+        {
+            "timestamp": "2026-12-24T12:00:00.000Z",
+            "level": "INFO",
+            "component": "a2a",
+            "event": "a2a.trace.saved",
+            "trace_file": trace_file,
+            "task_id": "task-1",
+            "message": "saved trace_file=ignored",
+        }
+    )
+    assert list(audit_records(line)) == [
+        {"event": "a2a.trace.saved", "trace_file": trace_file, "task_id": "task-1"}
+    ]
 
 
 @contextmanager
@@ -160,8 +213,8 @@ def test_a2a_cli_restart_keeps_history_and_operator_correlation(runtime, tmp_pat
                 "result"
             ]["task"]
             assert failed["metadata"]["dataagent"]["error"]["code"] == "MODEL_ERROR"
-        text = (runtime.paths.state_dir / "logs/backend.log").read_text()
-        records = [json.loads(line) for line in text.splitlines()]
+        text = read_backend_logs(runtime.paths.state_dir / "logs/backend")
+        records = list(audit_records(text))
         for task in (first, second, failed):
             related = [r for r in records if r.get("task_id") == task["id"]]
             assert any(r["event"] == "a2a.trace.saved" for r in related)

@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { readServerListen } from "../ui/shared/server-listen.mjs";
 import { controlPlaneIsRunning } from "./stack-runner.mjs";
@@ -95,13 +95,43 @@ test("control plane probe accepts the conversation health envelope", async () =>
   assert.equal(down, false);
 });
 
-test("API startup reads Home settings and reports the missing local interpreter", (t) => {
+function startupFixture(t) {
   const root = mkdtempSync(join(tmpdir(), "dataagent-start-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const source = fileURLToPath(new URL("../", import.meta.url));
   cpSync(join(source, "scripts"), join(root, "scripts"), { recursive: true });
   cpSync(join(source, "ui/shared"), join(root, "ui/shared"), { recursive: true });
   symlinkSync(join(source, "node_modules"), join(root, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+  return root;
+}
+
+test("invalid log limits fail before the stack starts any child", (t) => {
+  const root = startupFixture(t);
+  const env = { ...process.env, DATAAGENT_HOME: join(root, "home"), UV_PROJECT_ENVIRONMENT: join(root, ".venv") };
+  const python = venvPython(root, env);
+  mkdirSync(dirname(python), { recursive: true });
+  writeFileSync(python, "");
+  mkdirSync(join(root, "ui/web/.next"), { recursive: true });
+  writeFileSync(join(root, "ui/web/.next/BUILD_ID"), "fixture");
+  writeFileSync(join(root, "launch.mjs"), `
+    import childProcess from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    childProcess.spawn = () => { console.error("unexpected spawn"); process.exit(2); };
+    syncBuiltinESMExports();
+    globalThis.fetch = async () => ({ ok: false });
+    await import("./scripts/start.mjs");
+  `);
+  for (const [args, key] of [[[], "DATAAGENT_WEB_LOG_MAX_BYTES"], [["--web"], "DATAAGENT_BACKEND_LOG_MAX_BYTES"]]) {
+    const result = spawnSync(process.execPath, ["launch.mjs", ...args], {
+      cwd: root, env: { ...env, [key]: "0" }, encoding: "utf8", timeout: 5000,
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.startsWith("[stack] " + key + " must be a positive size"), result.stderr);
+  }
+});
+
+test("API startup reads Home settings and reports the missing local interpreter", (t) => {
+  const root = startupFixture(t);
   const home = join(root, ".dataagent");
   mkdirSync(home);
   writeFileSync(join(home, "config.yaml"), "server:\n  port: $env{TEST_STACK_PORT}\n");

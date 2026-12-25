@@ -1,9 +1,10 @@
+import { followLogs } from "./follow-logs.mjs";
 import { writeServerListen } from "./server-config.mjs";
 import { execFile, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { promisify } from "node:util";
 import { constants, existsSync } from "node:fs";
-import { access, mkdir, stat, statfs, writeFile } from "node:fs/promises";
+import { access, mkdir, stat, statfs } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { httpOrigin, readServerListen, resolveHome } from "../../ui/shared/server-listen.mjs";
 import { registerLauncherSecrets } from "../../ui/shared/config-env.mjs";
 import { venvPython } from "../../ui/shared/python-environment.mjs";
-import { captureOutput, createLogger, logPath } from "../../ui/shared/logging.mjs";
+import { captureOutput, createLogger, logDirectory } from "../../ui/shared/logging.mjs";
 import { resolveWebListen } from "../stack-runtime-config.mjs";
 import { deploymentHelp, parseDeployArgs } from "./args.mjs";
 import {
@@ -331,6 +332,12 @@ function runCommand(command, args, options = {}) {
   });
 }
 
+function failureLogger(file, env) {
+  // Invalid logging settings must not mask the original command failure.
+  try { return createLogger({ file, component: "launcher", env }); }
+  catch { return null; }
+}
+
 function createRealDeps(context) {
   const { root, parsed, ask, print } = context;
 
@@ -375,10 +382,14 @@ function createRealDeps(context) {
       return config;
     },
     async preflight(current, options) {
+      // Logger construction validates the level and limits without writing files.
+      // Restart uses the start preflight. Only deploy also builds the TUI.
+      const files = options?.command === "deploy" ? ["backend", "web", "tui"] : ["backend", "web"];
+      for (const file of files) createLogger({ file, component: "launcher", env: current.env });
       if (options?.command === "deploy") {
         print("预检：检查部署目录、配置和监听端口。");
         for (const directory of [root, path.join(root, "storage/run"), resolveHome(current.env),
-          path.dirname(logPath("backend", current.env))]) {
+          logDirectory("backend", current.env)]) {
           const result = await inspectWritablePath(directory);
           if (!result.writable) {
             throw new Error(`Deployment directory is not writable: ${result.checkedPath} (${result.error})`);
@@ -453,7 +464,12 @@ function createRealDeps(context) {
       return inspection.running;
     },
     async stop() {
-      createLogger({ component: "launcher", env }).info("Stopping managed stack", { stage: "stop" });
+      try {
+        createLogger({ component: "launcher", env }).info("Stopping managed stack", { stage: "stop" });
+      } catch (error) {
+        if (parsed.command !== "stop") throw error;
+        console.error(`[stop] 日志初始化失败，将继续停止服务：${redactSensitiveText(error.message)}`);
+      }
       await stopManagedStack(root);
     },
     async installProject() {
@@ -575,18 +591,25 @@ function createRealDeps(context) {
       return summary;
     },
     async logs() {
-      const paths = ["backend", "web", "tui"].map(file => logPath(file, env));
-      for (const file of paths) { await mkdir(path.dirname(file), { recursive: true }); if (!existsSync(file)) await writeFile(file, "", { mode: 0o600 }); }
-      await runCommand("tail", ["-n", "200", "-F", ...paths]);
+      await followLogs(env);
     },
     async doctor() {
       await runDeploymentDoctor(root, { print, configPath: parsed.config, webHost: parsed.webHost, webPort: parsed.webPort });
     },
     async reportFailure(failure) {
       const file = failure.stage === "build-web" ? "web" : failure.stage === "build-tui" ? "tui" : "backend";
-      const logger = createLogger({ file, component: "launcher", env });
-      logger.error("Deployment failed", failure.error, { stage: failure.stage });
-      for (const line of formatDeploymentFailure(failure, logger.path).split("\n")) {
+      const logger = failureLogger(file, env);
+      logger?.error("Deployment failed", failure.error, { stage: failure.stage });
+      let logFile;
+      let logWarning;
+      try {
+        logFile = logger?.path;
+      } catch (error) {
+        // Resolving the latest log scans the directory and can fail independently of the deployment.
+        const reason = error.code ? ` (${error.code})` : "";
+        logWarning = `日志目录不可用：${redactSensitiveText(logDirectory(file, env))}${reason}`;
+      }
+      for (const line of formatDeploymentFailure(failure, logFile, logWarning).split("\n")) {
         print(line);
       }
     }
@@ -778,7 +801,7 @@ export async function runDeploymentDoctor(root, options = {}) {
 
   return { lines, env, state, inspection };
 }
-export function formatDeploymentFailure(failure, logFile) {
+export function formatDeploymentFailure(failure, logFile, logWarning) {
   const summary = failure.summary ?? failure.error?.message ?? failure.stage;
   const lines = [`✗ ${summary}`];
   if (failure.serviceStopped) {
@@ -788,7 +811,8 @@ export function formatDeploymentFailure(failure, logFile) {
   } else {
     lines.push("现有数据未被修改。");
   }
-  lines.push(`完整日志：${logFile}`);
+  if (logFile) lines.push(`完整日志：${logFile}`);
+  else if (logWarning) lines.push(logWarning);
   lines.push("修复后重试：./deploy.sh deploy");
   lines.push("诊断命令：./deploy.sh doctor");
   if (failure.error?.message && failure.error.message !== summary) {
@@ -819,8 +843,8 @@ export async function main(argv = process.argv.slice(2), options = {}) {
     return 0;
   } catch (error) {
     if (!error?.failure) {
-      createLogger({ file: parsed.command === "tui" ? "tui" : "backend", component: "launcher" })
-        .error("Service command failed", error, { stage: parsed.command });
+      failureLogger(parsed.command === "tui" ? "tui" : "backend", process.env)
+        ?.error("Service command failed", error, { stage: parsed.command });
       print(redactSensitiveText(error.message ?? String(error)));
     }
     return 1;

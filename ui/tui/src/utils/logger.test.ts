@@ -12,12 +12,23 @@ it("records RUN_ERROR metadata and the original transport exception", () => {
     logger.error("Run failed", { threadId: "thread-1", runId: "run-1", code: "MODEL_ERROR", message: "upstream failure" });
     logger.error("Stream failed", new Error("Bearer synthetic-token"), { threadId: "thread-1", runId: "run-2" });
     const text = readFileSync(logger.getLogFilePath(), "utf8");
-    const records = text.trim().split("\n").map(line => JSON.parse(line));
-    assert.equal(records[0].threadId, "thread-1");
-    assert.equal(records[0].runId, "run-1");
-    assert.equal(records[0].code, "MODEL_ERROR");
-    assert.equal(records[0].errorMessage, "upstream failure");
-    assert.match(records[1].error.stack, /logger.test/);
+    assert(text.includes('threadId=thread-1 runId=run-1 code=MODEL_ERROR errorMessage="upstream failure" | Run failed'));
+    assert.match(text, /\n\t.*logger.test/);
     assert(!text.includes("synthetic-token"));
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+it("allows TUI debug records through when the file threshold is DEBUG", () => {
+  const previous = process.env.DATAAGENT_FILE_LOG_LEVEL;
+  const directory = mkdtempSync(path.join(tmpdir(), "tui-file-debug-"));
+  try {
+    process.env.DATAAGENT_FILE_LOG_LEVEL = "DEBUG";
+    const logger = initLogger({ logDir: directory });
+    logger.debug("TUI debug detail");
+    assert.match(readFileSync(logger.getLogFilePath(), "utf8"), /DEBUG tui \| TUI debug detail/);
+  } finally {
+    if (previous === undefined) delete process.env.DATAAGENT_FILE_LOG_LEVEL;
+    else process.env.DATAAGENT_FILE_LOG_LEVEL = previous;
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

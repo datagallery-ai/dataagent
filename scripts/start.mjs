@@ -14,10 +14,12 @@
 import { runStack } from "./stack-runner.mjs";
 import { createLogger, redactLogText } from "../ui/shared/logging.mjs";
 
+let logger;
 try {
-  await runStack({ args: process.argv.slice(2) });
+  logger = createLogger({ file: "backend", component: "launcher" });
+  await runStack({ args: process.argv.slice(2), logger });
 } catch (error) {
-  createLogger({ file: "backend", component: "launcher" }).error("Stack startup failed", error, { stage: "start" });
+  logger?.error("Stack startup failed", error, { stage: "start" });
   console.error(redactLogText(`[stack] ${error instanceof Error ? error.message : String(error)}`));
   process.exit(1);
 }

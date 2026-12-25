@@ -33,6 +33,7 @@ import yaml
 from dotenv import dotenv_values
 from langchain_core.messages import ToolMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from log_helpers import backend_log_position, read_backend_logs
 from process_helpers import stop_child
 
 from dataagent.assembly.graph import build_graph
@@ -319,8 +320,10 @@ def test_tui_restores_terminal_when_its_backend_exits(tmp_path):
     from test_launcher import config_file
 
     config, port = config_file(tmp_path)
+    log_dir = Path(os.environ["DATAAGENT_HOME"]) / "runtime/logs/backend"
+    before_start = backend_log_position(log_dir)
     with product(config, {**os.environ, "LLM_API_KEY": "fake-test-key"}) as terminal:
-        log = (Path(os.environ["DATAAGENT_HOME"]) / "runtime/logs/backend.log").read_text()
+        log = read_backend_logs(log_dir, since=before_start)
         backend_pid = int(re.search(r"Started server process \[(\d+)\]", log)[1])
         command = subprocess.check_output(
             ["ps", "-ww", "-p", str(backend_pid), "-o", "command="], text=True
@@ -441,9 +444,9 @@ def exercise_query_and_resume(tmp_path, values):
             if isinstance(message, ToolMessage) and message.name == "common__summarize_numbers"
         ]
         assert statistics and statistics[-1]["mean"] == 4
-        audit_path = Path(os.environ["DATAAGENT_HOME"]) / "runtime/logs/backend.log"
-        previous_audit = audit_path.read_text()
+        audit_dir = Path(os.environ["DATAAGENT_HOME"]) / "runtime/logs/backend"
         terminal.resize(70, 26)
+        before_request = backend_log_position(audit_dir)
         terminal.submit(
             "Delegate statistics for 1, 2, 3 to general-purpose using task. "
             "Ask it to first read the number-summary Skill and then call its statistics tool. "
@@ -452,12 +455,10 @@ def exercise_query_and_resume(tmp_path, values):
         terminal.wait_for_round(tmp_path, first["last_run_id"])
         row = saved_session(tmp_path)
         assert row["status"] == "completed"
-        audit = audit_path.read_text()
-        assert audit.startswith(previous_audit)
+        audit = read_backend_logs(audit_dir, since=before_request)
         records = []
-        for line in audit[len(previous_audit) :].splitlines():
-            log_record = json.loads(line)
-            message = log_record["message"]
+        for line in audit.splitlines():
+            header, _, message = line.partition(" | ")
             event = next(
                 (
                     item
@@ -473,8 +474,8 @@ def exercise_query_and_resume(tmp_path, values):
                 None,
             )
             if event:
-                assert log_record["threadId"] == row["thread_id"]
-                assert log_record["runId"] == row["last_run_id"]
+                assert f" threadId={row['thread_id']} " in header + " "
+                assert f" runId={row['last_run_id']} " in header + " "
                 records.append(
                     {
                         "event": event,
@@ -529,9 +530,9 @@ def exercise_query_and_resume(tmp_path, values):
         assert all(number in messages[-1].content for number in ("1", "2", "3"))
     check_port("127.0.0.1", port)
     log_dir = Path(os.environ["DATAAGENT_HOME"]) / "runtime/logs"
-    assert (log_dir / "tui.log").exists()
+    assert any((log_dir / "tui").glob("tui_*.log"))
     secret = values["LLM_API_KEY"]
-    for logfile in log_dir.glob("*.log"):
+    for logfile in log_dir.rglob("*.log"):
         assert secret not in logfile.read_text(), "Credential appeared in a product log"
 
 

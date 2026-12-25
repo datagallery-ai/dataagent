@@ -1,3 +1,4 @@
+import { logPath } from "../../shared/logging.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { resolve } from "node:path";
@@ -24,6 +25,21 @@ function fake(script: string) {
       ...options, detached: true, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
     });
 }
+
+it("rejects invalid backend log limits before spawning or installing signal handlers", async t => {
+  const previous = process.env.DATAAGENT_BACKEND_LOG_MAX_BYTES;
+  process.env.DATAAGENT_BACKEND_LOG_MAX_BYTES = "0";
+  t.after(() => {
+    if (previous === undefined) delete process.env.DATAAGENT_BACKEND_LOG_MAX_BYTES;
+    else process.env.DATAAGENT_BACKEND_LOG_MAX_BYTES = previous;
+  });
+  const listeners = () => (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(signal => process.listeners(signal));
+  const before = listeners();
+  await assert.rejects(startBackend({
+    spawnBackend: () => assert.fail("unexpected backend spawn"),
+  }), /DATAAGENT_BACKEND_LOG_MAX_BYTES/);
+  assert.deepEqual(listeners(), before);
+});
 
 it("startup only forwards explicit paths, user and session without an interactive decision", async t => {
   let captured: string[] = [];
@@ -114,7 +130,7 @@ it("persists complete backend stderr beyond the display excerpt", async () => {
     await assert.rejects(startBackend({ spawnBackend: fake(
       "process.stderr.write('ROOT_CAUSE_START\\n' + 'x'.repeat(6000) + '\\nupstream rejected fixture-opaque-credential\\n'); process.exit(1);",
     ) }));
-    const log = readFileSync(join(home, "runtime/logs/backend.log"), "utf8");
+    const log = readFileSync(logPath("backend", { DATAAGENT_HOME: home }), "utf8");
     assert.match(log, /ROOT_CAUSE_START/);
     assert.match(log, /upstream rejected \[REDACTED\]/);
     assert(!log.includes("fixture-opaque-credential"));
@@ -168,7 +184,7 @@ it("backend startup inherits terminal settings and ignores the repository .env",
   try {
     for (const file of ["ui/tui/dist/backend.js", "ui/tui/dist/log-path.js", "ui/tui/dist/utils/terminal-text.js",
       "ui/shared/python-environment.mjs", "ui/shared/server-listen.mjs", "ui/shared/config-yaml.mjs",
-      "ui/shared/config-env.mjs", "ui/shared/logging.mjs", "ui/shared/log-redaction.mjs"]) {
+      "ui/shared/config-env.mjs", "ui/shared/logging.mjs", "ui/shared/log-redaction.mjs", "ui/shared/log-files.mjs"]) {
       mkdirSync(resolve(root, file, ".."), { recursive: true });
       copyFileSync(join(source, file), join(root, file));
     }

@@ -51,6 +51,11 @@ test("a build failure after stopping reports the maintenance window", async () =
   await assert.rejects(run("deploy"), ({ failure }) => {
     assert.equal(failure.stage, "build-web");
     assert.match(formatDeploymentFailure(failure, "runtime/logs/web.log"), /维护窗口/);
+    const report = formatDeploymentFailure(failure, undefined, "日志目录不可用：runtime/logs/web (EACCES)");
+    assert.match(report, /Web build failed/);
+    assert.match(report, /维护窗口，服务当前已停止/);
+    assert.match(report, /日志目录不可用.*EACCES/);
+    assert.doesNotMatch(report, /完整日志/);
     return true;
   });
   assert.deepEqual(calls.slice(-4), ["stop", "install", "build-web", "report-failure"]);
@@ -81,4 +86,13 @@ test("restart leaves the current service running when a dependency is missing", 
   });
   await assert.rejects(run("restart"), /dependency missing/);
   assert.deepEqual(calls, ["load-config", "preflight", "check-dependencies"]);
+});
+
+for (const command of ["restart", "deploy"]) test(`${command} keeps the service running on log preflight failure`, async () => {
+  const error = new Error("DATAAGENT_WEB_LOG_MAX_BYTES must be a positive size");
+  const { calls, run } = deployment({ running: true, failsAt: "preflight", error });
+  await assert.rejects(run(command), /DATAAGENT_WEB_LOG_MAX_BYTES/);
+  assert.ok(!calls.includes("stop"));
+  assert.ok(!calls.includes("write-config"));
+  assert.ok(!calls.includes("start"));
 });

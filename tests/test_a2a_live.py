@@ -13,7 +13,8 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from test_a2a_e2e import backend
+from log_helpers import read_backend_logs
+from test_a2a_e2e import audit_records, backend
 from test_a2a_server import message, task_of
 
 pytestmark = pytest.mark.live
@@ -160,14 +161,7 @@ def live_backend(runtime, tmp_path):
 
 
 def records(runtime):
-    path = runtime.paths.state_dir / "logs/backend.log"
-    if not path.exists():
-        return []
-    return [
-        json.loads(line[line.index('{"event":') :])
-        for line in path.read_text().splitlines()
-        if '{"event":' in line
-    ]
+    return list(audit_records(read_backend_logs(runtime.paths.state_dir / "logs/backend")))
 
 
 def send(client, text, context=None, *, immediate=False, tag=None):
