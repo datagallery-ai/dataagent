@@ -117,7 +117,9 @@ extra:
     administration/3.3-trace-evaluation.md: guides/trace-evaluation.md
     administration/3.4-trace-export.md: guides/trace-export.md
     reference/1.1-integration-overview.md: guides/integrate/overview.md
-    reference/1.2-python-sdk.md: guides/integrate/sdk.md
+    # Keep previously published guide URLs pointing to the SQLite example.
+    reference/3.2-database-query.md: guides/integrate/sdk.md
+    reference/database-query.md: reference/python-sdk.md
     reference/1.3-http-ag-ui.md: reference/agent-runtime.md
     reference/1.4-a2a-integration.md: guides/integrate/a2a.md
     reference/2.1-extension-overview.md: guides/integrate/extensions/overview.md
@@ -219,17 +221,16 @@ extra:
       Reference: API和扩展开发
       Integrate DataAgent: 接入DataAgent
       Integration overview: 调用方式总览
-      Use the Python SDK: Python SDK 调用
       HTTP and AG-UI: REST 接口调用
       A2A integration: A2A 调用
       Extension development: 扩展开发
       Choose an extension: 选择扩展开发方式
-      Writing Plugin Extensions: 编写插件扩展
+      Writing Plugin Extensions: 插件扩展
       Skills: 编写 Skill
       Hooks: 编写 Hook
       Usage examples: 使用示例
       Launch the semantic-construct agent: 使用插件拉起semantic-construct agent
-      Query SQLite with the Python SDK: 通过 Python SDK 连接 SQLite 并问数
+      Query SQLite over REST: 通过 REST 连接 SQLite 并问数
       Human feedback in de-agent: 为 de-agent 的 SQL 任务加入人工复核
       Development: 参与DataAgent开发
       Development, testing and releases: 开发、测试与发布
@@ -329,7 +330,6 @@ nav:
   - Reference:
       - Integrate DataAgent:
           - Integration overview: en/reference/1.1-integration-overview.md
-          - Use the Python SDK: en/reference/1.2-python-sdk.md
           - HTTP and AG-UI: en/reference/1.3-http-ag-ui.md
           - A2A integration: en/reference/1.4-a2a-integration.md
       - Extension development:
@@ -339,7 +339,7 @@ nav:
           - Writing Plugin Extensions: en/reference/2.2-Plugins.md
       - Usage examples:
           - Launch the semantic-construct agent: en/reference/3.1-semantic-construct.md
-          - Query SQLite with the Python SDK: en/reference/3.2-database-query.md
+          - Query SQLite over REST: en/reference/3.2-database-query.md
           - Human feedback in de-agent: en/reference/2.8-de-agent-hitl.md
   - Development:
       - Development, testing and releases:

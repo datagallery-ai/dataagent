@@ -3,9 +3,9 @@ search:
   exclude: true
 ---
 
-# A2A integration · Call directly from Python
+# A2A integration · Send an HTTP request
 
-[A2A integration · Call directly from Python](1.4-a2a-integration.md#python-client)
+[A2A integration · Send an HTTP request](1.4-a2a-integration.md#python-client)
 
 <script>
 {
