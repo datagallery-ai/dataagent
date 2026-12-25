@@ -73,6 +73,27 @@ export const outputsCommand: Command = {
   }),
 };
 
+export const statsCommand: Command = {
+  name: 'stats',
+  description: 'Show run statistics (tokens, duration, tool calls)',
+  aliases: ['stat'],
+  execute: async () => ({
+    success: true,
+    message: 'Opening run statistics...',
+    data: { action: 'open_stats' },
+  }),
+};
+
+export const traceCommand: Command = {
+  name: 'trace',
+  description: 'Browse saved run records and their call timelines',
+  execute: async () => ({
+    success: true,
+    message: 'Opening run records...',
+    data: { action: 'open_trace_records' },
+  }),
+};
+
 export const resetCommand: Command = {
   name: 'reset',
   description: 'Reset session and start fresh',
@@ -387,6 +408,8 @@ function getAllCommands(): Command[] {
       description: 'Inspect context size and input tokens',
       execute: async () => ({ success: true, message: 'Opening context details', data: { action: 'open_context' } }),
     },
+    statsCommand,
+    traceCommand,
     datasourceCommand,
     skillCommand,
     resetCommand,

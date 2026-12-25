@@ -98,6 +98,36 @@ export type SessionUsageStats = {
   tokenUsageReported: boolean;
 };
 
+/**
+ * Terminal reconciliation with the backend's saved run record (trace file).
+ * Numbers here are authoritative once present; live numbers stay an estimate.
+ */
+export type LiveTraceRecord = {
+  runId: string;
+  /** "trace" = the saved record was fetched; "unavailable" = no record after retries. */
+  source: "trace" | "unavailable";
+  status?: "completed" | "error" | undefined;
+  errorMessage?: string | undefined;
+  durationMs?: number | undefined;
+  model?: string | undefined;
+  usage?: {
+    inputTokens?: number | null | undefined;
+    outputTokens?: number | null | undefined;
+    totalTokens?: number | null | undefined;
+    reasoningTokens?: number | null | undefined;
+    cacheReadTokens?: number | null | undefined;
+    modelCalls?: number | null | undefined;
+    modelCallsWithUsage?: number | null | undefined;
+  } | null;
+  totals?: {
+    modelCalls: number;
+    modelRounds: number;
+    toolCalls: number;
+    toolRounds: number;
+    subagentRuns: number;
+  } | undefined;
+};
+
 export type LiveRun = {
   runId?: string | undefined;
   agentResponseComplete?: boolean | undefined;
@@ -111,6 +141,7 @@ export type LiveRun = {
   runStartedAt?: number | undefined;
   runFinishedAt?: number | undefined;
   tokenUsage?: TokenUsageStats | undefined;
+  traceRecord?: LiveTraceRecord | undefined;
 };
 
 type AgUiLikeEvent = {
@@ -152,6 +183,18 @@ function tokenUsageFromRun(liveRun: LiveRun): {
   tokens: TokenUsageStats;
   tokenUsageReported: boolean;
 } {
+  // Terminal reconciliation: the saved run record wins over live estimates.
+  const traceUsage =
+    liveRun.traceRecord?.source === "trace" ? liveRun.traceRecord.usage : undefined;
+  if (traceUsage && (traceUsage.inputTokens != null || traceUsage.outputTokens != null)) {
+    return {
+      tokens: {
+        inputTokens: traceUsage.inputTokens ?? 0,
+        outputTokens: traceUsage.outputTokens ?? 0,
+      },
+      tokenUsageReported: true,
+    };
+  }
   const tokens = liveRun.tokenUsage ?? emptyTokenUsageStats();
   const tokenUsageReported =
     tokens.inputTokens > 0 ||
@@ -160,12 +203,16 @@ function tokenUsageFromRun(liveRun: LiveRun): {
 }
 
 export function deriveRunUsage(liveRun: LiveRun): RunUsageSnapshot {
+  const traceDuration =
+    liveRun.traceRecord?.source === "trace" ? liveRun.traceRecord.durationMs : undefined;
   const durationMs =
-    liveRun.runStartedAt !== undefined && liveRun.runFinishedAt !== undefined
-      ? Math.max(0, liveRun.runFinishedAt - liveRun.runStartedAt)
-      : liveRun.runStartedAt !== undefined && liveRun.runStatus === "running"
-        ? Math.max(0, Date.now() - liveRun.runStartedAt)
-        : undefined;
+    typeof traceDuration === "number"
+      ? traceDuration
+      : liveRun.runStartedAt !== undefined && liveRun.runFinishedAt !== undefined
+        ? Math.max(0, liveRun.runFinishedAt - liveRun.runStartedAt)
+        : liveRun.runStartedAt !== undefined && liveRun.runStatus === "running"
+          ? Math.max(0, Date.now() - liveRun.runStartedAt)
+          : undefined;
 
   const { tokens, tokenUsageReported } = tokenUsageFromRun(liveRun);
 
@@ -193,6 +240,22 @@ export function accumulateSessionUsage(
     toolCalls: mergeToolCallStats(session.toolCalls, run.toolCalls),
     sql: mergeSqlUsageStats(session.sql, run.sql),
     artifactCount: session.artifactCount + run.artifactCount,
+    tokens: mergeTokenUsageStats(session.tokens, run.tokens),
+    tokenUsageReported: session.tokenUsageReported || run.tokenUsageReported,
+  };
+}
+
+/**
+ * A run that ended waiting for input contributes tokens only: the task is not
+ * finished yet, so run/tool/artifact counts wait for the resume turn that
+ * completes it (that turn accumulates the full snapshot on its own record).
+ */
+export function accumulateSuspendedUsage(
+  session: SessionUsageStats,
+  run: RunUsageSnapshot,
+): SessionUsageStats {
+  return {
+    ...session,
     tokens: mergeTokenUsageStats(session.tokens, run.tokens),
     tokenUsageReported: session.tokenUsageReported || run.tokenUsageReported,
   };
@@ -241,6 +304,12 @@ export function reduceLiveRunEvent(state: LiveRun, event: AgUiLikeEvent): LiveRu
         agentResponseComplete: false,
         runStatus: "running",
         runStartedAt: Date.now(),
+        // The store merge keeps keys absent from the reduced state, so every
+        // per-run accumulator must be cleared with an explicit undefined.
+        runFinishedAt: undefined,
+        errorMessage: undefined,
+        tokenUsage: undefined,
+        traceRecord: undefined,
       };
     case "RUN_FINISHED":
       if ((event.metadata as Record<string, unknown> | undefined)?.status === "waiting_for_input") {

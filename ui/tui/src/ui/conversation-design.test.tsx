@@ -265,6 +265,22 @@ it('running duration keeps a fixed right edge across digit and minute transition
   }
 });
 
+it('the running line shows the live token estimate next to the timer', () => {
+  const columns = 80;
+  const progress = buildChatLines({
+    messages: [text('user', 'user', 'Test')], artifacts: [], columns, runStartedAt: 1000,
+    runTokens: { inputTokens: 12_300, outputTokens: 456 },
+  }).find((line) => line.key === 'run:progress')!;
+  const frame = renderPlain(progress.node, chatContentWidth(columns));
+  assert.match(frame, /Running.*12\.8k tokens/);
+
+  // No usage events yet — the token segment stays hidden instead of showing 0.
+  const without = buildChatLines({
+    messages: [text('user', 'user', 'Test')], artifacts: [], columns, runStartedAt: 1000,
+  }).find((line) => line.key === 'run:progress')!;
+  assert.doesNotMatch(renderPlain(without.node, chatContentWidth(columns)), /tokens/);
+});
+
 it('outputs appear once below their source reply with unlinked outputs kept at session level', () => {
   const linked: DataArtifact = {
     id: 'linked', title: '销售数据.csv', kind: 'csv', summary: '2 rows', createdByEventId: tool.id,

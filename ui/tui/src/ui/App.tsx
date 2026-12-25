@@ -7,6 +7,10 @@ import { ActivityPanel } from './ActivityPanel.js';
 import { ContextDetails } from './ContextDetails.js';
 import { EnhancedInputBox, ENHANCED_INPUT_RESERVED_ROWS } from './components/EnhancedInputBox.js';
 import { QueuedPromptDisplay } from './components/QueuedPromptDisplay.js';
+import { StatsScreen } from './StatsScreen.js';
+import { RunRecordsView } from './RunRecordsView.js';
+import { selectCurrentRunStats } from '../state/store.js';
+import type { LiveTraceRecord } from '../state/live-run-state.js';
 import {
   WorkspaceFrame,
   availableContentRows,
@@ -37,7 +41,14 @@ import { classifyError, formatErrorMessage, errorLogger } from '../protocol/erro
 import { commandProcessor } from '../commands/index.js';
 import type { CommandContext, CommandResult } from '../commands/types.js';
 import { ConfigClientError, type ConfigClient, type Datasource, type SessionListItem, type Skill } from '../config/index.js';
-import { interaction, type PendingInteraction, restoreMessages, type TuiContext } from '../protocol/session-client.js';
+import {
+  interaction,
+  type PendingInteraction,
+  restoreMessages,
+  type TraceRunDetail,
+  type TraceRunSummary,
+  type TuiContext,
+} from '../protocol/session-client.js';
 import type { Message } from '@ag-ui/core';
 import { TUI_COMMANDS } from '../connect.js';
 import { useTerminalLifecycle } from '../terminal-lifecycle.js';
@@ -348,6 +359,23 @@ export const App: React.FC<AppProps> = ({
   const [state, setState] = useState<TuiAppState>(store.getState());
   const pendingHitl = useRef<{ threadId: string; items: PendingInteraction[] }>({ threadId: '', items: [] });
   const checkpointMessageIds = useRef<{ threadId: string; ids: Set<string> }>({ threadId: '', ids: new Set() });
+  // /trace fetchers must keep a stable identity while the session stays the
+  // same: RunRecordsView re-fetches the list whenever the list callback
+  // changes, and every store notification re-renders this component. Fresh
+  // inline closures would cancel and restart the fetch on each streaming
+  // update. Keyed on the session client and thread id instead.
+  const traceSessionClient = tui?.sessions;
+  const traceThreadId = state.threadId;
+  const listTraceRecords = useCallback((): Promise<TraceRunSummary[]> => {
+    if (!traceSessionClient || !traceThreadId) return Promise.resolve([]);
+    return traceSessionClient.listRunTraces(traceThreadId);
+  }, [traceSessionClient, traceThreadId]);
+  const getTraceRecordDetail = useCallback((runId: string): Promise<TraceRunDetail> => {
+    if (!traceSessionClient || !traceThreadId) {
+      return Promise.reject(new Error('Session client is unavailable.'));
+    }
+    return traceSessionClient.getRunTrace(traceThreadId, runId);
+  }, [traceSessionClient, traceThreadId]);
   const showPendingHitl = (threadId: string, items: PendingInteraction[]) => {
     const previous = pendingHitl.current;
     pendingHitl.current = { threadId, items };
@@ -385,6 +413,8 @@ export const App: React.FC<AppProps> = ({
   const [contextOpen, setContextOpen] = useState(false);
   const [backendModel, setBackendModel] = useState<Pick<TuiContext, 'model' | 'contextWindow'> | undefined>(tui);
   const [outputsOpen, setOutputsOpen] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [traceRecordsOpen, setTraceRecordsOpen] = useState(false);
   const [sessionOutputs, setSessionOutputs] = useState<{ threadId: string; files: DataArtifact[] } | null>(null);
   const [datasourcePickerOpen, setDatasourcePickerOpen] = useState(false);
   const [datasourcePickerItems, setDatasourcePickerItems] = useState<ResourcePickerItem[]>([]);
@@ -488,7 +518,8 @@ export const App: React.FC<AppProps> = ({
     && !isRestoringSession
     ? startup
     : undefined;
-  const pickerOpen = sessionPickerOpen || datasourcePickerOpen || skillPickerOpen || outputsOpen || contextOpen;
+  const pickerOpen = sessionPickerOpen || datasourcePickerOpen || skillPickerOpen || outputsOpen
+    || contextOpen || statsOpen || traceRecordsOpen;
   const showResumeLoading = isRestoringSession && state.messages.length === 0;
   const fullRedrawSignature = [
     isHomeScreen ? 'home' : 'workspace',
@@ -681,6 +712,38 @@ export const App: React.FC<AppProps> = ({
   useEffect(() => {
     void resolveDefaultDatasourceId();
   }, [resolveDefaultDatasourceId]);
+
+  // Trace upgrade: runs that settled with an "unavailable" record (trace file
+  // landed after the retry window) get one more reconciliation when the run
+  // records view opens. Success swaps the estimate for the authoritative
+  // numbers in the summary line and session stats; failure keeps unavailable
+  // (reopening the view retries). Read state imperatively: the effect must
+  // fire on view toggle, not on every store notification.
+  useEffect(() => {
+    if (!traceRecordsOpen) return;
+    const sessions = tui?.sessions;
+    const current = store.getState();
+    const threadId = current.threadId;
+    if (!sessions || !threadId) return;
+    for (const runId of store.pendingTraceUpgrades(threadId)) {
+      void sessions.getRunTrace(threadId, runId)
+        .then((detail) => {
+          store.setTraceRecord(threadId, {
+            runId: detail.runId,
+            source: 'trace',
+            status: detail.status,
+            errorMessage: detail.errorMessage ?? undefined,
+            durationMs: detail.durationMs,
+            model: detail.model ?? undefined,
+            usage: detail.usage,
+            totals: detail.totals,
+          });
+        })
+        .catch(() => {
+          // Still no record: the run stays on its estimate contribution.
+        });
+    }
+  }, [traceRecordsOpen, tui, store]);
 
   useEffect(() => {
     if (!activeDatasourceId && !configClient) {
@@ -1228,9 +1291,13 @@ export const App: React.FC<AppProps> = ({
       if (command === '/exit' && !argument) {
         exitApplication('exit');
       } else if (command === '/help' && !argument) {
-        setCommandNotice({ kind: 'info', message: '/help · /clear (new conversation) · /stop · /resume [list|latest|id] · /outputs · /context · /exit' });
+        setCommandNotice({ kind: 'info', message: '/help · /clear (new conversation) · /stop · /resume [list|latest|id] · /outputs · /context · /stats · /trace · /exit' });
       } else if (command === '/context' && !argument) {
         setContextOpen(true);
+      } else if (command === '/stats' && !argument) {
+        setStatsOpen(true);
+      } else if (command === '/trace' && !argument) {
+        setTraceRecordsOpen(true);
       } else if (command === '/outputs' && !argument) {
         const threadId = store.getState().threadId;
         if (!threadId) {
@@ -1313,6 +1380,12 @@ export const App: React.FC<AppProps> = ({
             return;
           } else if (action === 'open_outputs') {
             setOutputsOpen(true);
+            return;
+          } else if (action === 'open_stats') {
+            setStatsOpen(true);
+            return;
+          } else if (action === 'open_trace_records') {
+            setTraceRecordsOpen(true);
             return;
           } else if (action === 'resume_session') {
             const sessionId = typeof commandData.sessionId === 'string'
@@ -1480,6 +1553,47 @@ export const App: React.FC<AppProps> = ({
           storeCurrentRunEvent(event);
         }
       };
+      // Terminal reconciliation: fetch the saved run record once the run has
+      // settled. The trace file appears when the root run ends, so retry a
+      // few times before declaring it unavailable.
+      const scheduleTraceFetch = (settledRunId: string) => {
+        const sessions = tui?.sessions;
+        if (!sessions) return;
+        void (async () => {
+          const delays = [0, 1_500, 3_000];
+          for (const delay of delays) {
+            if (delay > 0) {
+              await new Promise((resolve) => setTimeout(resolve, delay));
+            }
+            // Bail out only when the session itself changed (cleared or
+            // switched). A newer turn in the same session must not stop the
+            // fetch: the settled run still needs its record to be counted.
+            const current = store.getState();
+            if (current.threadId !== threadId) return;
+            try {
+              const detail = await sessions.getRunTrace(threadId, settledRunId);
+              const record: LiveTraceRecord = {
+                runId: detail.runId,
+                source: 'trace',
+                status: detail.status,
+                errorMessage: detail.errorMessage ?? undefined,
+                durationMs: detail.durationMs,
+                model: detail.model ?? undefined,
+                usage: detail.usage,
+                totals: detail.totals,
+              };
+              store.setTraceRecord(threadId, record);
+              return;
+            } catch {
+              // Retry; the last attempt records "unavailable".
+            }
+          }
+          const latest = store.getState();
+          if (latest.threadId === threadId) {
+            store.setTraceRecord(threadId, { runId: settledRunId, source: 'unavailable' });
+          }
+        })();
+      };
 
       if (attempt === 0) {
         store.addAssistantMessage('', true);
@@ -1591,8 +1705,15 @@ export const App: React.FC<AppProps> = ({
             flushTextBuffer(false);
             store.finalizeReasoningMessage();
             storeCurrentRunEvent(runtimeEvent);
-            if (tui && !pendingHitl.current.items.length) {
-              store.addRunSummary(threadId, runId, 'completed', performance.now() - startedAt);
+            if (tui) {
+              if (!pendingHitl.current.items.length) {
+                store.addRunSummary(threadId, runId, 'completed', performance.now() - startedAt);
+              }
+              // A run that ended waiting for input still produced its own saved
+              // record: fetch it too so the pre-answer usage joins the session
+              // totals. The resume turn fetches its own record; the task itself
+              // (run counts) completes only once, with the resume turn.
+              scheduleTraceFetch(runId);
             }
           } else if (event.type === 'RUN_ERROR') {
             if (tui && hitlAnswers) hitlRefreshRequired.current = threadId;
@@ -1608,6 +1729,7 @@ export const App: React.FC<AppProps> = ({
               stopRequestedRef.current = null;
               store.finalizeAssistantMessage();
               store.addRunSummary(threadId, runId, 'interrupted', performance.now() - startedAt);
+              scheduleTraceFetch(runId);
               setCommandNotice({
                 kind: 'info',
                 message: 'Stopped. This conversation stays on the same thread.',
@@ -1618,6 +1740,7 @@ export const App: React.FC<AppProps> = ({
               store.appendToAssistantMessage(`\n\nError [${code}]: ${errorMessage}`);
               store.finalizeAssistantMessage();
               store.addRunSummary(threadId, runId, 'failed', performance.now() - startedAt);
+              scheduleTraceFetch(runId);
             } else {
               const classifiedError = classifyError(new Error(errorMessage));
               errorLogger.log(classifiedError, { threadId, runId });
@@ -1688,6 +1811,7 @@ export const App: React.FC<AppProps> = ({
             type: 'RUN_ERROR', runId: currentAttemptRunId(), message: 'Stopped',
           });
           store.addRunSummary(threadId, runId, 'interrupted', performance.now() - startedAt);
+          scheduleTraceFetch(runId);
           setRetryCount(0);
           setCommandNotice({
             kind: 'info',
@@ -1706,6 +1830,7 @@ export const App: React.FC<AppProps> = ({
           store.addRunSummary(threadId, runId,
             error instanceof AguiClientError && error.statusCode !== undefined ? 'failed' : 'interrupted',
             performance.now() - startedAt);
+          scheduleTraceFetch(runId);
           setRetryCount(0);
           return;
         }
@@ -1952,6 +2077,26 @@ export const App: React.FC<AppProps> = ({
             }}
           />
         </Box>
+      ) : statsOpen ? (
+        <StatsScreen
+          stats={selectCurrentRunStats(store.getState())}
+          session={store.getState().sessionStats}
+          columns={Math.max(20, terminalColumns - 2)}
+          rows={workspaceRows}
+          onCancel={() => {
+            setStatsOpen(false);
+          }}
+        />
+      ) : traceRecordsOpen ? (
+        <RunRecordsView
+          columns={Math.max(20, terminalColumns - 2)}
+          rows={workspaceRows}
+          list={listTraceRecords}
+          detail={getTraceRecordDetail}
+          onCancel={() => {
+            setTraceRecordsOpen(false);
+          }}
+        />
       ) : (
         <WorkspaceFrame
           rows={workspaceRows}
@@ -2060,6 +2205,7 @@ export const App: React.FC<AppProps> = ({
                           compactMode={compactMode}
                           thoughtExpanded={thoughtExpanded}
                           runStartedAt={state.runStatus === 'running' ? runClockRef.current?.startedAt : undefined}
+                          runTokens={state.tokenUsage}
                         />
                       )}
                     </Box>

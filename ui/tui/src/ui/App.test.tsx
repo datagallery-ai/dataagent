@@ -15,6 +15,21 @@ import type { AgentClient, RunAgentInput } from '../protocol/types.js';
 
 /** Success envelope used by every /api/v1 JSON route. */
 const ok = (data: unknown) => Response.json({ success: true, data });
+/** Saved run record served to the terminal-reconciliation fetch after a run settles. */
+const traceOk = (url: URL | RequestInfo) => ok({
+  runId: decodeURIComponent(String(url).split('/traces/')[1] ?? 'trace-run'),
+  nativeRunId: 'native',
+  threadId: 'ui-test',
+  status: 'completed',
+  errorMessage: null,
+  startedAt: null,
+  endedAt: null,
+  durationMs: 0,
+  model: null,
+  usage: null,
+  totals: { modelCalls: 0, modelRounds: 0, toolCalls: 0, toolRounds: 0, subagentRuns: 0 },
+  steps: [],
+});
 
 const views: Array<ReturnType<typeof render>> = [];
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -230,6 +245,7 @@ it('Ink uses a final snapshot when the provider emits no text deltas', async () 
   assert.match(store.getState().messages.map(getMessageTextContent).join('\n'), /Snapshot answer/);
 });
 
+
 it('Ink resumes native saved messages, rejects unsupported commands, and clears to a new thread', async () => {
   const requests: string[] = [];
   const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
@@ -263,7 +279,9 @@ it('Ink resumes native saved messages, rejects unsupported commands, and clears 
   assert.deepEqual(requests, ['http://127.0.0.1:8790/api/v1/sessions/saved-thread']);
   await until(() => current.frames.join('').includes('no work was replayed'));
   await submit('/outputs');
-  await until(() => latestOutputFrame(current).includes('restored.csv'));
+  // Frames are Ink diff chunks; the last matching frame is not guaranteed to
+  // repaint the file rows, so assert on the accumulated output instead.
+  await until(() => current.frames.join('').includes('restored.csv'));
   assert.equal(store.getState().artifacts.length, 0);
   current.stdin.write('\x1b');
   await until(() => latestOutputFrame(current).includes('GLM-5.2'));
@@ -525,6 +543,56 @@ async function submit(current: ReturnType<typeof view>, text: string) {
   await tick();
 }
 const transcript = () => store.getState().messages.map(getMessageTextContent).join('\n');
+
+it('HITL: pre-answer usage joins session totals and the task counts once', async () => {
+  const requests: RunAgentInput[] = [];
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    const runId = decodeURIComponent(String(url).split('/traces/')[1] ?? '');
+    return ok({
+      runId,
+      nativeRunId: runId,
+      threadId: 'ui-test',
+      status: 'completed',
+      errorMessage: null,
+      startedAt: null,
+      endedAt: null,
+      durationMs: 10,
+      model: null,
+      // The question turn spent 14 tokens; the answer turn 26.
+      usage: requests[0]?.runId === runId
+        ? { inputTokens: 10, outputTokens: 4, totalTokens: 14, reasoningTokens: null, cacheReadTokens: null }
+        : { inputTokens: 20, outputTokens: 6, totalTokens: 26, reasoningTokens: null, cacheReadTokens: null },
+      totals: { modelCalls: 1, modelRounds: 1, toolCalls: 0, toolRounds: 0, subagentRuns: 0 },
+      steps: [],
+    });
+  });
+  const current = view({ async *runAgent(input) {
+    requests.push(input);
+    yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+    if (!input.answers) {
+      yield { type: 'CUSTOM', name: 'human_feedback', value: [{
+        type: 'human_feedback', interruptId: 'approve', message: 'Proceed?', options: ['yes'],
+      }] } as BaseEvent;
+      yield { type: 'RUN_FINISHED', runId: input.runId, metadata: { status: 'waiting_for_input' } } as BaseEvent;
+    } else {
+      yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'done', delta: 'done' } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_END', messageId: 'done' } as BaseEvent;
+      yield { type: 'RUN_FINISHED', runId: input.runId, metadata: { status: 'completed' } } as BaseEvent;
+    }
+  } }, 80, 24, sessions);
+  await tick();
+  await submit(current, 'Run it');
+  await until(() => store.getState().runStatus === 'suspended');
+  await submit(current, 'yes');
+  await until(() => requests.length === 2 && store.getState().runStatus === 'completed');
+  // Both segments' records land (the question turn's fetch starts while it
+  // is still suspended; the answer turn fetches after settling).
+  await until(() => store.getState().sessionStats.tokens.inputTokens === 30);
+  const stats = store.getState().sessionStats;
+  assert.equal(stats.runCount, 1, 'the HITL round is one task, not two');
+  assert.equal(stats.completedRuns, 1);
+  assert.deepEqual(stats.tokens, { inputTokens: 30, outputTokens: 10 });
+});
 const summaries = () => store.getState().messages.filter((message) => message.runSummary);
 
 it('shows native child progress before the task, expands steps and keeps child output out of the answer', async () => {
@@ -819,6 +887,16 @@ for (const columns of [60, 80, 160]) it(`/outputs opens and closes the full view
     if (String(url).includes('/outputs/preview?')) {
       return ok({ type: 'file', path: '销售报告.md', content: '# Sales\n\nTotal: 42' });
     }
+    if (String(url).includes('/traces/')) {
+      // Terminal reconciliation fetches the saved run record after RUN_FINISHED.
+      return ok({
+        runId: 'trace-run', nativeRunId: 'trace-native', threadId: 'ui-test',
+        status: 'completed', errorMessage: null, startedAt: null, endedAt: null,
+        durationMs: 0, model: null, usage: null,
+        totals: { modelCalls: 0, modelRounds: 0, toolCalls: 0, toolRounds: 0, subagentRuns: 0 },
+        steps: [],
+      });
+    }
     assert.equal(String(url), 'http://127.0.0.1:8790/api/v1/sessions/ui-test/outputs');
     return ok({ files: [{ path: '销售报告.md', size: 20, modifiedAt: '2026-09-23T00:00:00Z' }] });
   });
@@ -842,10 +920,11 @@ for (const columns of [60, 80, 160]) it(`/outputs opens and closes the full view
   assert.match(frame(), /Report ready/);
   assert.doesNotMatch(frame(), /Outputs 1|Ctrl\+G/);
   assert.equal(requests.length, 1);
-  assert.equal(calls.length, 2);
+  // outputs list + trace record (terminal reconciliation) + outputs preview.
+  assert.equal(calls.length, 3);
   await submit(current, '/outputs');
   await until(() => frame().includes('Outputs (1)'));
-  assert.equal(calls.length, 3); // Reopening refreshes files instead of caching the list.
+  assert.equal(calls.length, 4); // Reopening refreshes files instead of caching the list.
 });
 
 it('/outputs opens the empty view and q returns to the home composer', async () => {
@@ -1084,6 +1163,7 @@ for (const failure of ['RUN_ERROR', 'disconnect', 'stop'] as const) {
     let refreshes = 0;
     const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
       if (String(url).endsWith('/cancel')) return new Response(null, { status: 204 });
+      if (String(url).includes('/traces/')) return traceOk(url);
       refreshes++;
       return ok({ threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
         status: 'interrupted', hasCheckpoint: true, notice: null, messages: [], pendingInteractions: [] });
@@ -1130,7 +1210,8 @@ for (const recovery of ['offline', 'still-running'] as const) {
   it(`HITL answer recovery retries synchronization before sending when ${recovery}`, async () => {
     const requests: RunAgentInput[] = [];
     let refreshes = 0;
-    const sessions = new SessionClient('http://127.0.0.1:8790', async () => {
+    const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+      if (String(url).includes('/traces/')) return traceOk(url);
       refreshes++;
       if (refreshes === 1 && recovery === 'offline') throw new Error('Offline');
       return ok({ threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
@@ -1168,7 +1249,8 @@ for (const interruptId of ['old', 'remaining']) {
   it(`HITL answer recovery retains the authoritative pending interrupt ${interruptId}`, async () => {
     const requests: RunAgentInput[] = [];
     let refreshed = false;
-    const sessions = new SessionClient('http://127.0.0.1:8790', async () => {
+    const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+      if (String(url).includes('/traces/')) return traceOk(url);
       refreshed = true;
       return ok({ threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
         status: 'interrupted', hasCheckpoint: true, notice: null, messages: [],
@@ -1207,7 +1289,8 @@ it('HITL answer recovery blocks queued messages until pending interactions are s
   let finishRefresh!: () => void;
   const refreshGate = new Promise<void>(resolve => { finishRefresh = resolve; });
   let refreshing = false;
-  const sessions = new SessionClient('http://127.0.0.1:8790', async () => {
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    if (String(url).includes('/traces/')) return traceOk(url);
     refreshing = true;
     await refreshGate;
     return ok({ threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
@@ -1263,7 +1346,8 @@ it('HITL manual recovery holds queued prompts while preparing the manual run', a
     }
   }
   let refreshes = 0;
-  const sessions = new SessionClient('http://127.0.0.1:8790', async () => {
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    if (String(url).includes('/traces/')) return traceOk(url);
     if (++refreshes === 1) throw new Error('Offline');
     preparingManual = true;
     return ok({ threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
@@ -1341,4 +1425,101 @@ it('/resume restores HITL and renders all new snapshot replies exactly once', as
   assert.equal(transcript().match(/Saved analysis/g)?.length, 1);
   assert.equal(transcript().match(/Fresh analysis/g)?.length, 1);
   assert.equal(transcript().match(/Final SQL/g)?.length, 1);
+});
+
+
+it('token_usage events surface live, then reconcile the summary with the record', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let seenRunId: string | undefined;
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    if (String(url).includes('/traces/')) {
+      // Record values deliberately differ from the live estimate; the record
+      // echoes the run's own id so the strict store guard accepts it.
+      return ok({
+        runId: seenRunId ?? 'trace-run', nativeRunId: 'native', threadId: 'ui-test',
+        status: 'completed', errorMessage: null, startedAt: null, endedAt: null,
+        durationMs: 4100, model: 'record-model',
+        usage: { inputTokens: 5000, outputTokens: 200, totalTokens: 5200, reasoningTokens: null, cacheReadTokens: null, modelCalls: 2, modelCallsWithUsage: 2 },
+        totals: { modelCalls: 2, modelRounds: 1, toolCalls: 1, toolRounds: 1, subagentRuns: 0 },
+        steps: [],
+      });
+    }
+    throw new Error('Unexpected session call');
+  });
+  const current = view({ async *runAgent(input) {
+    seenRunId = input.runId;
+    yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+    yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'Working…' } as BaseEvent;
+    yield {
+      type: 'CUSTOM', name: 'token_usage',
+      value: { input_tokens: 1200, output_tokens: 40, total_tokens: 1240, step_number: 1 },
+    } as BaseEvent;
+    await gate;
+    yield { type: 'RUN_FINISHED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+  } }, 80, 24, sessions);
+  await tick();
+  await submit(current, 'Probe tokens');
+  await until(() => (store.getState().tokenUsage?.inputTokens ?? 0) === 1200);
+  // The running line must render the estimate while the run is in flight.
+  await until(() => current.frames.map(stripVTControlCharacters).join('').includes('1.2k tokens'));
+  release();
+  await until(() => store.getState().runStatus === 'completed');
+  const completedFrames = () => current.frames.map(stripVTControlCharacters).join('');
+  // The completion line reconciles to the saved record (tokens and duration).
+  // The transient live estimate may be replaced within the same tick, so only
+  // the reconciled values are asserted.
+  await until(() => /Run completed[^\n]*4\.1s · 5\.2k tokens/.test(completedFrames()));
+  // /stats shows the session total accumulated from reconciled records.
+  await submit(current, '/stats');
+  await until(() => current.frames.map(stripVTControlCharacters).join('').includes('Session Total'));
+  const statsFrame = current.frames.map(stripVTControlCharacters).at(-1)!;
+  assert.match(statsFrame, /Session Total/);
+  assert.match(statsFrame, /5,200/);
+});
+
+it('/trace keeps its list fetch stable across unrelated store notifications', async () => {
+  // Regression: the list/detail callbacks were inline closures, so every App
+  // re-render (each store notification during streaming) re-ran the list
+  // effect, cancelled the in-flight fetch and started a new one.
+  let listCalls = 0;
+  const gates: Array<() => void> = [];
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    const u = String(url);
+    if (u.endsWith('/traces')) {
+      listCalls += 1;
+      return new Promise<Response>((resolve) => {
+        gates.push(() => resolve(ok({
+          threadId: 'ui-test',
+          runs: [{
+            runId: 'run-001', nativeRunId: 'native-001', threadId: 'ui-test',
+            status: 'completed', errorMessage: null,
+            startedAt: '2026-12-04T03:17:16.388Z', endedAt: '2026-12-04T03:17:17.999Z',
+            durationMs: 1612, model: 'test-model',
+            usage: { inputTokens: 5960, outputTokens: 20, totalTokens: 5980, reasoningTokens: null, cacheReadTokens: null, modelCalls: 1, modelCallsWithUsage: 1 },
+            totals: { modelCalls: 1, modelRounds: 1, toolCalls: 2, toolRounds: 1, subagentRuns: 0 },
+          }],
+        })));
+      });
+    }
+    if (u.includes('/traces/')) return traceOk(url);
+    throw new Error(`Unexpected session call: ${u}`);
+  });
+  const current = view({ async *runAgent() { throw new Error('Must not call the model'); } }, 80, 24, sessions);
+  await tick();
+  await submit(current, '/trace');
+  await until(() => listCalls >= 1 && current.frames.join('').includes('Loading'));
+  // Store notifications re-render App (as streaming updates do), spaced so
+  // each one lands in its own commit. None of them may re-fetch the list.
+  for (const noise of ['noise-1', 'noise-2']) {
+    store.addAssistantMessage(noise, true);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await tick(); await tick();
+  assert.equal(listCalls, 1, 'unrelated store notifications must not re-fetch the /trace list');
+  // The single in-flight response is still accepted once released.
+  for (const gate of gates.splice(0)) gate();
+  const plainFrames = () => current.frames.map(stripVTControlCharacters).join('');
+  await until(() => plainFrames().includes('2 tools / 1 rounds'));
+  assert.equal(listCalls, 1, 'the released response renders without a refetch');
 });

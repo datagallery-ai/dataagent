@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { createInitialLiveRun, reduceLiveRunEvent } from './live-run-state.js';
+import { createInitialLiveRun, deriveRunUsage, reduceLiveRunEvent } from './live-run-state.js';
 
 it('duplicate starts retain dispatch time and all in-progress tool state', () => {
   let state = reduceLiveRunEvent(createInitialLiveRun(), { type: 'RUN_STARTED', runId: 'root' });
@@ -170,4 +170,79 @@ it('links an artifact only to its recorded tool call', () => {
   ]) state = reduceLiveRunEvent(state, { type: 'CUSTOM', name: 'artifact', value });
   assert.equal(state.artifacts.find((item) => item.id === 'standalone')?.createdByEventId, undefined);
   assert.equal(state.artifacts.find((item) => item.id === 'linked')?.createdByEventId, 'sql');
+});
+
+it('deriveRunUsage prefers the saved trace record for tokens and duration', () => {
+  const record = {
+    runId: 'root',
+    source: 'trace' as const,
+    status: 'completed' as const,
+    durationMs: 4123,
+    model: 'record-model',
+    usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120, reasoningTokens: 5, cacheReadTokens: 7, modelCalls: 3, modelCallsWithUsage: 2 },
+    totals: { modelCalls: 3, modelRounds: 2, toolCalls: 2, toolRounds: 1, subagentRuns: 1 },
+  };
+  let state = reduceLiveRunEvent(createInitialLiveRun(), { type: 'RUN_STARTED', runId: 'root' });
+  state = reduceLiveRunEvent(state, { type: 'RUN_FINISHED' });
+  const withRecord = { ...state, traceRecord: record };
+  const usage = deriveRunUsage(withRecord);
+  assert.equal(usage.durationMs, 4123);
+  assert.deepEqual(usage.tokens, { inputTokens: 100, outputTokens: 20 });
+  assert.equal(usage.tokenUsageReported, true);
+
+  // Unavailable record falls back to live numbers: the run's own wall-clock
+  // span and the live token_usage estimate. Equal-value assertions — a
+  // "not the record value" assertion would also pass on undefined.
+  let estimated = reduceLiveRunEvent(createInitialLiveRun(), { type: 'RUN_STARTED', runId: 'root' });
+  estimated = reduceLiveRunEvent(estimated, {
+    type: 'CUSTOM', name: 'token_usage',
+    value: { input_tokens: 100, output_tokens: 5, step_number: 1 },
+  });
+  estimated = reduceLiveRunEvent(estimated, { type: 'RUN_FINISHED' });
+  const unavailable = deriveRunUsage({
+    ...estimated,
+    runStartedAt: 1_000,
+    runFinishedAt: 3_500,
+    traceRecord: { runId: 'root', source: 'unavailable' },
+  });
+  assert.equal(unavailable.durationMs, 2_500);
+  assert.deepEqual(unavailable.tokens, { inputTokens: 100, outputTokens: 5 });
+  assert.equal(unavailable.tokenUsageReported, true);
+
+  // Without a live estimate the same fallback reports zero tokens: the
+  // unavailable upgrade path then keeps the empty contribution.
+  const noEstimate = deriveRunUsage({
+    ...state,
+    runStartedAt: 1_000,
+    runFinishedAt: 3_500,
+    traceRecord: { runId: 'root', source: 'unavailable' },
+  });
+  assert.equal(noEstimate.durationMs, 2_500);
+  assert.deepEqual(noEstimate.tokens, { inputTokens: 0, outputTokens: 0 });
+  assert.equal(noEstimate.tokenUsageReported, false);
+});
+
+it('a new run start clears the previous trace record', () => {
+  let state = reduceLiveRunEvent(createInitialLiveRun(), { type: 'RUN_STARTED', runId: 'first' });
+  state = reduceLiveRunEvent(state, { type: 'RUN_FINISHED' });
+  state = { ...state, traceRecord: { runId: 'first', source: 'trace' } };
+  state = reduceLiveRunEvent(state, { type: 'RUN_STARTED', runId: 'second' });
+  assert.equal(state.traceRecord, undefined);
+  assert.equal(state.runId, 'second');
+});
+
+it('a new run clears the token accumulator with explicit keys', () => {
+  let state = reduceLiveRunEvent(createInitialLiveRun(), { type: 'RUN_STARTED', runId: 'r1' });
+  state = reduceLiveRunEvent(state, {
+    type: 'CUSTOM', name: 'token_usage',
+    value: { input_tokens: 49_200, output_tokens: 300, total_tokens: 49_500, step_number: 1 },
+  });
+  assert.equal(state.tokenUsage?.inputTokens, 49_200);
+  state = reduceLiveRunEvent(state, { type: 'RUN_STARTED', runId: 'r2' });
+  // The store merge revives absent keys from the previous state, so the reset
+  // must write explicit undefined keys, not rely on createInitialLiveRun.
+  assert.equal('tokenUsage' in state, true);
+  assert.equal(state.tokenUsage, undefined);
+  assert.equal('runFinishedAt' in state, true);
+  assert.equal('traceRecord' in state, true);
 });

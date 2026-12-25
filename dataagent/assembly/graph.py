@@ -44,6 +44,7 @@ from dataagent.extensions.skills import VersionedSkillsMiddleware, compile_skill
 from dataagent.extensions.subagents import collect_subagents
 from dataagent.extensions.tools import collect_tools
 from dataagent.extensions.tracing import LocalLangChainTracer
+from dataagent.extensions.usage_reporting import UsageReportingCallback, UsageReportingMiddleware
 from dataagent.semantic_client import SemanticServiceClient
 
 
@@ -75,6 +76,10 @@ def build_native_middleware(
         *(loop_middleware(loop_detection) if loop_detection is not None else []),
         *compiled_hooks,
         ToolErrorMiddleware(on_error=_correctable_error),
+        # Root stack only: subagent CUSTOM events are filtered out by the
+        # server in attributed mode. Placed at the stack tail (innermost),
+        # right where the model's final response usage is read.
+        *([UsageReportingMiddleware()] if root else []),
     ]
 
 
@@ -189,13 +194,18 @@ def _require_declared_entry(subagents, entry, owner):
     )
 
 
-def build_entry_graph(runnable, *, entry, checkpointer, session, context, loop_detection):
+def build_entry_graph(
+    runnable, *, entry, checkpointer, session, context, loop_detection, usage_reporting=False
+):
     """Mount one compiled-subagent Runnable as the whole graph.
 
     A compiled entry owns its own graph, so it never receives
     ``build_native_middleware``; the inherited callback is its only guard and it
     therefore covers text repetition only. ``propagate_loops`` raises that
     detection even when the entry catches it and returns a normal reply.
+    ``usage_reporting`` attaches ``UsageReportingCallback`` here so the entry
+    emits live ``token_usage`` events like the default root (manifest entries
+    get theirs from their own middleware instead).
     """
     if loop_detection.enabled:
         runnable = propagate_loops(runnable, entry)
@@ -213,6 +223,7 @@ def build_entry_graph(runnable, *, entry, checkpointer, session, context, loop_d
                 agent_names=(entry,),
             ),
             *loop_callbacks(loop_detection),
+            *([UsageReportingCallback()] if usage_reporting else []),
         ],
     )
 
@@ -251,6 +262,10 @@ def _build_manifest_entry(
         if extension_revision is not None
         else []
     )
+    # The manifest entry is the root: mount usage reporting with the same
+    # contract as the default root graph (build_native_middleware root=True)
+    # so live CUSTOM token_usage events reach the client.
+    middleware.append(UsageReportingMiddleware())
     runnable = create_deep_agent(
         name=entry.manifest.id,
         model=context.get_model(),
@@ -289,6 +304,7 @@ def _build_compiled_entry(runtime, subagents, *, checkpointer, session, context)
         session=session,
         context=context,
         loop_detection=runtime.settings.dataagent.loop_detection,
+        usage_reporting=True,
     )
 
 

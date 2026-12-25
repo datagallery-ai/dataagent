@@ -27,6 +27,94 @@ const session = summary.extend({
 });
 export type SessionDetail = z.infer<typeof session>;
 
+const traceUsage = z.object({
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  totalTokens: z.number().nullable(),
+  reasoningTokens: z.number().nullable(),
+  cacheReadTokens: z.number().nullable(),
+  modelCalls: z.number().nullable().optional(),
+  modelCallsWithUsage: z.number().nullable().optional(),
+});
+const traceTotals = z.object({
+  modelCalls: z.number(),
+  modelRounds: z.number(),
+  toolCalls: z.number(),
+  toolRounds: z.number(),
+  subagentRuns: z.number(),
+});
+export const traceSummary = z.object({
+  runId: z.string(),
+  nativeRunId: z.string(),
+  threadId: z.string(),
+  status: z.enum(["completed", "error"]),
+  errorMessage: z.string().nullable().optional(),
+  startedAt: z.string().nullable().optional(),
+  endedAt: z.string().nullable().optional(),
+  durationMs: z.number(),
+  model: z.string().nullable().optional(),
+  usage: traceUsage.nullable(),
+  totals: traceTotals,
+});
+export type TraceRunSummary = z.infer<typeof traceSummary>;
+const traceIo = z.object({ content: z.unknown(), truncated: z.boolean() });
+const traceSubagent: z.ZodType<TraceSubagent> = z.lazy(() =>
+  z.object({
+    name: z.string(),
+    status: z.enum(["ok", "error"]),
+    errorMessage: z.string().nullable().optional(),
+    startedAt: z.string().nullable().optional(),
+    endedAt: z.string().nullable().optional(),
+    durationMs: z.number(),
+    modelCalls: z.number(),
+    toolCalls: z.number(),
+    toolRounds: z.number(),
+    usage: traceUsage.nullable(),
+    subagents: z.array(z.lazy(() => traceSubagent)),
+  }),
+);
+export type TraceSubagent = {
+  name: string;
+  status: "ok" | "error";
+  errorMessage?: string | null | undefined;
+  startedAt?: string | null | undefined;
+  endedAt?: string | null | undefined;
+  durationMs: number;
+  modelCalls: number;
+  toolCalls: number;
+  toolRounds: number;
+  usage: z.infer<typeof traceUsage> | null;
+  subagents: TraceSubagent[];
+};
+export const traceDetail = traceSummary.extend({
+  steps: z.array(
+    z.object({
+      kind: z.enum(["model", "tools"]),
+      status: z.enum(["ok", "error"]),
+      errorMessage: z.string().nullable().optional(),
+      startedAt: z.string().nullable().optional(),
+      endedAt: z.string().nullable().optional(),
+      durationMs: z.number(),
+      calls: z.array(
+        z.object({
+          name: z.string().optional(),
+          model: z.string().nullable().optional(),
+          status: z.enum(["ok", "error"]),
+          errorMessage: z.string().nullable().optional(),
+          startedAt: z.string().nullable().optional(),
+          endedAt: z.string().nullable().optional(),
+          durationMs: z.number(),
+          usage: traceUsage.nullable().optional(),
+          subagent: traceSubagent.nullable().optional(),
+          input: traceIo.optional(),
+          output: traceIo.optional(),
+        }),
+      ),
+    }),
+  ),
+});
+export type TraceRunDetail = z.infer<typeof traceDetail>;
+
 export class SessionClient {
   constructor(private baseUrl: string, private fetchImpl: typeof fetch) {}
 
@@ -91,6 +179,28 @@ export class SessionClient {
       ...preview,
       content: `${preview.content}\n\n[Preview truncated at 64 KiB; open the file locally for full content.]`,
     };
+  }
+
+  /** Saved per-run execution records derived from the backend's trace files. */
+  async listRunTraces(threadId: string): Promise<TraceRunSummary[]> {
+    let body: unknown;
+    try {
+      body = await this.read(`/api/v1/sessions/${encodeURIComponent(threadId)}/traces`);
+    } catch (error) {
+      // A conversation that has not run yet has no session and no trace records.
+      if (error instanceof AguiClientError && error.statusCode === 404) return [];
+      throw error;
+    }
+    const value = z.object({ runs: z.array(traceSummary) }).parse(body);
+    return value.runs;
+  }
+
+  async getRunTrace(threadId: string, runId: string): Promise<TraceRunDetail> {
+    return traceDetail.parse(
+      await this.read(
+        `/api/v1/sessions/${encodeURIComponent(threadId)}/traces/${encodeURIComponent(runId)}`,
+      ),
+    );
   }
 }
 

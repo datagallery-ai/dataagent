@@ -1,10 +1,18 @@
 import React from 'react';
 import { Box, Text } from 'ink';
-import type { RunUsageSnapshot } from '../../state/index.js';
+import type { RunUsageSnapshot, SessionUsageStats } from '../../state/index.js';
 import { getStatusColor, inkColors } from '../theme.js';
 
 interface StatsViewProps {
   stats: RunUsageSnapshot;
+  /** Reconciled per-run accumulations; rendered when at least one run settled. */
+  session?: SessionUsageStats | undefined;
+  /**
+   * Condensed layout for short terminals: sections fold their rows into one
+   * line each so Ink never clips (clipping overprints earlier rows mid-line).
+   * StatsScreen decides by comparing the row budget against the viewport.
+   */
+  compact?: boolean | undefined;
 }
 
 /**
@@ -125,7 +133,7 @@ const SectionHeader: React.FC<{ title: string }> = ({ title }) => {
 /**
  * StatsView component - displays comprehensive run statistics
  */
-export const StatsView: React.FC<StatsViewProps> = ({ stats }) => {
+export const StatsView: React.FC<StatsViewProps> = ({ stats, session, compact = false }) => {
   // Run status display
   const getRunStatusDisplay = (): { color: string; icon: string; text: string } => {
     switch (stats.runStatus) {
@@ -165,6 +173,87 @@ export const StatsView: React.FC<StatsViewProps> = ({ stats }) => {
 
   return (
     <Box flexDirection="column" paddingX={1}>
+      {compact ? (
+        <>
+          {/* Condensed layout: one line per section, fixed ordering, no
+              progress bars — fits 80×24 (21 usable rows) without clipping. */}
+          <SectionHeader title="Run Status" />
+          <StatsRow
+            label={runDisplay.text}
+            value={
+              stats.durationMs !== undefined
+                ? formatDuration(stats.durationMs)
+                : stats.runStatus
+            }
+            color={runDisplay.color}
+          />
+          {stats.errorMessage && (
+            <StatsRow label="Error" value={stats.errorMessage} color={inkColors.error} />
+          )}
+          {session && session.runCount > 0 && (
+            <>
+              <SectionHeader title="Session Total" />
+              <StatsRow
+                label="Runs"
+                value={`${session.completedRuns} ok / ${session.failedRuns} failed`}
+              />
+              {session.tokenUsageReported && (
+                <StatsRow
+                  label="Tokens"
+                  value={`in ${formatNumber(session.tokens.inputTokens)} / out ${formatNumber(
+                    session.tokens.outputTokens,
+                  )} / total ${formatNumber(
+                    session.tokens.inputTokens + session.tokens.outputTokens,
+                  )}`}
+                  color={inkColors.accent}
+                />
+              )}
+            </>
+          )}
+          <SectionHeader title="Tool Calls" />
+          <StatsRow
+            label="Calls"
+            value={`${stats.toolCalls.total} total · ${stats.toolCalls.success} ✓ · ${stats.toolCalls.failed} ✖`}
+          />
+          <SectionHeader title="SQL Queries" />
+          <StatsRow
+            label="Queries"
+            value={`${stats.sql.total} total · ${stats.sql.success} ✓ · ${stats.sql.failed} ✖ · ${formatNumber(
+              stats.sql.rowsScanned,
+            )} rows`}
+          />
+          {stats.tokenUsageReported && (
+            <>
+              <SectionHeader title="Token Usage" />
+              <StatsRow
+                label="Tokens"
+                value={`in ${formatNumber(stats.tokens.inputTokens)} / out ${formatNumber(
+                  stats.tokens.outputTokens,
+                )} / total ${formatNumber(totalTokens)}`}
+                color={inkColors.accent}
+              />
+            </>
+          )}
+          <SectionHeader title="Artifacts" />
+          <StatsRow label="Artifacts" value={formatNumber(stats.artifactCount)} />
+          {stats.runStatus === 'completed' && (
+            <Box marginTop={1} borderStyle="round" borderColor={inkColors.success} paddingX={1}>
+              <Text color={inkColors.success}>
+                ✓ Completed in {formatDuration(stats.durationMs ?? 0)} ·{' '}
+                {stats.toolCalls.total} tool calls · {stats.sql.total} SQL
+              </Text>
+            </Box>
+          )}
+          {stats.runStatus === 'failed' && (
+            <Box marginTop={1} borderStyle="round" borderColor={inkColors.error} paddingX={1}>
+              <Text color={inkColors.error}>
+                ✖ Failed after {formatDuration(stats.durationMs ?? 0)}
+              </Text>
+            </Box>
+          )}
+        </>
+      ) : (
+        <>
       {/* Run Status Section */}
       <SectionHeader title="Run Status" />
       <Box marginTop={0}>
@@ -179,6 +268,34 @@ export const StatsView: React.FC<StatsViewProps> = ({ stats }) => {
         <Box marginTop={0}>
           <Text color={inkColors.error}>Error: {stats.errorMessage}</Text>
         </Box>
+      )}
+
+      {/* Session Total Section — reconciled saved records only */}
+      {session && session.runCount > 0 && (
+        <>
+          <SectionHeader title="Session Total" />
+          <StatsRow
+            label="Runs"
+            value={`${session.completedRuns} ok / ${session.failedRuns} failed`}
+          />
+          {session.tokenUsageReported && (
+            <>
+              <StatsRow
+                label="Input Tokens"
+                value={session.tokens.inputTokens}
+              />
+              <StatsRow
+                label="Output Tokens"
+                value={session.tokens.outputTokens}
+              />
+              <StatsRow
+                label="Total Tokens"
+                value={session.tokens.inputTokens + session.tokens.outputTokens}
+                color={inkColors.accent}
+              />
+            </>
+          )}
+        </>
       )}
 
       {/* Tool Calls Section */}
@@ -318,6 +435,8 @@ export const StatsView: React.FC<StatsViewProps> = ({ stats }) => {
             ✖ Run failed after {formatDuration(stats.durationMs ?? 0)}
           </Text>
         </Box>
+      )}
+        </>
       )}
     </Box>
   );
