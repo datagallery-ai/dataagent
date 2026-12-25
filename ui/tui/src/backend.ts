@@ -93,6 +93,9 @@ export async function startBackend(options: {
     throw new Error(`Python environment is missing at ${python}. Run uv sync in the project root before starting the TUI.`);
   }
   registerLauncherSecrets(process.env, resolveHome(), options.envFile);
+  const logger = createLogger({ file: "backend", component: "launcher" });
+  const output = captureOutput(logger, { stage: "run" });
+  const stdout = captureOutput(logger, { stage: "run" });
   // Direct Python avoids uv synchronization and Windows console launcher windows.
   const child = options.spawnBackend
     ? options.spawnBackend(args, launchOpts)
@@ -108,9 +111,6 @@ export async function startBackend(options: {
   let closing = false;
   let finished = false;
   let stderr = "";
-  const logger = createLogger({ file: "backend", component: "launcher" });
-  const output = captureOutput(logger, { stage: "run" });
-  const stdout = captureOutput(logger, { stage: "run" });
   const safe = (message: string) => terminalText(redactLogText(message));
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
     output.append(chunk);
@@ -128,7 +128,7 @@ export async function startBackend(options: {
       stdout.flush();
       finished = true;
       if (!closing) shutdown.abort(new Error(safe(
-        "Backend exited. " + (stderr.trim() || "Inspect Home runtime/logs/backend.log."),
+        "Backend exited. " + (stderr.trim() || "Inspect Home runtime/logs/backend/."),
       )));
       done();
     });

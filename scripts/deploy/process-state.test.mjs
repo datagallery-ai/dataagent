@@ -25,7 +25,7 @@ for (const webOnly of [false, true]) test(webOnly ? "web-only startup leaves the
   });
   const repository = fileURLToPath(new URL("../../", import.meta.url));
   for (const file of ["scripts/start.mjs", "scripts/stack-runner.mjs", "scripts/stack-runtime-config.mjs",
-    "ui/shared/server-listen.mjs", "ui/shared/config-yaml.mjs", "ui/shared/config-env.mjs", "ui/shared/python-environment.mjs", "ui/shared/logging.mjs", "ui/shared/log-redaction.mjs"]) {
+    "ui/shared/server-listen.mjs", "ui/shared/config-yaml.mjs", "ui/shared/config-env.mjs", "ui/shared/python-environment.mjs", "ui/shared/logging.mjs", "ui/shared/log-redaction.mjs", "ui/shared/log-files.mjs"]) {
     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
     await copyFile(path.join(repository, file), path.join(root, file));
   }
@@ -257,4 +257,20 @@ test("stopManagedStack SIGKILLs and clears state when SIGTERM times out", async 
   assert.equal(result.stopped, true);
   assert.equal(isProcessAlive(started.pid), false);
   assert.equal(await readDeploymentState(root), null);
+});
+
+test("deployment state is accessible even when the backend log path is invalid", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "deployment-state-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const oldHome = process.env.DATAAGENT_HOME;
+  process.env.DATAAGENT_HOME = root;
+  try {
+    await mkdir(path.join(root, "runtime/logs"), { recursive: true });
+    await writeFile(path.join(root, "runtime/logs/backend"), "not a directory");
+    await writeDeploymentState(root, { pid: 123, status: "starting" });
+    assert.equal((await readDeploymentState(root)).pid, 123);
+  } finally {
+    if (oldHome === undefined) delete process.env.DATAAGENT_HOME;
+    else process.env.DATAAGENT_HOME = oldHome;
+  }
 });

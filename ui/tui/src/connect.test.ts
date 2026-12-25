@@ -609,25 +609,25 @@ it("Health check accepts without filesystem paths or a run timeout", async () =>
   assert.equal(rendered, true);
 });
 
-it("log path is Home runtime/logs/tui.log and ignores a separate log-path variable", () => {
+it("log path is Home runtime/logs/tui and ignores a separate log-path variable", () => {
   assert.equal(
     resolveTuiLogPath({ DATAAGENT_HOME: "/home/dev/.dataagent" }),
-    "/home/dev/.dataagent/runtime/logs/tui.log",
+    "/home/dev/.dataagent/runtime/logs/tui",
   );
   assert.equal(
     resolveTuiLogPath({
       DATAAGENT_HOME: "/home/dev/.dataagent",
       DATAAGENT_TUI_LOG_PATH: "/home/dev/tui.log",
     }),
-    "/home/dev/.dataagent/runtime/logs/tui.log",
+    "/home/dev/.dataagent/runtime/logs/tui",
   );
   assert.equal(
     resolveTuiLogPath({}),
-    join(homedir(), ".dataagent", "runtime", "logs", "tui.log"),
+    join(homedir(), ".dataagent", "runtime", "logs", "tui"),
   );
   assert.equal(
     resolveTuiLogPath({ DATAAGENT_HOME: "~/agent-home" }),
-    join(homedir(), "agent-home", "runtime", "logs", "tui.log"),
+    join(homedir(), "agent-home", "runtime", "logs", "tui"),
   );
   const launch = mkdtempSync(join(tmpdir(), "tui-home-"));
   const previous = process.cwd();
@@ -635,7 +635,7 @@ it("log path is Home runtime/logs/tui.log and ignores a separate log-path variab
     process.chdir(launch);
     assert.equal(
       resolveTuiLogPath({ DATAAGENT_HOME: "relative-home", INIT_CWD: "/ignored" }),
-      join(process.cwd(), "relative-home", "runtime", "logs", "tui.log"),
+      join(process.cwd(), "relative-home", "runtime", "logs", "tui"),
     );
   } finally {
     process.chdir(previous);

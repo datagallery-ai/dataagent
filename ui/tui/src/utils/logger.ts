@@ -1,6 +1,4 @@
-import fs from 'fs';
-import path from 'path';
-import { createLogger, logPath } from '../../../shared/logging.mjs';
+import { createLogger } from '../../../shared/logging.mjs';
 
 export enum LogLevel {
   DEBUG = 0,
@@ -11,37 +9,24 @@ export enum LogLevel {
 
 interface LoggerConfig {
   logDir: string;
-  logFileName: string;
-  maxLogSize: number; // bytes
-  maxLogFiles: number;
   debugMode: boolean;
 }
 
 class Logger {
-  private config: LoggerConfig;
-  private logFilePath: string;
   private currentLogLevel: LogLevel;
   private writer: ReturnType<typeof createLogger>;
 
   constructor(config?: Partial<LoggerConfig>) {
-    this.config = {
-      logDir: config?.logDir || path.dirname(logPath('tui')),
-      logFileName: 'tui.log',
-      maxLogSize: config?.maxLogSize || 5_000_000,
-      maxLogFiles: config?.maxLogFiles || 3,
-      debugMode: config?.debugMode || false,
-    };
-    this.logFilePath = path.join(this.config.logDir, this.config.logFileName);
-    this.writer = createLogger({ file: 'tui', directory: this.config.logDir,
-      maxBytes: this.config.maxLogSize, backups: this.config.maxLogFiles });
-    this.currentLogLevel = this.config.debugMode ? LogLevel.DEBUG : LogLevel.INFO;
+    this.writer = createLogger({ file: 'tui', ...(config?.logDir ? { directory: config.logDir } : {}) });
+    // An explicit file threshold is applied by the shared writer.
+    this.currentLogLevel = (config?.debugMode ?? (process.env.DATAAGENT_FILE_LOG_LEVEL !== undefined))
+      ? LogLevel.DEBUG : LogLevel.INFO;
   }
 
   /**
    * Enable or disable debug mode
    */
   setDebugMode(enabled: boolean): void {
-    this.config.debugMode = enabled;
     this.currentLogLevel = enabled ? LogLevel.DEBUG : LogLevel.INFO;
   }
 
@@ -119,7 +104,7 @@ class Logger {
    * Get log file path
    */
   getLogFilePath(): string {
-    return this.logFilePath;
+    return this.writer.path;
   }
 
   /**
@@ -127,22 +112,7 @@ class Logger {
    */
   clearLogs(): void {
     try {
-      // Remove current log file
-      if (fs.existsSync(this.logFilePath)) {
-        fs.unlinkSync(this.logFilePath);
-      }
-
-      // Remove rotated log files
-      for (let i = 1; i <= this.config.maxLogFiles; i++) {
-        const rotatedPath = path.join(
-          this.config.logDir,
-          `${this.config.logFileName}.${i}`
-        );
-        if (fs.existsSync(rotatedPath)) {
-          fs.unlinkSync(rotatedPath);
-        }
-      }
-
+      this.writer.clear();
       this.info('Log files cleared');
     } catch (error) {
       this.error('Failed to clear log files', error);

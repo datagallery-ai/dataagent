@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { basename, dirname, posix, win32 } from "node:path";
+import { posix, win32 } from "node:path";
 import { z } from "zod";
-import { resolveTuiLogPath } from "./log-path.js";
 import { AguiClient } from "./protocol/agui-client.js";
 import { SessionClient } from "./protocol/session-client.js";
 import { store } from "./state/store.js";
@@ -133,8 +132,7 @@ export async function connectTui(options: {
   if (identity && health.instanceId !== identity) {
     throw new Error("Backend instance identity does not match the launcher");
   }
-  const logPath = resolveTuiLogPath();
-  initLogger({ logDir: dirname(logPath), logFileName: basename(logPath), debugMode: false }).info("Terminal connected");
+  initLogger().info("Terminal connected");
   store.setWorkspaceConfig({ llm: [], db: [], skill: [], kb: [], mcp: [] });
   store.startNewSession(randomUUID());
   store.setConnectionStatus("connected");

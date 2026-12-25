@@ -12,7 +12,7 @@ export function resolveDataagentHome(env: NodeJS.ProcessEnv = process.env): stri
   return resolve(process.cwd(), expanded);
 }
 
-/** Interface log sits next to backend.log. There is no separate log-path setting. */
+/** Directory containing timestamped TUI logs. There is no separate log-path setting. */
 export function resolveTuiLogPath(env: NodeJS.ProcessEnv = process.env): string {
-  return join(resolveDataagentHome(env), "runtime", "logs", "tui.log");
+  return join(resolveDataagentHome(env), "runtime", "logs", "tui");
 }

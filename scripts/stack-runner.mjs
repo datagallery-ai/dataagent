@@ -27,7 +27,7 @@ export async function controlPlaneIsRunning(baseUrl, fetchImpl = globalThis.fetc
   }
 }
 
-export async function runStack({ args = [] }) {
+export async function runStack({ args = [], logger = createLogger({ file: "backend", component: "launcher" }) }) {
   const env = { ...process.env, DATAAGENT_HOME: resolveHome() };
   const apiRequested = args.includes("--api");
   const webRequested = args.includes("--web");
@@ -44,17 +44,17 @@ export async function runStack({ args = [] }) {
     throw new Error("Web build is missing. Run npm run build:web before starting Web.");
   }
 
+  // Validate every requested log destination before starting the first child.
+  const webLogger = startWeb ? createLogger({ file: "web", component: "launcher" }) : null;
   const children = [];
   if (api) {
     registerLauncherSecrets(env, env.DATAAGENT_HOME);
-    children.push(spawnProcess("DataGallery API", api.command, api.args, api.env, { shell: false }));
+    children.push(spawnProcess("DataGallery API", api, logger, { shell: false }));
   }
   if (startWeb) {
-    const launch = webLaunch(runtimeConfig, env);
-    children.push(spawnProcess("DataGallery Web", launch.command, launch.args, launch.env));
+    children.push(spawnProcess("DataGallery Web", webLaunch(runtimeConfig, env), webLogger));
   }
 
-  const logger = createLogger({ file: "backend", component: "launcher" });
   const endpoints = formatStackEndpoints(runtimeConfig, {
     startApi: startApi || apiUp,
     startWeb,
@@ -91,15 +91,13 @@ export async function runStack({ args = [] }) {
   }
 }
 
-function spawnProcess(label, command, args, env, { shell = process.platform === "win32" } = {}) {
-  const file = label === "DataGallery Web" ? "web" : "backend";
-  const logger = createLogger({ file, component: "launcher" });
+function spawnProcess(label, { command, args, env }, logger, { shell = process.platform === "win32" } = {}) {
   const stdout = captureOutput(logger, { echo: process.stdout });
   const stderr = captureOutput(logger, { echo: process.stderr });
   const child = spawn(command, args, {
     cwd: root,
     stdio: ["inherit", "pipe", "pipe"],
-    env: { ...env, DATAAGENT_LOG_CAPTURE: file },
+    env: { ...env, DATAAGENT_LOG_CAPTURE: logger.file },
     shell,
   });
   child.stdout.setEncoding("utf8").on("data", chunk => stdout.append(chunk));
