@@ -39,6 +39,8 @@ export interface DisplayMessage {
   runSummary?: {
     status: 'completed' | 'failed' | 'interrupted';
     durationMs: number;
+    /** Live estimate at completion; replaced by the saved record on reconciliation. */
+    tokens?: { inputTokens: number; outputTokens: number } | undefined;
   } | undefined;
 }
 

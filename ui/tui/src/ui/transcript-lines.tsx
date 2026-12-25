@@ -61,6 +61,8 @@ export interface BuildChatLinesInput {
   thoughtExpanded?: boolean | undefined;
   /** Monotonic dispatch time (performance.now), not the state wall clock. */
   runStartedAt?: number | undefined;
+  /** Live token estimate for the in-flight run; shown next to the timer. */
+  runTokens?: { inputTokens: number; outputTokens: number } | undefined;
 }
 
 type ToolCallElement = Extract<DisplayMessage["elements"][number], { type: "tool_call" }>;
@@ -143,11 +145,13 @@ export function buildChatLines(input: BuildChatLinesInput): VisualLine[] {
   for (const message of input.messages) {
     if (message.runSummary) {
       const key = `m:${message.id}:summary`;
-      const { status, durationMs } = message.runSummary;
+      const { status, durationMs, tokens } = message.runSummary;
       const label = status === 'completed' ? '✓ Run completed' : status === 'failed'
         ? '✗ Run failed' : 'Interrupted — continue this conversation';
+      const tokenCount = (tokens?.inputTokens ?? 0) + (tokens?.outputTokens ?? 0);
+      const tokenLabel = tokenCount > 0 ? ` · ${formatCompactTokens(tokenCount)} tokens` : '';
       push(key, <Text key={key} color={status === 'completed' ? inkColors.muted : status === 'failed' ? inkColors.error : inkColors.warning}>
-        {truncateToWidth(`   ${label} · ${formatRunDuration(durationMs)}`, contentWidth)}
+        {truncateToWidth(`   ${label} · ${formatRunDuration(durationMs)}${tokenLabel}`, contentWidth)}
       </Text>);
       push(`${key}:after`, blankNode(`${key}:after`));
       continue;
@@ -166,7 +170,12 @@ export function buildChatLines(input: BuildChatLinesInput): VisualLine[] {
   }
 
   if (input.runStartedAt !== undefined) {
-    push('run:progress', <RunProgress key="run:progress" startedAt={input.runStartedAt} width={contentWidth} />);
+    push('run:progress', <RunProgress
+      key="run:progress"
+      startedAt={input.runStartedAt}
+      width={contentWidth}
+      tokens={input.runTokens}
+    />);
   }
 
   // Restored sessions can report a count without hydrated messages yet.
@@ -187,7 +196,21 @@ export function formatRunDuration(ms: number): string {
   return `${Math.floor(ms / 60000)}m ${Math.floor(ms % 60000 / 1000)}s`;
 }
 
-function RunProgress({ startedAt, width }: { startedAt: number; width: number }) {
+function formatCompactTokens(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
+  return String(count);
+}
+
+function RunProgress({
+  startedAt,
+  width,
+  tokens,
+}: {
+  startedAt: number;
+  width: number;
+  tokens?: { inputTokens: number; outputTokens: number } | undefined;
+}) {
   const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(performance.now()), 1000);
@@ -196,9 +219,13 @@ function RunProgress({ startedAt, width }: { startedAt: number; width: number })
   // Reserve the timer's width across digit/minute transitions. The independent
   // one-cell spinner animates without changing the label or timer cadence.
   const duration = formatRunDuration(Math.max(0, now - startedAt)).padStart(8);
+  // Live estimate from token_usage events; the settled run record takes over
+  // in /stats once the run ends.
+  const tokenCount = (tokens?.inputTokens ?? 0) + (tokens?.outputTokens ?? 0);
+  const tokenLabel = tokenCount > 0 ? ` · ${formatCompactTokens(tokenCount)} tokens` : '';
   return <Box width={width} height={1} flexShrink={0} overflowX="hidden">
     <Text color={inkColors.muted} wrap="truncate-end">
-      {' '}<Spinner type="dots" color={inkColors.muted} />{` Running · ${duration}`}
+      {' '}<Spinner type="dots" color={inkColors.muted} />{` Running · ${duration}${tokenLabel}`}
     </Text>
   </Box>;
 }

@@ -95,6 +95,8 @@ _LAZY = {
     "check_read_only_sql": ("dataagent.data_gateway.sql_security", "check_read_only_sql"),
     "check_sql": ("dataagent.data_gateway.sql_security", "check_sql"),
     "collect_model_stream": ("dataagent.model_stream", "collect_model_stream"),
+    "find_run_record": ("dataagent.extensions.trace_records", "find_run_record"),
+    "list_run_records": ("dataagent.extensions.trace_records", "list_run_records"),
     "load_mcp_tools": ("dataagent.extensions.mcp", "load_mcp_tools"),
     "read_plugin_state": ("dataagent.extensions.plugin_state", "read_plugin_state"),
     "recall_database": ("dataagent.db_explore", "recall_database"),

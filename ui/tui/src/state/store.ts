@@ -5,10 +5,13 @@ import {
   runIdFromEvent,
   type LiveRun,
   type LiveToolCallRecord,
+  type LiveTraceRecord,
+  type TokenUsageStats,
   isTerminalToolCallStatus,
   createInitialSessionUsage,
   deriveRunUsage,
   accumulateSessionUsage,
+  accumulateSuspendedUsage,
   deriveLiveSessionView,
   type SessionUsageStats,
 } from "./live-run-state.js";
@@ -46,6 +49,10 @@ export interface TuiAppState extends TuiSessionState {
   workspaceConfig: WorkspaceConfigStore;
   /** Session-level cumulative statistics across all runs */
   sessionStats: SessionUsageStats;
+  /** Saved run record fetched after the current run settled. */
+  traceRecord?: LiveTraceRecord | undefined;
+  /** Run whose reconciled numbers already fed sessionStats. */
+  traceAccumulatedRunId?: string | undefined;
 }
 
 /**
@@ -64,12 +71,32 @@ type StateListener = (state: TuiAppState) => void;
  * - Session-level statistics accumulation
  * - Optimized listener notifications with selector support
  */
-class StateStore {
+/** Bound for settled-run snapshots kept while their trace record is in flight. */
+const MAX_PENDING_TRACE_RUNS = 8;
+
+export class StateStore {
   private state: TuiAppState;
   private listeners: Set<StateListener>;
   private selectorCache: Map<Selector<unknown>, unknown>;
   private notifyTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly notifyFrameMs = 80;
+  /**
+   * Final live slices of settled runs whose trace record is still being
+   * fetched. The record alone cannot rebuild toolCalls/audits/artifacts, so
+   * a record landing after a newer run started needs this snapshot to be
+   * counted once. Keyed by `${threadId}:${runId}`.
+   */
+  private pendingTraceRuns = new Map<string, LiveRun>();
+  /**
+   * Runs that settled with an "unavailable" record: their estimate
+   * contribution is already in sessionStats and they can still upgrade to
+   * the authoritative record when it lands later (see setTraceRecord and
+   * pendingTraceUpgrades). Keyed by `${threadId}:${runId}`, bounded FIFO.
+   */
+  private traceUpgrades = new Map<
+    string,
+    { snapshot: LiveRun; tokens: TokenUsageStats }
+  >();
 
   constructor(initialWorkspaceConfig: WorkspaceConfigStore) {
     this.state = {
@@ -204,11 +231,31 @@ class StateStore {
       runStartedAt: this.state.runStartedAt,
       runFinishedAt: this.state.runFinishedAt,
       tokenUsage: this.state.tokenUsage,
+      traceRecord: this.state.traceRecord,
     };
 
     const newLiveRun = reduceLiveRunEvent(liveRun, event);
     if (newLiveRun === liveRun) {
       return;
+    }
+
+    // A run just settled: remember its final slice so the trace record can
+    // still be counted once even if a newer run starts before the fetch
+    // lands. Runs that ended waiting for input settle too — their record is
+    // fetched right away so the pre-answer usage joins the totals. Bounded so
+    // abandoned fetches cannot grow it unbounded.
+    if (
+      this.state.runStatus === "running" &&
+      (newLiveRun.runStatus === "completed" ||
+        newLiveRun.runStatus === "failed" ||
+        newLiveRun.runStatus === "suspended")
+    ) {
+      const settledKey = `${this.state.threadId}:${newLiveRun.runId ?? this.state.runId}`;
+      if (this.pendingTraceRuns.size >= MAX_PENDING_TRACE_RUNS) {
+        const oldest = this.pendingTraceRuns.keys().next().value;
+        if (oldest !== undefined) this.pendingTraceRuns.delete(oldest);
+      }
+      this.pendingTraceRuns.set(settledKey, newLiveRun);
     }
 
     const previousToolCallsById = new Map(
@@ -244,26 +291,17 @@ class StateStore {
       ) as TuiAppState;
     }
 
-    // Detect run completion and accumulate stats
-    let newSessionStats = this.state.sessionStats;
-    const wasRunning = this.state.runStatus === "running";
+    // Run stats accumulate once the saved run record lands (see setTraceRecord),
+    // so session totals derive from the task record instead of live estimates.
+
     const isNowCompleted = newLiveRun.runStatus === "completed";
     const isNowFailed = newLiveRun.runStatus === "failed";
-
-    if (wasRunning && (isNowCompleted || isNowFailed)) {
-      const runSnapshot = deriveRunUsage(newLiveRun);
-      newSessionStats = accumulateSessionUsage(
-        this.state.sessionStats,
-        runSnapshot,
-        isNowCompleted ? "completed" : "failed"
-      );
-    }
 
     // Merge back with TUI-specific fields
     const newState: TuiAppState = {
       ...stateWithNewToolCalls,
       ...newLiveRun,
-      sessionStats: newSessionStats,
+      sessionStats: this.state.sessionStats,
       contextUsage: this.state.contextUsage?.compacting && (isNowCompleted || isNowFailed)
         ? { ...this.state.contextUsage, compacting: false } : this.state.contextUsage,
     };
@@ -297,13 +335,181 @@ class StateStore {
     const id = `run-summary:${threadId}:${runId}`;
     if (this.state.threadId !== threadId || this.state.runId !== runId
       || this.state.messages.some((message) => message.id === id)) return;
+    // Live token estimate at completion; replaced by the saved record when
+    // reconciliation lands (see setTraceRecord).
+    const tokens = this.state.tokenUsage;
     this.setState({
       ...this.state,
       messages: [...this.state.messages, {
         id, role: 'system', timestamp: Date.now(), elements: [],
-        runSummary: { status, durationMs: Math.max(0, durationMs) },
+        runSummary: {
+          status, durationMs: Math.max(0, durationMs),
+          ...(tokens && (tokens.inputTokens > 0 || tokens.outputTokens > 0) ? { tokens } : {}),
+        },
       }],
     }, true);
+  }
+
+  /**
+   * Terminal reconciliation: store the saved run record fetched after the run
+   * settled, then accumulate session stats once per run from the reconciled
+   * snapshot. "unavailable" records fall back to live-derived numbers, so
+   * accumulation always happens exactly once. A record arriving after a newer
+   * run started is still counted once from the settled-run snapshot, so a
+   * quick follow-up turn cannot drop the previous run from session totals.
+   *
+   * A run that ended waiting for input (suspended) contributes its tokens but
+   * no run counts: the task completes with its resume turn, which contributes
+   * the full snapshot on its own record, so usage adds up while the task is
+   * counted exactly once.
+   *
+   * unavailable → trace upgrade: "unavailable" is provisional (the trace file
+   * may land after the retry window). A later "trace" record for the same run
+   * replaces the placeholder, patches session token totals by the
+   * estimate→authority delta, and reconciles the run summary line; run counts
+   * stay unchanged.
+   */
+  setTraceRecord(threadId: string, record: LiveTraceRecord): void {
+    if (this.state.threadId !== threadId) return;
+    const pendingKey = `${threadId}:${record.runId}`;
+    const isCurrentRun = this.state.runId === record.runId;
+    const upgrade = this.traceUpgrades.get(pendingKey);
+    const isUpgrade =
+      record.source === "trace" &&
+      (upgrade !== undefined ||
+        (isCurrentRun && this.state.traceRecord?.source === "unavailable"));
+    if (isCurrentRun) {
+      // Strict run match: a late fetch from a previous run (or a previous
+      // session reusing the thread id) must not land in the current state.
+      // An upgrade for the same run replaces its unavailable placeholder.
+      if (this.state.traceRecord && !isUpgrade) return;
+    } else if (!this.pendingTraceRuns.has(pendingKey) && !isUpgrade) {
+      // Late record for a run that already lost its live state: count it from
+      // the snapshot captured when the run settled. Without a snapshot there
+      // is nothing to count from (record for an unknown run); upgrades carry
+      // the snapshot stashed when their unavailable record landed.
+      return;
+    }
+    const terminalRun: LiveRun = isCurrentRun
+      ? this.state
+      : (this.pendingTraceRuns.get(pendingKey) ?? upgrade?.snapshot ?? this.state);
+    const traceAccumulated = this.state.traceAccumulatedRunId === record.runId;
+    const outcome: "completed" | "failed" | "suspended" | null =
+      terminalRun.runStatus === "completed"
+        ? "completed"
+        : terminalRun.runStatus === "failed"
+          ? "failed"
+          : terminalRun.runStatus === "suspended"
+            ? "suspended"
+            : null;
+    const usage = deriveRunUsage({ ...terminalRun, traceRecord: record });
+    let sessionStats = this.state.sessionStats;
+    if (outcome !== null && !traceAccumulated && !isUpgrade) {
+      // First landing: accumulate exactly once. unavailable falls back to
+      // live-derived numbers, so totals always include the run. A suspended
+      // run contributes tokens only — its resume turn carries the run counts.
+      sessionStats = outcome === "suspended"
+        ? accumulateSuspendedUsage(sessionStats, usage)
+        : accumulateSessionUsage(sessionStats, usage, outcome);
+      if (record.source === "unavailable") {
+        this.rememberTraceUpgrade(pendingKey, isCurrentRun ? this.liveRunSlice() : terminalRun, usage.tokens);
+      }
+    } else if (isUpgrade && outcome !== null && upgrade) {
+      // Upgrade: swap the estimate contribution for the authoritative delta
+      // (run counts already include this run). The record's usage makes the
+      // session totals visible in /stats: an unavailable first landing kept
+      // tokenUsageReported false when the run had no live estimate, and the
+      // upgrade must not leave that flag behind.
+      sessionStats = {
+        ...sessionStats,
+        tokens: {
+          inputTokens:
+            sessionStats.tokens.inputTokens + usage.tokens.inputTokens - upgrade.tokens.inputTokens,
+          outputTokens:
+            sessionStats.tokens.outputTokens + usage.tokens.outputTokens - upgrade.tokens.outputTokens,
+        },
+        tokenUsageReported: sessionStats.tokenUsageReported || usage.tokenUsageReported,
+      };
+    }
+    if (isUpgrade) this.traceUpgrades.delete(pendingKey);
+    else this.pendingTraceRuns.delete(pendingKey);
+    this.setState({
+      ...this.state,
+      // Only the current run owns the live traceRecord slot; late records of
+      // settled runs must not overwrite the active run's record. An upgrade
+      // for the still-current run replaces its unavailable placeholder.
+      ...(isCurrentRun ? { traceRecord: record } : {}),
+      sessionStats,
+      // Mark "already accumulated" only when accumulation actually happened;
+      // a still-running run (no terminal status at record time) stays
+      // unmarked so its later settled pass can still count it. Suspended
+      // runs mark too: their tokens-only contribution must not repeat.
+      ...(isCurrentRun && outcome !== null ? { traceAccumulatedRunId: record.runId } : {}),
+      messages: this.state.messages.map((message) => {
+        const id = `run-summary:${threadId}:${record.runId}`;
+        if (message.id !== id || !message.runSummary) return message;
+        // Reconcile the summary line with the saved record: duration and
+        // tokens switch to record values when the record carries them.
+        const usage = record.source === "trace" ? record.usage : undefined;
+        return {
+          ...message,
+          runSummary: {
+            ...message.runSummary,
+            durationMs:
+              record.source === "trace" && typeof record.durationMs === "number"
+                ? record.durationMs
+                : message.runSummary.durationMs,
+            ...(usage && (usage.inputTokens != null || usage.outputTokens != null)
+              ? {
+                  tokens: {
+                    inputTokens: usage.inputTokens ?? 0,
+                    outputTokens: usage.outputTokens ?? 0,
+                  },
+                }
+              : {}),
+          },
+        };
+      }),
+    }, true);
+  }
+
+  /** runIds whose unavailable record can still upgrade to a saved record. */
+  pendingTraceUpgrades(threadId: string): string[] {
+    return [...this.traceUpgrades.keys()]
+      .filter((key) => key.startsWith(`${threadId}:`))
+      .map((key) => key.slice(threadId.length + 1));
+  }
+
+  private rememberTraceUpgrade(
+    pendingKey: string,
+    snapshot: LiveRun,
+    tokens: TokenUsageStats,
+  ): void {
+    if (this.traceUpgrades.size >= MAX_PENDING_TRACE_RUNS) {
+      const oldest = this.traceUpgrades.keys().next().value;
+      if (oldest !== undefined) this.traceUpgrades.delete(oldest);
+    }
+    this.traceUpgrades.set(pendingKey, { snapshot, tokens });
+  }
+
+  /** Frozen LiveRun slice of the current state (same shape pendingTraceRuns stores). */
+  private liveRunSlice(): LiveRun {
+    const state = this.state;
+    return {
+      runId: state.runId,
+      agentResponseComplete: state.agentResponseComplete,
+      plan: state.plan,
+      events: state.events,
+      artifacts: state.artifacts,
+      audits: state.audits,
+      runStatus: state.runStatus,
+      errorMessage: state.errorMessage ?? undefined,
+      toolCalls: state.toolCalls,
+      runStartedAt: state.runStartedAt,
+      runFinishedAt: state.runFinishedAt,
+      tokenUsage: state.tokenUsage,
+      traceRecord: state.traceRecord,
+    };
   }
 
   /**
@@ -410,6 +616,13 @@ class StateStore {
     artifacts?: DataArtifact[] | undefined;
   }): void {
     const initial = createInitialTuiState();
+    // Session switch restarts the session totals, so the reconciled-run slot
+    // and the pending trace/upgrade maps (whose contributions assume the old
+    // totals) must restart too — a leaked traceRecord would feed /stats of the
+    // idle restored session, and a leaked upgrade would debit the zeroed
+    // totals by the old estimate.
+    this.pendingTraceRuns.clear();
+    this.traceUpgrades.clear();
     this.setState({
       ...this.state,
       plan: initial.plan,
@@ -424,6 +637,8 @@ class StateStore {
       runStartedAt: undefined,
       runFinishedAt: undefined,
       tokenUsage: undefined,
+      traceRecord: undefined,
+      traceAccumulatedRunId: undefined,
       messages: input.messages,
       sessionStats: createInitialSessionUsage(),
       threadId: input.threadId,
@@ -481,6 +696,10 @@ class StateStore {
    * Reset state to initial (preserves workspace config)
    */
   reset(): void {
+    // The maps accumulate contributions onto session totals; reset zeroes the
+    // totals, so their basis is gone and they must not survive either.
+    this.pendingTraceRuns.clear();
+    this.traceUpgrades.clear();
     this.setState({
       ...createInitialTuiState(),
       workspaceConfig: this.state.workspaceConfig,
@@ -507,6 +726,10 @@ class StateStore {
       runStartedAt: undefined,
       runFinishedAt: undefined,
       tokenUsage: undefined,
+      traceRecord: undefined,
+      traceAccumulatedRunId: undefined,
+      // pendingTraceRuns / traceUpgrades stay: session stats survive a run
+      // reset, so late records (and upgrades) still accumulate onto them.
     });
   }
 }
@@ -538,6 +761,7 @@ export const selectLiveSessionView = (state: TuiAppState) => {
     runStartedAt: state.runStartedAt,
     runFinishedAt: state.runFinishedAt,
     tokenUsage: state.tokenUsage,
+    traceRecord: state.traceRecord,
   };
   return deriveLiveSessionView(state.sessionStats, liveRun);
 };
@@ -559,6 +783,9 @@ export const selectCurrentRunStats = (state: TuiAppState) => {
     runStartedAt: state.runStartedAt,
     runFinishedAt: state.runFinishedAt,
     tokenUsage: state.tokenUsage,
+    // Without the record the stats fall back to wall-clock duration and live
+    // token estimates, breaking the "matches the task record" contract.
+    traceRecord: state.traceRecord,
   };
   return deriveRunUsage(liveRun);
 };

@@ -35,6 +35,8 @@ interface ChatAreaProps {
   thoughtExpanded?: boolean | undefined;
   /** Monotonic dispatch time (performance.now), not the state wall clock. */
   runStartedAt?: number | undefined;
+  /** Live token estimate for the in-flight run; shown next to the timer. */
+  runTokens?: { inputTokens: number; outputTokens: number } | undefined;
 }
 
 export type ChatAreaRef = {
@@ -67,6 +69,7 @@ const ChatAreaComponent = forwardRef<ChatAreaRef, ChatAreaProps>(({
   compactMode = false,
   thoughtExpanded = false,
   runStartedAt,
+  runTokens,
 }, ref) => {
   const scrollAnchor = useRef(new ScrollAnchor());
   const previousViewport = useRef(viewportRows);
@@ -85,6 +88,7 @@ const ChatAreaComponent = forwardRef<ChatAreaRef, ChatAreaProps>(({
     compactMode,
     thoughtExpanded,
     runStartedAt,
+    runTokens,
   }), [
     messages,
     artifacts,
@@ -96,6 +100,7 @@ const ChatAreaComponent = forwardRef<ChatAreaRef, ChatAreaProps>(({
     compactMode,
     thoughtExpanded,
     runStartedAt,
+    runTokens,
   ]);
 
   const viewport = viewportRows === undefined ? undefined : Math.max(0, viewportRows);

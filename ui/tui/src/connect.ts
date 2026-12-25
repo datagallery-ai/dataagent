@@ -9,7 +9,7 @@ import type { AppExitReason, RenderAppOptions } from "./index.js";
 import { configuredListen, formatListenBase, readHttpListen } from "./backend.js";
 import { contextWindowSchema } from "./protocol/context-usage.js";
 
-export const TUI_COMMANDS = ["/help", "/clear", "/stop", "/resume", "/outputs", "/context", "/exit"];
+export const TUI_COMMANDS = ["/help", "/clear", "/stop", "/resume", "/outputs", "/context", "/stats", "/trace", "/exit"];
 
 // Health paths belong to the backend host, which may use a different operating system.
 function isBackendAbsolutePath(value: string): boolean {

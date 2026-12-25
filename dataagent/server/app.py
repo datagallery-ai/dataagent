@@ -63,6 +63,7 @@ from dataagent.server.sessions import (
     pending_interactions,
     public_session,
 )
+from dataagent.server.traces import register_trace_routes
 
 logger = logging.getLogger("dataagent.api")
 
@@ -677,6 +678,8 @@ def register_conversation_routes(
                     agents, row, thread_id, refresh=refresh
                 )
             return success(session_detail(row, messages, agents))
+
+    register_trace_routes(app, user_id, agent_header=agent_header)
 
     @app.post("/api/v1/runs")
     async def stream(body: QueryInput, agent_id: str | None = agent_header):

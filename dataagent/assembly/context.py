@@ -74,6 +74,10 @@ def build_model(runtime: PreparedRuntime, name: str | None = None) -> BaseChatMo
         kwargs["max_tokens"] = config.max_tokens
     if config.extra_body:
         kwargs["extra_body"] = dict(config.extra_body)
+    # langchain-openai 只在使用默认 OpenAI base URL 时自动开启 stream_usage；
+    # 配置了自定义 base_url 就不会开启，流式 AIMessage 因此拿不到 usage_metadata，
+    # trace 的模型 span 也就写不出 gen_ai.usage.*。需要用量上报时在模型配置里
+    # 显式设置 stream_usage: true。
     model = ChatOpenAI(
         model=config.name,
         base_url=config.base_url,

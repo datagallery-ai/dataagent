@@ -533,6 +533,7 @@ def test_native_assembly_preserves_compiled_hook_identity_order_and_independent_
         "Hook_1",
         "Hook_2",
         "ToolErrorMiddleware",
+        *(["UsageReportingMiddleware"] if root else []),
     ]
     offset = 3 if root else 2
     assert all(
