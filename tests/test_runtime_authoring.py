@@ -67,6 +67,36 @@ dataagent:
 
 
 @pytest.mark.asyncio
+async def test_resolve_models_returns_expanded_names_without_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTHORING_TEST_MODEL", "deepseek-flash")
+    monkeypatch.setenv("AUTHORING_TEST_KEY", "model-resolution-secret-marker")
+    app = create_runtime_app(host_home=tmp_path / "home")
+    text = """schema_version: 4
+models:
+  primary:
+    provider: openai
+    name: $env{AUTHORING_TEST_MODEL}
+    base_url: http://localhost:9999/v1
+    api_key: $env{AUTHORING_TEST_KEY}
+dataagent:
+  model: primary
+"""
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.post("/api/v1/runtime/resolve-models", json={"yaml": text})
+            assert response.status_code == 200
+            result = response.json()["data"]
+            assert result == {
+                "selected": "primary",
+                "models": [{"id": "primary", "name": "deepseek-flash"}],
+            }
+            assert "model-resolution-secret-marker" not in response.text
+            assert "localhost" not in response.text
+
+
+@pytest.mark.asyncio
 async def test_user_plugin_catalog_revision_and_invalid_catalog(tmp_path):
     home = tmp_path / "home"
     plugin = home / "plugins" / "authoring-example"

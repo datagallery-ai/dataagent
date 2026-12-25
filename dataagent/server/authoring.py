@@ -22,6 +22,37 @@ class ValidationInput(BaseModel):
     plugin_manifests: dict[str, str] = Field(default_factory=dict, max_length=128)
 
 
+@router.post("/resolve-models")
+async def resolve_models(body: ValidationInput, request: Request):
+    """Resolve model aliases from a submitted config without exposing credentials."""
+    instances = get_instances(request.app)
+
+    def resolve():
+        from dataagent.host import parse_instance_config
+
+        config = parse_instance_config(body.yaml)
+        runtime = config.prepare(
+            config.agent_id or "model-preview",
+            host_home=instances.home,
+            user_id=instances.user_id,
+            env_file=instances.env_file,
+        )
+        models = [
+            {"id": alias, "name": settings.name}
+            for alias, settings in runtime.settings.models.items()
+        ]
+        return {
+            "selected": runtime.settings.dataagent.model,
+            "models": models,
+        }
+
+    try:
+        return success(await asyncio.to_thread(resolve))
+    except (ValueError, OSError, TypeError):
+        # Configuration can contain secrets and host paths; keep errors generic.
+        raise HTTPException(422, "Unable to resolve models from Runtime configuration") from None
+
+
 @router.get("/resources")
 async def resources(request: Request):
     instances = get_instances(request.app)
