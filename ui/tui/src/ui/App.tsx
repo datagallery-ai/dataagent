@@ -2237,6 +2237,15 @@ export const App: React.FC<AppProps> = ({
                 ? (artifactId) => configClient.getArtifactContent(artifactId)
                 : undefined
             }
+            downloadArtifact={
+              tui && sessionOutputs && sessionOutputs.threadId === state.threadId
+                ? (artifactId, destPath, overwrite, signal) =>
+                    tui.sessions.downloadOutput(sessionOutputs.threadId, artifactId, destPath, {
+                      overwrite,
+                      signal,
+                    })
+                : undefined
+            }
             onCancel={() => {
               setOutputsOpen(false);
             }}

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import {
   artifactDetailFromPreview,
@@ -14,7 +14,8 @@ import {
   isMarkdownArtifact,
 } from './ArtifactCard.js';
 import { textWidth, truncateToWidth } from './text-width.js';
-import { inkColors, selectionColors } from './theme.js';
+import { basename, inkColors, selectionColors } from './theme.js';
+import { downloadFooterLine } from './download-footer.js';
 
 interface OutputsViewProps {
   artifacts: DataArtifact[];
@@ -32,6 +33,15 @@ interface OutputsScreenProps {
   rows?: number | undefined;
   fetchArtifactPreview?: ((id: string) => Promise<unknown>) | undefined;
   fetchArtifactContent?: ((id: string) => Promise<string>) | undefined;
+  downloadArtifact?: ((
+    id: string,
+    destPath: string,
+    overwrite: boolean,
+    signal?: AbortSignal | undefined,
+  ) => Promise<{
+    savedPath: string;
+    bytes: number;
+  }>) | undefined;
   onCancel: () => void;
 }
 
@@ -40,6 +50,22 @@ type PreviewState = {
   loading?: boolean | undefined;
   error?: string | undefined;
 };
+
+type DownloadFlow =
+  | { phase: 'idle' }
+  | { phase: 'prompt'; value: string }
+  | { phase: 'confirm'; value: string; reason?: 'exists' | 'unsafe' }
+  | { phase: 'busy'; value: string }
+  | { phase: 'message'; value: string; error?: boolean };
+
+const IDLE_DOWNLOAD_FLOW: DownloadFlow = { phase: 'idle' };
+
+function downloadFileName(artifact: DataArtifact): string {
+  const raw = artifact.detail?.type === 'file' && artifact.detail.path
+    ? artifact.detail.path
+    : artifact.title;
+  return basename(raw) || 'output';
+}
 
 const RESERVED_LINES = 5;
 const ITEM_HEIGHT = 4;
@@ -336,6 +362,7 @@ export const OutputsScreen: React.FC<OutputsScreenProps> = ({
   rows = 40,
   fetchArtifactPreview,
   fetchArtifactContent,
+  downloadArtifact,
   onCancel,
 }) => {
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(
@@ -343,6 +370,8 @@ export const OutputsScreen: React.FC<OutputsScreenProps> = ({
   );
   const [detailOpen, setDetailOpen] = useState(false);
   const [previewStateById, setPreviewStateById] = useState<Record<string, PreviewState>>({});
+  const [downloadFlow, setDownloadFlow] = useState<DownloadFlow>(IDLE_DOWNLOAD_FLOW);
+  const downloadAbortRef = useRef<AbortController | null>(null);
   const panelWidth = Math.max(24, columns);
   const panelHeight = Math.max(8, rows - 1);
   const contentWidth = Math.max(10, panelWidth - 4);
@@ -376,9 +405,68 @@ export const OutputsScreen: React.FC<OutputsScreenProps> = ({
     'Outputs',
     Math.max(1, contentWidth - textWidth(headerSuffix)),
   );
-  const footerText = detailOpen
-    ? detailFooterText(selectedArtifact, selectedPreviewState)
-    : 'Up/Down/j/k navigate - Enter view - Esc/q close';
+  const footerText = (() => {
+    if (downloadFlow.phase === 'prompt' || downloadFlow.phase === 'confirm' || downloadFlow.phase === 'busy') {
+      // Fixed hint stays visible; only the path truncates (see download-footer).
+      return downloadFooterLine(downloadFlow, contentWidth);
+    }
+    if (downloadFlow.phase === 'message') {
+      return downloadFlow.value;
+    }
+    const downloadSuffix = downloadArtifact ? ' - d download' : '';
+    return detailOpen
+      ? detailFooterText(selectedArtifact, selectedPreviewState) + downloadSuffix
+      : `Up/Down/j/k navigate - Enter view${downloadSuffix} - Esc/q close`;
+  })();
+  const footerColor = downloadFlow.phase === 'message'
+    ? downloadFlow.error
+      ? inkColors.error
+      : inkColors.success
+    : downloadFlow.phase === 'confirm'
+      ? inkColors.warning
+      : selectionColors.disabled;
+
+  const beginDownload = () => {
+    if (!downloadArtifact || !selectedArtifact) return;
+    setDownloadFlow({ phase: 'prompt', value: `./${downloadFileName(selectedArtifact)}` });
+  };
+
+  const startDownload = (destPath: string, overwrite: boolean) => {
+    if (!downloadArtifact || !selectedArtifact) {
+      setDownloadFlow(IDLE_DOWNLOAD_FLOW);
+      return;
+    }
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    setDownloadFlow({ phase: 'busy', value: destPath });
+    downloadArtifact(selectedArtifact.id, destPath, overwrite, controller.signal)
+      .then((result) => {
+        setDownloadFlow({
+          phase: 'message',
+          value: `已保存到 ${result.savedPath}（${result.bytes.toLocaleString()} 字节）`,
+        });
+      })
+      .catch((error: unknown) => {
+        const code = (error as { code?: string } | undefined)?.code;
+        if (code === 'DESTINATION_EXISTS') {
+          setDownloadFlow({ phase: 'confirm', value: destPath });
+          return;
+        }
+        if (code === 'DESTINATION_UNSAFE') {
+          setDownloadFlow({ phase: 'confirm', value: destPath, reason: 'unsafe' });
+          return;
+        }
+        if (code === 'DOWNLOAD_ABORTED') {
+          setDownloadFlow({ phase: 'message', value: '已取消下载' });
+          return;
+        }
+        setDownloadFlow({
+          phase: 'message',
+          value: error instanceof Error ? error.message : String(error),
+          error: true,
+        });
+      });
+  };
 
   useEffect(() => {
     if (artifacts.length === 0) {
@@ -391,6 +479,10 @@ export const OutputsScreen: React.FC<OutputsScreenProps> = ({
       setSelectedArtifactId(artifacts[0]?.id ?? null);
     }
   }, [artifacts, selectedArtifactId]);
+
+  // Closing the outputs view cancels an in-flight download; a background write
+  // the user can no longer see would only leave a surprising partial file.
+  useEffect(() => () => downloadAbortRef.current?.abort(), []);
 
   useEffect(() => {
     if (!detailOpen || !selectedBaseArtifact || !fetchArtifactPreview) return;
@@ -499,9 +591,59 @@ export const OutputsScreen: React.FC<OutputsScreenProps> = ({
       return;
     }
 
+    if (downloadFlow.phase === 'prompt') {
+      if (key.escape) {
+        setDownloadFlow(IDLE_DOWNLOAD_FLOW);
+        return;
+      }
+      if (key.return) {
+        const value = downloadFlow.value.trim();
+        if (!value) {
+          setDownloadFlow(IDLE_DOWNLOAD_FLOW);
+          return;
+        }
+        startDownload(value, false);
+        return;
+      }
+      if (key.backspace || key.delete) {
+        setDownloadFlow({ phase: 'prompt', value: downloadFlow.value.slice(0, -1) });
+        return;
+      }
+      if (key.ctrl && input === 'u') {
+        setDownloadFlow({ phase: 'prompt', value: '' });
+        return;
+      }
+      if (input && !key.ctrl && !key.meta) {
+        setDownloadFlow({ phase: 'prompt', value: downloadFlow.value + input });
+      }
+      return;
+    }
+
+    if (downloadFlow.phase === 'confirm') {
+      if (input === 'y') {
+        startDownload(downloadFlow.value, true);
+        return;
+      }
+      if (input === 'n' || key.escape || key.backspace || key.delete) {
+        setDownloadFlow(IDLE_DOWNLOAD_FLOW);
+      }
+      return;
+    }
+
+    if (downloadFlow.phase === 'busy') {
+      if (key.escape) {
+        downloadAbortRef.current?.abort();
+      }
+      return;
+    }
+
     if (detailOpen) {
       if (input === 'q') {
         onCancel();
+        return;
+      }
+      if (input === 'd' && downloadArtifact && selectedArtifact) {
+        beginDownload();
         return;
       }
       if (key.escape || key.backspace || key.delete) {
@@ -526,6 +668,11 @@ export const OutputsScreen: React.FC<OutputsScreenProps> = ({
       if (artifacts.length === 0) return;
       const nextIndex = Math.min(artifacts.length - 1, selectedIndex + 1);
       setSelectedArtifactId(artifacts[nextIndex]?.id ?? null);
+      return;
+    }
+
+    if (input === 'd' && downloadArtifact && selectedArtifact) {
+      beginDownload();
       return;
     }
 
@@ -589,7 +736,7 @@ export const OutputsScreen: React.FC<OutputsScreenProps> = ({
         </Box>
 
         <Box paddingX={1}>
-          <Text color={selectionColors.disabled} wrap="truncate-end">
+          <Text color={footerColor} wrap="truncate-end">
             {truncate(footerText, contentWidth)}
           </Text>
         </Box>
