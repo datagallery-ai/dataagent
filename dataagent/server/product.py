@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, ConfigDict
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from dataagent.server.a2a.request_context import audit
 from dataagent.server.envelopes import error, success
 from dataagent.server.instances import active_agents, implicit_agent_id, require_agent_id
 
@@ -32,6 +36,21 @@ def is_conversation_path(path: str) -> bool:
             "/api/v1/skills/",
         )
     )
+
+
+class CancelRunRequest(BaseModel):
+    """Optional body for the cancel route. The values mirror what the Web sends."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    reason: (
+        Literal[
+            "user-requested",
+            "user-requested-takeover",
+            "stale-active-run-unlock",
+        ]
+        | None
+    ) = None
 
 
 def conversation_status(app: FastAPI, agent_id: str | None = None) -> dict:
@@ -89,9 +108,17 @@ def register_product_routes(app: FastAPI, *, multi_agent: bool = False) -> None:
         )
 
     @app.post("/api/v1/runs/{run_id}/cancel")
-    async def cancel_run(run_id: str, agent_id: str | None = agent_header) -> Response:
+    async def cancel_run(
+        run_id: str, agent_id: str | None = agent_header, body: CancelRunRequest | None = None
+    ) -> Response:
         from dataagent.server.app import cancel_active_run
 
+        reason = body.reason if body is not None else None
+        audit(
+            "runs.cancel_requested",
+            run_id=run_id,
+            reason=reason,
+        )
         if not cancel_active_run(app, run_id, agent_id):
             return error("RESOURCE_NOT_FOUND", "Run is not active.", 404)
         return Response(status_code=204)

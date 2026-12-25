@@ -388,6 +388,51 @@ async def test_cancel_stops_the_running_turn(client, app, monkeypatch) -> None:
     assert (user_id, "cancel-thread") not in app.state.conversation_busy
 
 
+async def test_cancel_reason_is_audited_and_validated(client, app, monkeypatch, caplog) -> None:
+    import json as jsonlib
+    import logging
+
+    from ag_ui.core import RunErrorEvent
+
+    started = asyncio.Event()
+
+    async def hang(self, body):
+        del self, body
+        started.set()
+        await asyncio.Event().wait()
+        yield RunErrorEvent(message="unreachable", code="TEST")
+
+    monkeypatch.setattr("ag_ui_langgraph.LangGraphAgent.run", hang)
+    body = {
+        "threadId": "cancel-thread",
+        "runId": "cancel-run",
+        "state": {},
+        "messages": [{"id": "m1", "role": "user", "content": "hello"}],
+        "tools": [],
+        "context": [],
+        "forwardedProps": {},
+    }
+    running = asyncio.create_task(client.post("/api/v1/runs", json=body))
+    await asyncio.wait_for(started.wait(), 5)
+    with caplog.at_level(logging.INFO, logger="dataagent.a2a"):
+        cancel = await client.post(
+            "/api/v1/runs/cancel-run/cancel", json={"reason": "user-requested-takeover"}
+        )
+        assert cancel.status_code == 204
+    await asyncio.wait_for(running, 5)
+    payloads = [
+        jsonlib.loads(record.getMessage())
+        for record in caplog.records
+        if record.name == "dataagent.a2a"
+    ]
+    cancel_events = [p for p in payloads if p.get("event") == "runs.cancel_requested"]
+    assert cancel_events[-1]["run_id"] == "cancel-run"
+    assert cancel_events[-1]["reason"] == "user-requested-takeover"
+
+    invalid = await client.post("/api/v1/runs/other/cancel", json={"reason": "nonsense"})
+    assert invalid.status_code == 422
+
+
 def test_default_bind_is_loopback() -> None:
     settings = ServerSettings()
     assert settings.host == "127.0.0.1"

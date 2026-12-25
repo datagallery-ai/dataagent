@@ -2,6 +2,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -11,7 +12,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 
 from dataagent.bootstrap import LaunchOptions, prepare_runtime
-from dataagent.server.app import create_app
+from dataagent.server.app import _persist_partial_text, create_app
 
 
 def test_continuation_configurable_is_the_saved_checkpoint_or_the_thread_head():
@@ -391,7 +392,7 @@ async def test_session_reads_match_while_running_and_after_cancel(runtime):
         await asyncio.wait_for(running, 5)
         tui_after = (await client.get("/api/v1/sessions/thread-1")).json()["data"]
         assert tui_after["status"] == "interrupted"
-        assert "Restored the saved checkpoint" in tui_after["notice"]
+        assert "interrupted" in tui_after["notice"]
         assert any(message.get("content") == "keep-me" for message in tui_after["messages"])
         follow = sse(await client.post("/api/v1/runs", json=query("next")))
         assert terminal(follow) == ["RUN_FINISHED"]
@@ -439,6 +440,130 @@ async def test_cancel_after_success_keeps_the_cancelled_message_for_the_next_tur
         assert terminal(follow) == ["RUN_FINISHED"]
         seen = [message.content for message in model.requests[-1]]
         assert "BLUE-42" in seen and "saved" in seen
+
+
+async def test_cancel_persists_streamed_partial_text(runtime):
+    import socket
+
+    import uvicorn
+
+    class PartialStream(ScriptedModel):
+        """Stream one text chunk so the client sees it, then hang until cancelled."""
+
+        async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+            result = ScriptedModel._generate(self, messages, stop, run_manager, **kwargs)
+            message = result.generations[0].message
+            text = message.content if isinstance(message.content, str) else ""
+            yield ChatGenerationChunk(message=AIMessageChunk(content=text, id=message.id))
+            if self.cursor == 1:
+                await asyncio.Event().wait()
+
+    model = PartialStream(
+        responses=[AIMessage(content="kept partial answer"), AIMessage(content="continued")]
+    )
+    app = create_app(runtime, model=model)
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(5)
+        listener.setblocking(False)
+        port = listener.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(app, log_config=None, access_log=False, timeout_graceful_shutdown=2)
+        )
+        task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(5):
+                while not server.started:
+                    await asyncio.sleep(0.01)
+            body = query("question")
+            # The server records a delta before yielding it, so the stream
+            # showing the text proves the cancel buffer holds it. The stream
+            # stays open here: an early close is a disconnect, not a cancel.
+            async with (
+                httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as stream_client,
+                httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as api,
+            ):
+                seen_text = False
+                async with stream_client.stream("POST", "/api/v1/runs", json=body) as response:
+                    async for line in response.aiter_lines():
+                        if "kept partial answer" in line:
+                            seen_text = True
+                            cancel = await api.post(
+                                f"/api/v1/runs/{body['runId']}/cancel",
+                                json={"reason": "user-requested"},
+                            )
+                            assert cancel.status_code == 204
+                assert seen_text
+                restored = (await api.get("/api/v1/sessions/thread-1")).json()["data"]
+                assert restored["status"] == "interrupted"
+                assert "interrupted" in restored["notice"]
+                assert any(
+                    message.get("content") == "kept partial answer"
+                    for message in restored["messages"]
+                )
+                follow = sse(await api.post("/api/v1/runs", json=query("next")))
+                assert terminal(follow) == ["RUN_FINISHED"]
+                seen = [message.content for message in model.requests[-1]]
+                assert "kept partial answer" in seen and "next" in seen
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, 5)
+
+
+class _FakeGraph:
+    def __init__(self, messages=()):
+        self.messages = list(messages)
+        self.updates = []
+
+    async def aget_state(self, config):
+        return SimpleNamespace(values={"messages": self.messages})
+
+    async def aupdate_state(self, config, update):
+        self.updates.append(update)
+        self.messages.extend(update.get("messages", []))
+
+
+async def test_persist_partial_text_appends_uncommitted_streamed_text():
+    graph = _FakeGraph()
+    await _persist_partial_text(graph, "t", {"m1": ["hello ", "world"]})
+    assert [message.content for message in graph.updates[0]["messages"]] == ["hello world"]
+    assert graph.updates[0]["messages"][0].additional_kwargs["dataagent_interrupted_partial"]
+    assert graph.updates[0]["messages"][0].id == "m1"
+
+
+async def test_persist_partial_text_skips_what_this_run_committed():
+    # The stream id is the LangChain message id, so a buffer whose id already
+    # committed — including a strict prefix of the committed text, which a
+    # slow consumer has seen — is recognized and skipped.
+    graph = _FakeGraph([AIMessage(id="a1", content="hello world")])
+    await _persist_partial_text(graph, "t", {"a1": ["hello world"]})
+    await _persist_partial_text(graph, "t", {"a1": ["hello"]})
+    assert graph.updates == []
+
+
+async def test_persist_partial_text_keeps_repeats_of_older_turns():
+    # A short fresh reply that repeats an older turn's text is a different
+    # message with its own stream id: id-based dedupe keeps it.
+    graph = _FakeGraph([AIMessage(id="old", content="Done.")])
+    await _persist_partial_text(graph, "t", {"m1": ["Done."]})
+    assert [message.content for message in graph.updates[0]["messages"]] == ["Done."]
+
+
+async def test_persist_partial_text_counts_in_turn_duplicates():
+    # One copy already committed under its stream id, one still buffered:
+    # only the buffered one is written.
+    graph = _FakeGraph([AIMessage(id="m1", content="A")])
+    await _persist_partial_text(graph, "t", {"m1": ["A"], "m2": ["A"]})
+    assert [message.content for message in graph.updates[0]["messages"]] == ["A"]
+    assert graph.updates[0]["messages"][0].id == "m2"
+
+
+async def test_persist_partial_text_without_text_writes_nothing():
+    graph = _FakeGraph()
+    await _persist_partial_text(graph, "t", {"m1": ["   "]})
+    await _persist_partial_text(graph, "t", {})
+    assert graph.updates == []
 
 
 async def test_concurrent_same_thread_rejected(runtime):

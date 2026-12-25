@@ -17,6 +17,9 @@ from ag_ui.core import (
     RunErrorEvent,
     RunFinishedEvent,
     RunStartedEvent,
+    TextMessageContentEvent,
+    TextMessageEndEvent,
+    TextMessageStartEvent,
 )
 from ag_ui.encoder import EventEncoder
 from ag_ui_langgraph.utils import langchain_messages_to_agui
@@ -501,8 +504,12 @@ def session_detail(row: dict, messages: list, agents: SessionAgents | None) -> d
         notice = "实例已删除，会话仅供查看"
     elif resume_error:
         notice = resume_error["message"]
-    elif row["status"] == "waiting":
+    elif row["status"] in {"waiting", "waiting_for_input"}:
         notice = "This run is waiting for human input."
+    elif row["status"] == "interrupted" and row.get("last_error_code") == "CANCELLED":
+        notice = (
+            "This run was interrupted. Partial results were kept; continue on this conversation."
+        )
     elif row["status"] in {"interrupted", "error"}:
         notice = (
             "Previous run did not complete. Restored the saved checkpoint."
@@ -577,6 +584,60 @@ async def _settle(turn: SessionTurn, graph) -> None:
             turn.thread_id,
             extra={
                 "threadId": turn.thread_id,
+                "stage": "settle",
+                "stack": diagnostic_traceback(error),
+            },
+        )
+
+
+async def _persist_partial_text(graph, thread_id: str, partial_text: dict[str, list[str]]) -> None:
+    """Keep streamed-but-uncommitted text visible after a cancel or a disconnect.
+
+    Dedupe is by streaming message id. The AG-UI stream id is the raw LangChain
+    message id, so a message whose superstep already committed is recognized by
+    id and skipped — even when the client consumed only a prefix of it (a slow
+    consumer lags behind the committed content). Persisted messages keep the
+    stream id: the next run recognizes them as history instead of mistaking a
+    repeat of their text for this run's committed output, and clients dedupe
+    them against what they already streamed.
+    """
+    # Keep the raw delta join — the id dedupe below compares identities, so
+    # trimming would only corrupt the persisted text. Strip only decides
+    # whether a stream said anything at all.
+    buffered = [
+        (message_id, text)
+        for message_id, deltas in partial_text.items()
+        if (text := "".join(deltas)).strip()
+    ]
+    if not buffered:
+        return
+    try:
+        state = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+        committed = {
+            message.id
+            for message in (state.values or {}).get("messages", [])
+            if isinstance(message, AIMessage) and message.id
+        }
+        messages = [
+            AIMessage(
+                content=text,
+                id=message_id or str(uuid4()),
+                additional_kwargs={"dataagent_interrupted_partial": True},
+            )
+            for message_id, text in buffered
+            if message_id not in committed
+        ]
+        if not messages:
+            return
+        await graph.aupdate_state(
+            {"configurable": {"thread_id": thread_id}}, {"messages": messages}
+        )
+    except Exception as error:
+        logger.warning(
+            "partial stream text was not persisted for thread=%s",
+            thread_id,
+            extra={
+                "threadId": thread_id,
                 "stage": "settle",
                 "stack": diagnostic_traceback(error),
             },
@@ -809,6 +870,16 @@ def register_conversation_routes(
             )
             adapter.config = config
             upstream = None
+            partial_text: dict[str, list[str]] = {}
+            open_text_ids: set[str] = set()
+            # Terminal events are emitted only after the partial text and the
+            # checkpoint are durable: clients close the stream (or cancel this
+            # task) once they see a terminal, and work queued after the
+            # terminal yield is not guaranteed to run. The terminal thus also
+            # guarantees "state is settled" for the checkpoint pull the
+            # clients do on CANCELLED. Set only after both awaits succeed — a
+            # cancel landing mid-settle retries in the finally below.
+            settled = False
             try:
                 yield encoder.encode(RunStartedEvent(thread_id=thread_id, run_id=body.run_id))
                 async with asyncio.timeout(run_runtime.settings.server.run_timeout_seconds):
@@ -867,6 +938,14 @@ def register_conversation_routes(
                                 event.code = safe_error(RuntimeError(event.code), secrets)[
                                     "message"
                                 ]
+                        if isinstance(event, TextMessageStartEvent):
+                            open_text_ids.add(event.message_id)
+                            partial_text[event.message_id] = []
+                        elif isinstance(event, TextMessageContentEvent):
+                            if event.message_id in open_text_ids:
+                                partial_text[event.message_id].append(event.delta)
+                        elif isinstance(event, TextMessageEndEvent):
+                            open_text_ids.discard(event.message_id)
                         yield encoder.encode(event)
                     if terminal is None:
                         raise _StreamProtocolError(
@@ -875,6 +954,7 @@ def register_conversation_routes(
                     if terminal.type == EventType.RUN_ERROR:
                         turn.status = "error"
                         public = _public_run_error(terminal, secrets)
+                        turn.error_code = public.code
                         logger.error(
                             "RUN_ERROR run=%s thread=%s stage=agent_stream code=%s message=%s",
                             body.run_id,
@@ -883,6 +963,9 @@ def register_conversation_routes(
                             public.message,
                             extra={"code": public.code, "stage": "agent_stream"},
                         )
+                        await _persist_partial_text(graph, thread_id, partial_text)
+                        await _settle(turn, graph)
+                        settled = True
                         yield encoder.encode(public)
                         return
                     latest = await turn.settle(graph, complete=True)
@@ -904,13 +987,22 @@ def register_conversation_routes(
                         )
                     )
             except _RunCancelled:
-                # The session stays "interrupted"; tell the client this was a requested stop.
+                # The session stays "interrupted"; tell the client this was a
+                # requested stop — after the interrupt results are durable, so
+                # a client reading this terminal can pull the final checkpoint
+                # immediately (and one that closes the stream here still gets
+                # the persist, which used to be cancelled alongside this task).
+                turn.error_code = "CANCELLED"
+                await _persist_partial_text(graph, thread_id, partial_text)
+                await _settle(turn, graph)
+                settled = True
                 yield encoder.encode(RunErrorEvent(code="CANCELLED", message="Run was cancelled."))
             except (asyncio.CancelledError, GeneratorExit):
                 raise
             except Exception as error:
                 turn.status = "error"
                 details = safe_error(error, secrets)
+                turn.error_code = details["code"]
                 logger.error(
                     "RUN_ERROR run=%s thread=%s stage=agent_stream code=%s error=%s message=%s",
                     body.run_id,
@@ -924,13 +1016,27 @@ def register_conversation_routes(
                         "stack": diagnostic_traceback(error, secrets),
                     },
                 )
+                await _persist_partial_text(graph, thread_id, partial_text)
+                await _settle(turn, graph)
+                settled = True
                 yield encoder.encode(RunErrorEvent(**details))
             finally:
                 handle.finished = True
                 with anyio.CancelScope(shield=True):
                     if upstream is not None:
                         await upstream.aclose()
-                    if turn.status in {"interrupted", "error"}:
+                    # Unsettled interruptions (disconnect before any terminal)
+                    # persist here; the idempotent id dedupe makes a retry after
+                    # a mid-settle cancel safe.
+                    if not settled and turn.status in {"interrupted", "error"}:
+                        # A client that closes the stream right after the 204
+                        # cancels this task before the _RunCancelled branch
+                        # could label the turn: the cancel event stays set, so
+                        # recover the requested-stop marker here. A plain
+                        # disconnect leaves the event unset and unlabeled.
+                        if turn.status == "interrupted" and handle.event.is_set():
+                            turn.error_code = turn.error_code or "CANCELLED"
+                        await _persist_partial_text(graph, thread_id, partial_text)
                         await _settle(turn, graph)
 
         return DisconnectAwareResponse(

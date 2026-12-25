@@ -208,6 +208,35 @@ describe('EnhancedInputBox paste handling', () => {
     assert.deepEqual(submissions, [largePaste]);
   });
 
+  it('keeps the pasted content when a queued-prompt restore merges into the draft', async () => {
+    // The queue restore prepends queued text to a draft holding a paste
+    // placeholder: the placeholder map must survive the merge, or the submit
+    // would send the literal placeholder instead of the pasted content.
+    const submissions: string[] = [];
+    const largePaste = 'y'.repeat(1050);
+    const view = renderInputBox(
+      <EnhancedInputBox
+        commands={[]}
+        restoreText="queued prompt"
+        onRestoreConsumed={() => {}}
+        onChange={() => {}}
+        onSubmit={(value) => submissions.push(value)}
+      />,
+    );
+    await waitForInput();
+    await waitForInput();
+
+    view.stdin.write(`\x1b[200~${largePaste}\x1b[201~`);
+    await waitForInput();
+
+    view.stdin.write('\r');
+    await waitForInput();
+
+    // The placeholder map survived the merge, so the submit expands the paste
+    // instead of sending the literal placeholder.
+    assert.deepEqual(submissions, [`queued prompt${largePaste}`]);
+  });
+
   it('folds a paste with more than 10 lines', async () => {
     const changes: string[] = [];
     const multiLinePaste = Array.from({ length: 11 }, () => 'line').join('\n');
@@ -533,6 +562,93 @@ describe('EnhancedInputBox layout', () => {
 
     assert.deepEqual(shortcuts, ['1']);
     assert.deepEqual(changes, []);
+  });
+});
+
+describe('queued prompt restore', () => {
+  it('merges pending restore text when the prop arrives and acks once', async () => {
+    const changes: string[] = [];
+    const acks: string[] = [];
+    let restoreText: string | null = null;
+    const element = () => <EnhancedInputBox
+      restoreText={restoreText}
+      onRestoreConsumed={() => { acks.push(restoreText!); }}
+      onChange={(nextValue) => changes.push(nextValue)}
+      onSubmit={() => {}} />;
+    const view = renderInputBox(element());
+    await waitForInput();
+    assert.deepEqual(acks, [], 'nothing is restored before the prop arrives');
+
+    restoreText = 'queued prompt\n\nsecond prompt';
+    view.rerender(element());
+    await waitForInput();
+    await waitForInput();
+
+    assert.ok(changes.includes('queued prompt\n\nsecond prompt'), 'restored text lands in the buffer');
+    assert.deepEqual(acks, ['queued prompt\n\nsecond prompt']);
+  });
+
+  it('merges pending restore text that arrived while the composer was unmounted', async () => {
+    // An interrupt landed while a fullscreen picker had the composer
+    // unmounted: the pending text survives in App state and must merge on
+    // the remount, not be swallowed by a mount-initialized signal latch.
+    const changes: string[] = [];
+    const view = renderInputBox(<EnhancedInputBox
+      restoreText="prompt queued before the interrupt"
+      onRestoreConsumed={() => {}}
+      onChange={(nextValue) => changes.push(nextValue)}
+      onSubmit={() => {}} />);
+    await waitForInput();
+    await waitForInput();
+
+    assert.ok(changes.includes('prompt queued before the interrupt'));
+  });
+
+  it('merges the same text again after the ack cleared it', async () => {
+    const changes: string[] = [];
+    let restoreText: string | null = 'same prompt';
+    const element = () => <EnhancedInputBox
+      restoreText={restoreText}
+      onRestoreConsumed={() => {}}
+      onChange={(nextValue) => changes.push(nextValue)}
+      onSubmit={() => {}} />;
+    const view = renderInputBox(element());
+    await waitForInput();
+    await waitForInput();
+    assert.equal(changes.filter((text) => text === 'same prompt').length, 1);
+
+    // App clears the prop once acked; the same prompt queued again later must
+    // merge again rather than be dropped by a stale value latch. The buffer
+    // still holds the first copy, so the second merge prepends to it.
+    restoreText = null;
+    view.rerender(element());
+    await waitForInput();
+    restoreText = 'same prompt';
+    view.rerender(element());
+    await waitForInput();
+    await waitForInput();
+    assert.deepEqual(changes, ['same prompt', 'same prompt\nsame prompt']);
+  });
+
+  it('pulls queued prompts back into the buffer on Esc', async () => {
+    const submissions: string[] = [];
+    const changes: string[] = [];
+    const view = renderInputBox(<EnhancedInputBox
+      onRestoreQueuedMessages={() => 'pulled prompt'}
+      onChange={(nextValue) => changes.push(nextValue)}
+      onSubmit={(value) => submissions.push(value)} />);
+    await waitForInput();
+
+    // A lone ESC is buffered by ink as a pending escape sequence and flushed
+    // after a short delay, so give the flush timer time to fire.
+    view.stdin.write('\x1b');
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await waitForInput();
+    assert.ok(changes.includes('pulled prompt'), 'Esc pulls the queued text into the buffer');
+    view.stdin.write('\r');
+    await waitForInput();
+
+    assert.deepEqual(submissions, ['pulled prompt']);
   });
 });
 

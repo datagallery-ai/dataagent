@@ -155,9 +155,14 @@ it('a suspended native child is never marked successful', () => {
 
 it('a server-confirmed cancel reads as a stop, not a failure message', () => {
   let state = reduceLiveRunEvent(createInitialLiveRun(), { type: 'RUN_STARTED', runId: 'root' });
+  state = reduceLiveRunEvent(state, {
+    type: 'TOOL_CALL_START', toolCallId: 'sql', toolCallName: 'run_sql_readonly',
+  });
   state = reduceLiveRunEvent(state, { type: 'RUN_ERROR', code: 'CANCELLED', message: 'Run was cancelled.' });
   assert.equal(state.runStatus, 'failed');
-  assert.equal(state.errorMessage, 'Stopped');
+  // A requested stop carries no error text; in-flight tools were cancelled.
+  assert.equal(state.errorMessage, undefined);
+  assert.equal(state.toolCalls[0]!.status, 'cancelled');
 });
 
 it('links an artifact only to its recorded tool call', () => {
