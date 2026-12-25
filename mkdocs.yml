@@ -216,7 +216,7 @@ extra:
       Troubleshooting: 故障排查
       Logs and diagnostics: 查看日志并定位请求
       Trace files and evaluation: 执行轨迹的读取与导出
-      Reference: 应用接入与扩展开发
+      Reference: API和扩展开发
       Integrate DataAgent: 接入DataAgent
       Integration overview: 调用方式总览
       Use the Python SDK: Python SDK 调用
@@ -231,7 +231,7 @@ extra:
       Launch the semantic-construct agent: 使用插件拉起semantic-construct agent
       Query SQLite with the Python SDK: 通过 Python SDK 连接 SQLite 并问数
       Human feedback in de-agent: 为 de-agent 的 SQL 任务加入人工复核
-      Development: 参与DataAgent项目开发
+      Development: 参与DataAgent开发
       Development, testing and releases: 开发、测试与发布
       Developer guide: 开发者导读：从扩展到源码
       Development setup: 开发环境
