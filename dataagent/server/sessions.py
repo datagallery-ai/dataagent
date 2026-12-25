@@ -123,9 +123,16 @@ class Sessions:
                     user_id TEXT NOT NULL, thread_id TEXT NOT NULL, title TEXT NOT NULL,
                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, status TEXT NOT NULL,
                     last_checkpoint_id TEXT, last_run_id TEXT NOT NULL,
-                    {agent_column} PRIMARY KEY (user_id, thread_id), UNIQUE (thread_id)
+                    {agent_column} last_error_code TEXT,
+                    PRIMARY KEY (user_id, thread_id), UNIQUE (thread_id)
                 )
             """)
+            columns = {
+                row[1]
+                for row in await (await self.db.execute("PRAGMA table_info(sessions)")).fetchall()
+            }
+            if "last_error_code" not in columns:
+                await self.db.execute("ALTER TABLE sessions ADD COLUMN last_error_code TEXT")
             await self.db.execute(
                 "CREATE TABLE IF NOT EXISTS submitted_runs (thread_id TEXT, run_id TEXT, PRIMARY KEY(thread_id, run_id))"
             )
@@ -223,9 +230,10 @@ class Sessions:
                     params += (agent_id,)
                 cursor = await self.db.execute(
                     f"""
-                    INSERT INTO sessions VALUES (?, ?, ?, ?, ?, 'running', NULL, ?{extra_value})
+                    INSERT INTO sessions VALUES (?, ?, ?, ?, ?, 'running', NULL, ?{extra_value}, NULL)
                     ON CONFLICT(user_id, thread_id) DO UPDATE SET
-                        updated_at=excluded.updated_at, status='running', last_run_id=excluded.last_run_id
+                        updated_at=excluded.updated_at, status='running',
+                        last_run_id=excluded.last_run_id, last_error_code=NULL
                     {owner_check}
                     """,
                     params,
@@ -244,16 +252,29 @@ class Sessions:
                 raise
 
     async def finish(
-        self, user_id: str, thread_id: str, status: str, checkpoint_id: str | None = None
+        self,
+        user_id: str,
+        thread_id: str,
+        status: str,
+        checkpoint_id: str | None = None,
+        error_code: str | None = None,
     ):
         async with self._write_lock:
             await self.db.execute(
                 """
                 UPDATE sessions SET status=?, updated_at=?,
-                    last_checkpoint_id=COALESCE(?, last_checkpoint_id)
+                    last_checkpoint_id=COALESCE(?, last_checkpoint_id),
+                    last_error_code=COALESCE(?, last_error_code)
                 WHERE user_id=? AND thread_id=?
             """,
-                (status, datetime.now(UTC).isoformat(), checkpoint_id, user_id, thread_id),
+                (
+                    status,
+                    datetime.now(UTC).isoformat(),
+                    checkpoint_id,
+                    error_code,
+                    user_id,
+                    thread_id,
+                ),
             )
             await self.db.commit()
 
@@ -262,7 +283,7 @@ class Sessions:
         async with self._write_lock:
             await self.db.execute(
                 """
-                UPDATE sessions SET status='interrupted', updated_at=?
+                UPDATE sessions SET status='interrupted', updated_at=?, last_error_code='CANCELLED'
                 WHERE user_id=? AND thread_id=? AND status='waiting' AND last_run_id=?
             """,
                 (datetime.now(UTC).isoformat(), user_id, thread_id, run_id),
@@ -287,6 +308,7 @@ class SessionTurn:
         self.user_id = user_id
         self.thread_id = thread_id
         self.status = "interrupted"
+        self.error_code: str | None = None
 
     async def start(self, run_id: str, text: str) -> None:
         await self.sessions.start(
@@ -295,11 +317,14 @@ class SessionTurn:
 
     async def complete(self, checkpoint_id: str) -> None:
         self.status = "completed"
+        self.error_code = None
         await self.sessions.finish(self.user_id, self.thread_id, "completed", checkpoint_id)
 
     async def release(self) -> None:
         if self.status != "completed":
-            await self.sessions.finish(self.user_id, self.thread_id, self.status)
+            await self.sessions.finish(
+                self.user_id, self.thread_id, self.status, error_code=self.error_code
+            )
 
     async def settle(self, graph, *, complete: bool = False):
         """Point the session row at the checkpoint this turn reached.
@@ -326,6 +351,7 @@ class SessionTurn:
                 self.thread_id,
                 self.status,
                 checkpoint_id,
+                error_code=self.error_code,
             )
         return latest
 

@@ -53,7 +53,11 @@ export function StatusBar({ columns, startup, context }: StatusBarProps) {
     ? `source: ${startup.datasourceId}` : '';
   const showSource = Boolean(source) && textWidth(source) + 3 <= remaining;
   if (showSource) remaining -= textWidth(source) + 3;
-  const hint = 'Ctrl+O details · / commands';
+  // While a run is active, the Esc key interrupts it — surface that where the
+  // other keybinding hints live instead of next to the run timer.
+  const hint = startup.runStatus === 'running'
+    ? 'Ctrl+O details · / commands · Esc stop'
+    : 'Ctrl+O details · / commands';
   const showHint = !error && remaining >= textWidth(hint) + 3;
 
   return (

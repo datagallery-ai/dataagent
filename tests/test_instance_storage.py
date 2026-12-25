@@ -158,6 +158,7 @@ async def test_legacy_schema_and_user_local_sdk_threads(tmp_path):
             "status",
             "last_checkpoint_id",
             "last_run_id",
+            "last_error_code",
         ]
 
 

@@ -193,6 +193,14 @@ it('footer prioritizes model and connection failure without wrapping a long Unic
   }
 });
 
+it('footer shows the Esc-to-stop hint only while a run is active', () => {
+  const base = { modelName: 'GLM-5.2', directory: '~/data', threadId: undefined, connectionStatus: 'connected' as const };
+  const idle = renderPlain(<StatusBar columns={80} startup={{ ...base, runStatus: 'idle' }} />, 80);
+  assert.doesNotMatch(idle, /Esc stop/);
+  const running = renderPlain(<StatusBar columns={80} startup={{ ...base, runStatus: 'running' }} />, 80);
+  assert.match(running, /Ctrl\+O details · \/ commands · Esc stop/);
+});
+
 for (const columns of [60, 80]) it(`running animation keeps the timer and composer anchored at ${columns} columns`, async (t) => {
   let now = 1000;
   t.mock.method(performance, 'now', () => now);

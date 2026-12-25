@@ -22,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from dataagent import PreparedRuntime
+from dataagent import PreparedRuntime, safe_error
 from dataagent.host import ServerSettings
 from dataagent.server.a2a.agent_card import JSONRPC_PATH, build_agent_card
 from dataagent.server.a2a.agent_executor import AgentKitExecutor, HITLContextBuilder
@@ -55,11 +55,15 @@ def _reserve(busy, user_id: str, thread_id: str):
     return busy, key
 
 
-async def _stop(turn, graph, *, error: bool = False, secrets=()) -> None:
+async def _stop(turn, graph, *, error: bool = False, secrets=(), code: str | None = None) -> None:
     """Record a cancelled or failed turn, then release it."""
     if turn is None:
         return
     turn.status = "error" if error else "interrupted"
+    # last_error_code follows the storage docs' contract for every route:
+    # CANCELLED after an explicit cancel, the error's code for a failure.
+    # settle/release forwards it to the session row.
+    turn.error_code = code or (None if error else "CANCELLED")
     try:
         if graph is not None:
             latest = await turn.settle(graph)
@@ -164,8 +168,14 @@ class AgentHost:
         except asyncio.CancelledError:
             await _stop(turn, graph, secrets=self.runtime.redaction_secrets)
             raise
-        except Exception:
-            await _stop(turn, graph, error=True, secrets=self.runtime.redaction_secrets)
+        except Exception as error:
+            await _stop(
+                turn,
+                graph,
+                error=True,
+                secrets=self.runtime.redaction_secrets,
+                code=safe_error(error, self.runtime.redaction_secrets)["code"],
+            )
             raise
         finally:
             if busy is not None:

@@ -147,7 +147,7 @@ export function buildChatLines(input: BuildChatLinesInput): VisualLine[] {
       const key = `m:${message.id}:summary`;
       const { status, durationMs, tokens } = message.runSummary;
       const label = status === 'completed' ? '✓ Run completed' : status === 'failed'
-        ? '✗ Run failed' : 'Interrupted — continue this conversation';
+        ? '✗ Run failed' : '⏹ Interrupted — partial results kept, continue below';
       const tokenCount = (tokens?.inputTokens ?? 0) + (tokens?.outputTokens ?? 0);
       const tokenLabel = tokenCount > 0 ? ` · ${formatCompactTokens(tokenCount)} tokens` : '';
       push(key, <Text key={key} color={status === 'completed' ? inkColors.muted : status === 'failed' ? inkColors.error : inkColors.warning}>
@@ -218,6 +218,7 @@ function RunProgress({
   }, [startedAt]);
   // Reserve the timer's width across digit/minute transitions. The independent
   // one-cell spinner animates without changing the label or timer cadence.
+  // The Esc-to-stop hint lives in the StatusBar under the composer.
   const duration = formatRunDuration(Math.max(0, now - startedAt)).padStart(8);
   // Live estimate from token_usage events; the settled run record takes over
   // in /stats once the run ends.

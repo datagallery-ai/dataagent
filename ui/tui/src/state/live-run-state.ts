@@ -323,14 +323,15 @@ export function reduceLiveRunEvent(state: LiveRun, event: AgUiLikeEvent): LiveRu
       if (isTerminalRunStatus(state.runStatus) && state.runStatus !== "failed") {
         return state;
       }
+      if (stringValue(event.code) === "CANCELLED") {
+        // A requested stop is not a failure: in-flight tools were cancelled.
+        return completeRunState(state, "failed", "cancelled");
+      }
       return completeRunState(
         state,
         "failed",
         "failed",
-        // The server confirmed a requested stop; show it like a local stop.
-        stringValue(event.code) === "CANCELLED"
-          ? "Stopped"
-          : stringValue(event.message) ?? "Agent 运行失败",
+        stringValue(event.message) ?? "Agent 运行失败",
       );
     case "STATE_SNAPSHOT":
       return reduceStateSnapshot(state, event);
@@ -383,7 +384,7 @@ function applyRunStatus(state: LiveRun, status: LiveRunStatus): LiveRun {
 function completeRunState(
   state: LiveRun,
   runStatus: Extract<LiveRunStatus, "completed" | "failed">,
-  finalToolStatus: Extract<LiveToolCallStatus, "success" | "failed">,
+  finalToolStatus: Extract<LiveToolCallStatus, "success" | "failed" | "cancelled">,
   errorMessage?: string,
 ): LiveRun {
   return {
@@ -1622,14 +1623,18 @@ function upsertToolCallRecord(
 
 function finalizeRunningToolCalls(
   toolCalls: LiveToolCallRecord[],
-  finalStatus: Extract<LiveToolCallStatus, "success" | "failed">,
+  finalStatus: Extract<LiveToolCallStatus, "success" | "failed" | "cancelled">,
 ): LiveToolCallRecord[] {
   const finishedAtMs = Date.now();
   return toolCalls.map((call) =>
     !isTerminalToolCallStatus(call.status)
       ? {
         ...call, status: finalStatus, finishedAtMs: call.finishedAtMs ?? finishedAtMs,
-        ...(call.progress ? { progress: finishSubagentProgress(call.progress, finalStatus === "failed") } : {}),
+        // A cancelled subagent leaves its progress as-is; the cancelled tool
+        // status already stops the live progress line.
+        ...(call.progress && finalStatus !== "cancelled"
+          ? { progress: finishSubagentProgress(call.progress, finalStatus === "failed") }
+          : {}),
       }
       : call,
   );

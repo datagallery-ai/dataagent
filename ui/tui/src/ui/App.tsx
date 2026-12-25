@@ -456,6 +456,12 @@ export const App: React.FC<AppProps> = ({
   const runClockRef = useRef<{ runId: string; startedAt: number } | null>(null);
   const stopRequestedRef = useRef<string | null>(null);
   const [queuedPrompts, setQueuedPrompts] = useState<string[]>([]);
+  // Queued prompts popped by an interrupt, waiting for the composer to claim
+  // them. Held as App state rather than a bump counter: an interrupt that
+  // lands while a fullscreen picker has the composer unmounted survives the
+  // remount — the composer merges the pending text on mount and acks it,
+  // where a remounted signal latch would swallow the bump.
+  const [pendingRestoreText, setPendingRestoreText] = useState<string | null>(null);
   const refreshPendingHitl = async (threadId: string, wakeQueue: boolean): Promise<boolean> => {
     if (!tui) return false;
     const runId = store.getState().runId;
@@ -638,6 +644,7 @@ export const App: React.FC<AppProps> = ({
   const clearQueuedPrompts = useCallback((): void => {
     queuedPromptsRef.current = [];
     setQueuedPrompts([]);
+    setPendingRestoreText(null);
   }, []);
 
   const popAllQueuedPrompts = useCallback((): string | null => {
@@ -1602,10 +1609,21 @@ export const App: React.FC<AppProps> = ({
       setRetryCount(attempt);
       let receivedText = false;
       let receivedTerminal = false;
+      let serverConfirmedCancel = false;
       const streamedMessageIds = new Set<string>();
+      // Per-message received text (raw delta join), keyed by the stream's
+      // message id. The checkpoint merge compares this against each message's
+      // committed content: a strict prefix means the run was cut mid-stream
+      // and the missing suffix is appended; equality means already shown.
+      const streamedTextById = new Map<string, string>();
       const userMessageId = runInput.messages.filter((message) => message.role === 'user').at(-1)?.id;
       let lastStreamMessageId: string | undefined;
       let addedSnapshotText = false;
+      // Raw (unstripped) deltas received this run. The server persists
+      // interrupted partial text as the raw delta join, so the checkpoint
+      // merge below dedupes against this stream — never the store
+      // transcript, whose older turns would swallow fresh short replies.
+      let rawStreamedText = '';
       const textBuffer = new AssistantTextStreamBuffer();
       let textFlushTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -1625,6 +1643,102 @@ export const App: React.FC<AppProps> = ({
         }
 
         applyTextFlush(textBuffer.flush(isStreaming));
+      };
+
+      // After a cancel the server skips its final snapshot, so pull the
+      // persisted interrupt results (tool results committed after the last
+      // snapshot, and the partial answer text) straight from the checkpoint.
+      // Callers run this only after the stream has ended; a server still
+      // settling its row reports status "running", so wait that out (bounded)
+      // before applying what may be a stale checkpoint.
+      const mergeInterruptedCheckpoint = async (): Promise<void> => {
+        if (!tui) return;
+        try {
+          // The refetch is fire-and-forget from the caller's perspective: a
+          // newer run, /resume or /clear can take over the store while any
+          // await below is in flight, and applying the stale checkpoint then
+          // would splice last turn's text and tool results into the new
+          // transcript. Re-check the currency after every await. Terminal
+          // keeps runId, so isCurrentRun() is the same currency check the
+          // streaming loop relies on.
+          const fetchIfCurrent = async (): Promise<Awaited<ReturnType<typeof tui.sessions.getSession>> | null> => {
+            const result = await tui.sessions.getSession(threadId);
+            if (!isCurrentRun()) {
+              getLogger().info('Interrupted checkpoint merge skipped: a newer run or session switch took over', { threadId, runId });
+              return null;
+            }
+            return result;
+          };
+          let session = await fetchIfCurrent();
+          if (!session) return;
+          // A server still settling its row reports status "running"; wait
+          // that out (bounded) so a final-state read does not apply a stale
+          // snapshot.
+          const settleDeadline = Date.now() + 5000;
+          while (session.status === 'running' && Date.now() < settleDeadline) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            const next = await fetchIfCurrent();
+            if (!next) return;
+            session = next;
+          }
+          if (session.status === 'running') {
+            getLogger().warn('Interrupted checkpoint merge skipped: the server did not settle in time', { threadId, runId });
+            return;
+          }
+          const snapshot = (session.messages ?? []) as Message[];
+          flushTextBuffer(false);
+          store.reconcileToolResults(restoreMessages(snapshot).toolCalls);
+          // Sync pending questions from the same settled snapshot: a cancel
+          // between the server's interrupt and the client seeing the event
+          // would otherwise leave the question invisible here, and the next
+          // plain message 409s against it. Clearing a stale question is the
+          // same contract.
+          showPendingHitl(threadId, session.pendingInteractions ?? []);
+          const previousIds = checkpointMessageIds.current.threadId === threadId
+            ? checkpointMessageIds.current.ids
+            : new Set<string>();
+          const boundary = snapshot.findIndex((message) => message.role === 'user' && message.id === userMessageId);
+          if (!hitlAnswers && boundary < 0) {
+            // Mirror the snapshot guard: without this turn's boundary the
+            // slice below would be the whole transcript, replaying history.
+            getLogger().warn('Interrupted checkpoint missing current user boundary', { threadId, runId, userMessageId });
+            checkpointMessageIds.current = { threadId, ids: new Set(snapshot.map((message) => message.id)) };
+            return;
+          }
+          const replies = hitlAnswers ? snapshot.filter((message) => !previousIds.has(message.id)) : snapshot.slice(boundary + 1);
+          for (const answer of replies) {
+            if (answer.role !== 'assistant' || typeof answer.content !== 'string'
+              || !answer.content) continue;
+            const received = streamedTextById.get(answer.id);
+            if (received !== undefined) {
+              // This message streamed this run. A strict prefix means the
+              // stream was cut: append the missing suffix to the streamed
+              // bubble instead of dropping the whole message (or doubling it
+              // as a new one).
+              if (received === answer.content) continue;
+              if (answer.content.startsWith(received)) {
+                store.updateAssistantMessage(answer.content, false);
+                continue;
+              }
+              // Mismatched content for a seen id: keep the streamed version
+              // and skip the checkpoint copy.
+              continue;
+            }
+            if (streamedMessageIds.has(answer.id)) continue;
+            // Unseen message: a fresh reply the stream never delivered. Skip
+            // older turns' repeats via this run's raw delta stream only —
+            // the transcript holds older turns, whose text must not swallow
+            // fresh short replies (and a cut message's full text is NOT a
+            // duplicate of its own received prefix).
+            if (rawStreamedText && !rawStreamedText.startsWith(answer.content)
+              && (rawStreamedText.includes(answer.content) || answer.content.includes(rawStreamedText))) continue;
+            streamedMessageIds.add(answer.id);
+            store.addAssistantMessage(answer.content, false);
+          }
+          checkpointMessageIds.current = { threadId, ids: new Set(snapshot.map((message) => message.id)) };
+        } catch (error) {
+          getLogger().warn('Interrupted checkpoint refetch failed', { threadId, runId, error: String(error) });
+        }
       };
 
       const startNextTextSegment = () => {
@@ -1687,7 +1801,11 @@ export const App: React.FC<AppProps> = ({
                 addedSnapshotText = false;
               }
               lastStreamMessageId = messageId;
-              if (messageId) streamedMessageIds.add(messageId);
+              if (messageId) {
+                streamedMessageIds.add(messageId);
+                streamedTextById.set(messageId, (streamedTextById.get(messageId) ?? '') + delta);
+              }
+              rawStreamedText += delta;
               if (!textBuffer.append(delta)) {
                 continue;
               }
@@ -1726,13 +1844,19 @@ export const App: React.FC<AppProps> = ({
 
             if (tui && runtimeEvent.code === 'CANCELLED') {
               // The server confirmed /stop: same result as the local stop path below.
+              // The checkpoint merge is deferred to stream end: the server
+              // persists interrupt results before this terminal, but the row
+              // and checkpoint land at EOF — an event-time pull can read a
+              // server that is still settling.
               stopRequestedRef.current = null;
               store.finalizeAssistantMessage();
+              serverConfirmedCancel = true;
+              if (queuedPromptsRef.current.length > 0) restoreQueuedAfterInterrupt();
               store.addRunSummary(threadId, runId, 'interrupted', performance.now() - startedAt);
               scheduleTraceFetch(runId);
               setCommandNotice({
                 kind: 'info',
-                message: 'Stopped. This conversation stays on the same thread.',
+                message: 'Stopped. Partial results were kept; continue below or just type your next message.',
               });
             } else if (tui) {
               const code = typeof runtimeEvent.code === 'string' ? runtimeEvent.code : 'RUN_ERROR';
@@ -1786,6 +1910,18 @@ export const App: React.FC<AppProps> = ({
           return;
         }
 
+        // The stream has ended (EOF): the server settles its row and
+        // checkpoint at this point, so the interrupt merge now reads final
+        // state. An event-time pull raced the server's own settle work.
+        // A cancelled HITL answer run also merges: the checkpoint carries the
+        // tool results and reply committed after the answer was submitted.
+        if (serverConfirmedCancel) {
+          await mergeInterruptedCheckpoint();
+          if (!isCurrentRun()) {
+            return;
+          }
+        }
+
         // Ensure run is marked as finished
         const finalState = store.getState();
         if (finalState.runStatus === 'running') {
@@ -1808,14 +1944,24 @@ export const App: React.FC<AppProps> = ({
         if (tui && stopRequestedRef.current === runId) {
           stopRequestedRef.current = null;
           store.handleLiveRunEvent({
-            type: 'RUN_ERROR', runId: currentAttemptRunId(), message: 'Stopped',
+            type: 'RUN_ERROR', runId: currentAttemptRunId(), code: 'CANCELLED', message: 'Stopped',
           });
+          // The stream is over here, so the merge reads final state, but it
+          // stays fire-and-forget: the summary, notice and queue restore
+          // above this line must not wait on the network, and a queued next
+          // run may already be dispatched while the refetch is in flight —
+          // the currency guard after every await keeps it from splicing in.
+          // HITL answer runs merge too: pending questions, tool results and
+          // the post-answer reply all come from the one settled snapshot
+          // (hitlRefreshRequired keeps its preflight role for retries).
+          void mergeInterruptedCheckpoint();
+          if (queuedPromptsRef.current.length > 0) restoreQueuedAfterInterrupt();
           store.addRunSummary(threadId, runId, 'interrupted', performance.now() - startedAt);
           scheduleTraceFetch(runId);
           setRetryCount(0);
           setCommandNotice({
             kind: 'info',
-            message: 'Stopped. This conversation stays on the same thread.',
+            message: 'Stopped. Partial results were kept; continue below or just type your next message.',
           });
           return;
         }
@@ -1944,6 +2090,25 @@ export const App: React.FC<AppProps> = ({
     // InputBox manages its own state, we don't need to sync to store on every keystroke
     // This avoids unnecessary re-renders and flickering
   };
+
+  // Esc while a run streams interrupts it; popovers keep their own Esc first.
+  const handleComposerEscape = () => {
+    if (store.getState().runStatus !== 'running') {
+      return false;
+    }
+    void stopActiveRun();
+    return true;
+  };
+
+  // A user interrupt hands control back: the queue is popped here and held
+  // for the composer to claim (see pendingRestoreText above) instead of the
+  // queue drain dispatching the prompts over the fresh interrupt.
+  const restoreQueuedAfterInterrupt = () => {
+    setPendingRestoreText(popAllQueuedPrompts());
+  };
+  const consumePendingRestore = useCallback(() => {
+    setPendingRestoreText(null);
+  }, []);
 
   const visibleArtifacts = state.artifacts;
   const outputArtifacts = tui
@@ -2134,7 +2299,6 @@ export const App: React.FC<AppProps> = ({
                           onClearScreen={clearScreen}
                           onNewSession={startNewSession}
                           onExitRequest={requestCtrlCExit}
-                          onRestoreQueuedMessages={popAllQueuedPrompts}
                           ctrlCExitPending={ctrlCPressedOnce}
                           notice={commandNotice}
                           choices={hitlChoices}
@@ -2149,6 +2313,7 @@ export const App: React.FC<AppProps> = ({
                           modelName={modelName}
                           directory={directory}
                           datasourceId={activeDatasourceId}
+                          runStatus={state.runStatus}
                           inputWidth={promptWidth}
                           history={inputHistoryRef.current}
                           onShortcut={(shortcut) => {
@@ -2162,6 +2327,10 @@ export const App: React.FC<AppProps> = ({
                             }
                             return false;
                           }}
+                          onEscape={handleComposerEscape}
+                          restoreText={pendingRestoreText}
+                          onRestoreConsumed={consumePendingRestore}
+                          onRestoreQueuedMessages={popAllQueuedPrompts}
                         />
                       )}
                     />
@@ -2243,7 +2412,6 @@ export const App: React.FC<AppProps> = ({
                   onClearScreen={clearScreen}
                   onNewSession={startNewSession}
                   onExitRequest={requestCtrlCExit}
-                  onRestoreQueuedMessages={popAllQueuedPrompts}
                   ctrlCExitPending={ctrlCPressedOnce}
                   notice={commandNotice}
                   choices={hitlChoices}
@@ -2259,8 +2427,13 @@ export const App: React.FC<AppProps> = ({
                   modelName={modelName}
                   directory={directory}
                   datasourceId={activeDatasourceId}
+                  runStatus={state.runStatus}
                   inputWidth={chatPaneColumns}
                   history={inputHistoryRef.current}
+                  onEscape={handleComposerEscape}
+                  restoreText={pendingRestoreText}
+                  onRestoreConsumed={consumePendingRestore}
+                  onRestoreQueuedMessages={popAllQueuedPrompts}
                 />
               )}
 

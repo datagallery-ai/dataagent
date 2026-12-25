@@ -3,7 +3,7 @@ import { Box, Text, useInput, usePaste, useStdin, useCursor, useBoxMetrics, type
 import { textWidth } from '../text-width.js';
 import { StatusBar, type ContextReading } from '../StatusBar.js';
 import { useTerminalSize } from '../use-terminal-size.js';
-import type { ConnectionStatus } from '../../state/index.js';
+import type { ConnectionStatus, LiveRunStatus } from '../../state/index.js';
 import { isMouseInput } from '../../input/mouse-wheel.js';
 import { CommandCompletion, CommandHistory, DEFAULT_COMMANDS } from '../keybindings.js';
 import { inkColors } from '../theme.js';
@@ -23,6 +23,9 @@ interface EnhancedInputBoxProps {
   onClearScreen?: () => void;
   onNewSession?: () => void;
   onExitRequest?: (clearInputDraft: () => boolean) => void;
+  /** Queued prompts popped by an interrupt; the composer merges this text into the input and acks it via onRestoreConsumed. */
+  restoreText?: string | null;
+  /** Pull the queued prompts into the input on demand (Esc / Up at the top of the buffer). */
   onRestoreQueuedMessages?: () => string | null;
   ctrlCExitPending?: boolean | undefined;
   notice?: { message: string; kind: 'info' | 'error' } | null | undefined;
@@ -38,9 +41,15 @@ interface EnhancedInputBoxProps {
   modelName?: string | undefined;
   datasourceId?: string | undefined;
   directory?: string | undefined;
+  /** Live run state; "running" appends the Esc-to-stop hint to the StatusBar. */
+  runStatus?: LiveRunStatus | undefined;
   inputWidth?: number | undefined;
   history?: CommandHistory | undefined;
   onShortcut?: ((input: string) => boolean) | undefined;
+  /** Return true when the Escape key was consumed (e.g. interrupt a running task). */
+  onEscape?: (() => boolean) | undefined;
+  /** Called once after restoreText has been merged into the input buffer. */
+  onRestoreConsumed?: () => void;
 }
 
 const MAX_INPUT_VIEWPORT_HEIGHT = 6;
@@ -188,9 +197,13 @@ export const EnhancedInputBox: React.FC<EnhancedInputBoxProps> = ({
   contextReading,
   datasourceId,
   directory,
+  runStatus = 'idle',
   inputWidth,
   history,
   onShortcut,
+  onEscape,
+  restoreText,
+  onRestoreConsumed,
 }) => {
   const [, forceRender] = useState(0);
   const [completionHint, setCompletionHint] = useState('');
@@ -517,37 +530,64 @@ export const EnhancedInputBox: React.FC<EnhancedInputBoxProps> = ({
     ],
   );
 
-  const restoreQueuedMessages = useCallback((): boolean => {
-    const queuedText = onRestoreQueuedMessages?.();
-    if (!queuedText) {
-      return false;
-    }
-
+  const applyRestoredText = useCallback((restoredText: string) => {
     const currentText = buffer.text;
     const currentCursorOffset = buffer.cursorOffset;
     if (currentText.length > 0) {
-      buffer.setText(`${queuedText}\n${currentText}`);
-      buffer.moveToOffset(cpLen(queuedText) + 1 + currentCursorOffset);
+      buffer.setText(`${restoredText}\n${currentText}`);
+      buffer.moveToOffset(cpLen(restoredText) + 1 + currentCursorOffset);
     } else {
-      buffer.setText(queuedText);
+      buffer.setText(restoredText);
     }
 
-    clearPendingPastes();
+    // Keep the pending paste map: the draft's placeholders survive the merge
+    // (clearing the map here would leave literal "[Pasted Content ...]" text
+    // on submit instead of the pasted content). submitText expands and
+    // clears the map when the merged draft is actually sent.
     resetCompletion();
     onChange(buffer.text);
     reportLayoutRows(currentLayoutRows());
     redraw();
-    return true;
   }, [
     buffer,
-    clearPendingPastes,
     currentLayoutRows,
     onChange,
-    onRestoreQueuedMessages,
     redraw,
     reportLayoutRows,
     resetCompletion,
   ]);
+
+  // App owns the restored text as state and hands it down; consuming it acks
+  // back through onRestoreConsumed. The value latch makes the merge
+  // once-per-text even across effect re-runs, while a remount starts with a
+  // fresh latch — so text that arrived while the composer was unmounted (a
+  // fullscreen picker open during the interrupt) still merges on mount. The
+  // old signal-counter latch initialized from the mount value swallowed
+  // exactly those bumps.
+  const lastRestoredTextRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!restoreText) {
+      // The ack clears the prop; reset the latch so a later restore carrying
+      // the same text (the same prompt queued again) still merges.
+      lastRestoredTextRef.current = null;
+      return;
+    }
+    if (lastRestoredTextRef.current === restoreText) return;
+    lastRestoredTextRef.current = restoreText;
+    applyRestoredText(restoreText);
+    onRestoreConsumed?.();
+  }, [restoreText, onRestoreConsumed, applyRestoredText]);
+
+  // On-demand pull: the queue may still hold prompts (a run is active) when
+  // the user asks for them back with Esc or Up at the top of the buffer.
+  const pullQueuedMessages = useCallback((): boolean => {
+    const queuedText = onRestoreQueuedMessages?.();
+    if (!queuedText) {
+      return false;
+    }
+    applyRestoredText(queuedText);
+    return true;
+  }, [onRestoreQueuedMessages, applyRestoredText]);
 
   useEffect(() => {
     completionRef.current.setCommands(commands);
@@ -573,6 +613,29 @@ export const EnhancedInputBox: React.FC<EnhancedInputBoxProps> = ({
   useInput(
     (input, key) => {
       if (isMouseInput(input)) {
+        return;
+      }
+
+      // Esc belongs to the topmost layer: an open slash popover closes first
+      // (regardless of run state — a menu owns Esc even while a run streams),
+      // then a popover-free Esc while a run streams is the interrupt control,
+      // and an idle Esc falls through to the composer-local dismissals below.
+      if (key.escape) {
+        if (showSlashPopover) {
+          setShowSlashPopover(false);
+          setSlashPopoverActiveIndex(0);
+          return;
+        }
+        if (onEscape?.()) {
+          return;
+        }
+        if (completionHint) {
+          resetCompletion();
+        } else if (pullQueuedMessages()) {
+          return;
+        } else if (buffer.text.length > 0) {
+          clearBuffer();
+        }
         return;
       }
 
@@ -651,22 +714,6 @@ export const EnhancedInputBox: React.FC<EnhancedInputBoxProps> = ({
 
       if (key.ctrl && input === 'n') {
         onNewSession?.();
-        return;
-      }
-
-      if (key.escape) {
-        if (showSlashPopover) {
-          setShowSlashPopover(false);
-          setSlashPopoverActiveIndex(0);
-          return;
-        }
-        if (completionHint) {
-          resetCompletion();
-        } else if (restoreQueuedMessages()) {
-          return;
-        } else if (buffer.text.length > 0) {
-          clearBuffer();
-        }
         return;
       }
 
@@ -777,7 +824,7 @@ export const EnhancedInputBox: React.FC<EnhancedInputBoxProps> = ({
           redraw();
           return;
         }
-        if (restoreQueuedMessages()) {
+        if (pullQueuedMessages()) {
           return;
         }
         restoreHistory(commandHistory.previous(buffer.text), 'start');
@@ -1013,7 +1060,7 @@ export const EnhancedInputBox: React.FC<EnhancedInputBoxProps> = ({
       </Box>
       {modelName && <StatusBar context={contextReading} columns={composerWidth} startup={{
         modelName, connectionStatus, datasourceId: hideDatasource ? undefined : datasourceId,
-        threadId: undefined, runStatus: 'idle', directory: directory ?? '',
+        threadId: undefined, runStatus, directory: directory ?? '',
       }} />}
     </Box>
   );

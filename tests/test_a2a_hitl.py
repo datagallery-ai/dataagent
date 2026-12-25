@@ -501,8 +501,8 @@ async def test_cancel_waits_for_session_cleanup_during_pause(feedback_runtime, m
     publish_pause = asyncio.Event()
     finish = Sessions.finish
 
-    async def hold_pause(self, user_id, thread_id, status, checkpoint_id=None):
-        await finish(self, user_id, thread_id, status, checkpoint_id)
+    async def hold_pause(self, user_id, thread_id, status, checkpoint_id=None, error_code=None):
+        await finish(self, user_id, thread_id, status, checkpoint_id, error_code)
         if status == "waiting":
             waiting_saved.set()
             await publish_pause.wait()
@@ -752,3 +752,76 @@ async def test_native_interrupt_preserves_large_ids_in_both_directions(runtime, 
         assert finished["status"]["state"] == "TASK_STATE_COMPLETED"
         assert "private-choice" not in repr(await get_task(client, waiting["id"]))
         assert received == [answer[item["id"]]]
+
+
+async def test_cancel_mid_run_records_cancelled_error_code(feedback_runtime):
+    from dataagent.server.sessions import Sessions
+
+    ready, release = asyncio.Event(), asyncio.Event()
+
+    class HangingModel(ScriptedModel):
+        async def _agenerate(self, *args, **kwargs):
+            ready.set()
+            await release.wait()
+            return await super()._agenerate(*args, **kwargs)
+
+    model = HangingModel(responses=[AIMessage(content="done")])
+    thread_id = "a2a-cancel-mid-run"
+    user_id = feedback_runtime.paths.user_id
+    async with rest_client_for(feedback_runtime, model) as (client, app):
+        payload = message("需要确认。", thread_id)
+        payload["params"]["configuration"] = {"returnImmediately": True}
+        submitted = task_of(await rpc(client, payload))
+        await asyncio.wait_for(ready.wait(), 5)
+        assert (await app.state.sessions.get(user_id, thread_id))["status"] == "running"
+        cancelled = (
+            await rpc(
+                client,
+                {
+                    "jsonrpc": "2.0",
+                    "id": "cancel",
+                    "method": "CancelTask",
+                    "params": {"id": submitted["id"]},
+                },
+            )
+        ).json()["result"]
+        assert cancelled["status"]["state"] == "TASK_STATE_CANCELED"
+        release.set()
+        for _ in range(100):
+            row = await app.state.sessions.get(user_id, thread_id)
+            if row["status"] != "running":
+                break
+            await asyncio.sleep(0.05)
+    async with Sessions(feedback_runtime.paths.sessions_db) as sessions:
+        saved = await sessions.get(user_id, thread_id)
+        assert saved["status"] == "interrupted"
+        assert saved["last_error_code"] == "CANCELLED", (
+            "a mid-run A2A cancel must record CANCELLED like the REST route"
+        )
+
+
+async def test_failed_run_records_error_code(feedback_runtime):
+    from dataagent.server.sessions import Sessions
+
+    class FailingModel(ScriptedModel):
+        async def _agenerate(self, *args, **kwargs):
+            failure = RuntimeError("model exploded")
+            failure.error_code = "MODEL_ERROR"
+            raise failure
+
+    model = FailingModel(responses=[AIMessage(content="done")])
+    thread_id = "a2a-run-failure"
+    user_id = feedback_runtime.paths.user_id
+    async with rest_client_for(feedback_runtime, model) as (client, app):
+        payload = message("需要确认。", thread_id)
+        failed = task_of(await rpc(client, payload))
+        assert failed["status"]["state"] == "TASK_STATE_FAILED"
+        row = await app.state.sessions.get(user_id, thread_id)
+        assert row["status"] == "error"
+        assert row["last_error_code"] == "MODEL_ERROR", (
+            "a failed A2A run must record its code like the REST route"
+        )
+    async with Sessions(feedback_runtime.paths.sessions_db) as sessions:
+        saved = await sessions.get(user_id, thread_id)
+        assert saved["status"] == "error"
+        assert saved["last_error_code"] == "MODEL_ERROR"

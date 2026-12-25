@@ -1196,7 +1196,9 @@ for (const failure of ['RUN_ERROR', 'disconnect', 'stop'] as const) {
     await submit(current, 'yes');
     await until(() => requests.length === 2);
     if (failure === 'stop') await submit(current, '/stop');
-    await until(() => refreshes === 1 && store.getState().runStatus !== 'running');
+    // stop also merges the interrupted checkpoint (pending + replies) from
+    // the same session read the refresh uses; count it as a refresh.
+    await until(() => refreshes >= 1 && store.getState().runStatus !== 'running');
     await submit(current, 'Continue the task');
     await until(() => requests.length === 3 && store.getState().runStatus === 'completed');
     assert.deepEqual(requests[1]?.answers, { consumed: 'yes' });
@@ -1427,7 +1429,6 @@ it('/resume restores HITL and renders all new snapshot replies exactly once', as
   assert.equal(transcript().match(/Final SQL/g)?.length, 1);
 });
 
-
 it('token_usage events surface live, then reconcile the summary with the record', async () => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -1522,4 +1523,584 @@ it('/trace keeps its list fetch stable across unrelated store notifications', as
   const plainFrames = () => current.frames.map(stripVTControlCharacters).join('');
   await until(() => plainFrames().includes('2 tools / 1 rounds'));
   assert.equal(listCalls, 1, 'the released response renders without a refetch');
+});
+
+it('Esc interrupts a running run, merges persisted interrupt results and never duplicates partial text', async () => {
+  const requests: RunAgentInput[] = [];
+  let streamStarted!: () => void;
+  const gate = new Promise<void>((resolve) => { streamStarted = resolve; });
+  let cancelled = false;
+  let sessionFetches = 0;
+  // The checkpoint echoes the submitted user message back under the client's
+  // id, so the merge resolves this turn's boundary the way the server does.
+  let submittedUserId = '';
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    if (String(url).endsWith('/cancel')) return new Response(null, { status: 204 });
+    if (String(url).includes('/traces/')) return traceOk(url);
+    sessionFetches += 1;
+    return ok({
+      threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
+      status: 'interrupted', hasCheckpoint: true,
+      notice: 'This run was interrupted. Partial results were kept; continue on this conversation.',
+      messages: [
+        { id: submittedUserId, role: 'user', content: 'Run a long task' },
+        // The server persists the interrupted partial under the stream's
+        // message id (here 'a'): id-based dedupe recognizes it as this run's
+        // streamed message.
+        { id: 'a', role: 'assistant', content: 'partial answer streamed' },
+        { id: 'srv-tool', role: 'assistant', content: '', toolCalls: [{ id: 'call-1', type: 'function', function: { name: 'run_sql_readonly', arguments: '{}' } }] },
+        { id: 'srv-result', role: 'tool', content: '{"rows": 3}', toolCallId: 'call-1' },
+      ],
+      pendingInteractions: [],
+    });
+  });
+  const current = view({
+    cancelRun() { cancelled = true; },
+    async *runAgent(input) {
+      requests.push(input);
+      submittedUserId = input.messages[0]?.id ?? '';
+      yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_START', messageId: 'a', role: 'assistant' } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'partial answer streamed' } as BaseEvent;
+      yield { type: 'TOOL_CALL_START', toolCallId: 'call-1', toolCallName: 'run_sql_readonly' } as BaseEvent;
+      streamStarted();
+      // Stall guard: if the test fails before Esc, the 5ms poll timers would
+      // keep the process alive forever (node:test has no default timeout).
+      const stallDeadline = Date.now() + 5_000;
+      while (!cancelled && Date.now() < stallDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      if (!cancelled) return;
+      throw new Error('The run was cancelled');
+    },
+  }, 80, 24, sessions);
+  await tick();
+  await submit(current, 'Run a long task');
+  await until(() => store.getState().runStatus === 'running');
+
+  current.stdin.write('\x1b');
+  await until(() => summaries().some((summary) => summary.runSummary?.status === 'interrupted'));
+  assert.equal(store.getState().runStatus, 'failed');
+  // The tool result the server recorded after the last snapshot lands locally;
+  // server truth upgrades the cancel-time "cancelled" guess.
+  await until(() => store.getState().toolCalls.find((call) => call.id === 'call-1')?.status === 'success');
+  assert.equal(sessionFetches, 1, 'the cancel path refetches the checkpoint once');
+  // The streamed partial text stays single: the server persisted it under the
+  // stream's message id and the merge dedupes it by id.
+  assert.equal(transcript().match(/partial answer streamed/g)?.length, 1);
+  assert.equal(store.getState().toolCalls.find((call) => call.id === 'call-1')?.result, '{"rows": 3}');
+});
+
+it('a server-confirmed cancel merges the final checkpoint after the stream ends, waiting out a settling server', async () => {
+  let sessionFetches = 0;
+  let stopRequested = false;
+  let releaseStream!: () => void;
+  const streamGate = new Promise<void>((resolve) => { releaseStream = resolve; });
+  let submittedUserId = '';
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    if (String(url).endsWith('/cancel')) return new Response(null, { status: 204 });
+    if (String(url).includes('/traces/')) return traceOk(url);
+    sessionFetches += 1;
+    // First GET races the server's own settle (status still running, stale
+    // messages); the retry after the bounded wait reads the final state.
+    const settling = sessionFetches === 1;
+    return ok({
+      threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
+      status: settling ? 'running' : 'interrupted', hasCheckpoint: true, notice: null,
+      pendingInteractions: [],
+      messages: settling ? [
+        { id: submittedUserId, role: 'user', content: 'Run a long task' },
+      ] : [
+        { id: submittedUserId, role: 'user', content: 'Run a long task' },
+        { id: 'srv-partial', role: 'assistant', content: 'server partial kept' },
+      ],
+    });
+  });
+  const current = view({
+    cancelRun() { stopRequested = true; },
+    async *runAgent(input) {
+      submittedUserId = input.messages[0]?.id ?? '';
+      yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_START', messageId: 'a', role: 'assistant' } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'live partial' } as BaseEvent;
+      const stallDeadline = Date.now() + 5_000;
+      while (!stopRequested && Date.now() < stallDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      yield { type: 'RUN_ERROR', runId: input.runId, code: 'CANCELLED', message: 'Run was cancelled' } as BaseEvent;
+      // The terminal is on the wire but the SSE stream is still open: the
+      // server settles its row and checkpoint at this point.
+      await streamGate;
+    },
+  }, 80, 24, sessions);
+  await tick();
+  await submit(current, 'Run a long task');
+  await until(() => store.getState().runStatus === 'running');
+
+  await submit(current, '/stop');
+  await until(() => summaries().some((summary) => summary.runSummary?.status === 'interrupted'));
+  // The merge must not fire at terminal-event time: the stream is still open.
+  assert.equal(sessionFetches, 0, 'no checkpoint pull before the stream ends');
+
+  releaseStream();
+  await until(() => transcript().includes('server partial kept'));
+  assert.equal(sessionFetches, 2, 'the merge waited out the settling server and read the final state');
+  assert.equal(transcript().match(/live partial/g)?.length, 1);
+  assert.equal(transcript().match(/server partial kept/g)?.length, 1);
+});
+
+it('a cancelled run surfaces the pending question the stream never delivered', async () => {
+  // The server committed an interrupt before the cancel; the TUI never saw
+  // the human_feedback event. The post-cancel merge must surface the pending
+  // question from the same settled snapshot, or the next plain message 409s.
+  let stopRequested = false;
+  let releaseStream!: () => void;
+  const streamGate = new Promise<void>((resolve) => { releaseStream = resolve; });
+  const requests: RunAgentInput[] = [];
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    if (String(url).endsWith('/cancel')) return new Response(null, { status: 204 });
+    return ok({
+      threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
+      status: 'interrupted', hasCheckpoint: true, notice: null,
+      pendingInteractions: [{ type: 'human_feedback', interruptId: 'ask-1', message: 'Proceed?' }],
+      messages: [
+        { id: 'u-1', role: 'user', content: 'Run a long task' },
+      ],
+    });
+  });
+  const current = view({
+    cancelRun() { stopRequested = true; },
+    async *runAgent(input) {
+      requests.push(input);
+      yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+      if (requests.length === 1) {
+        const stallDeadline = Date.now() + 5_000;
+        while (!stopRequested && Date.now() < stallDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        yield { type: 'RUN_ERROR', runId: input.runId, code: 'CANCELLED', message: 'Run was cancelled' } as BaseEvent;
+        await streamGate;
+        return;
+      }
+      yield { type: 'RUN_FINISHED', runId: input.runId } as BaseEvent;
+    },
+  }, 80, 24, sessions);
+  await tick();
+  await submit(current, 'Run a long task');
+  await until(() => store.getState().runStatus === 'running');
+  await submit(current, '/stop');
+  await until(() => summaries().some((summary) => summary.runSummary?.status === 'interrupted'));
+  releaseStream();
+  await until(() => store.getState().messages.some((message) => getMessageTextContent(message).includes('Proceed?')));
+  // The surfaced question routes the next submit as an answer, not a plain
+  // message that the server would 409.
+  await submit(current, 'yes');
+  await until(() => requests.length === 2);
+  assert.deepEqual(requests[1]?.answers, { 'ask-1': 'yes' });
+});
+
+it('an interrupted merge completes a partially streamed message with its missing suffix', async () => {
+  // A slow consumer saw only "First" of a message the checkpoint holds as
+  // "First second" under the same stream id: the merge must complete the
+  // streamed bubble instead of dropping the whole message as a duplicate.
+  let stopRequested = false;
+  let releaseStream!: () => void;
+  const streamGate = new Promise<void>((resolve) => { releaseStream = resolve; });
+  let submittedUserId = '';
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    if (String(url).endsWith('/cancel')) return new Response(null, { status: 204 });
+    return ok({
+      threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
+      status: 'interrupted', hasCheckpoint: true, notice: null,
+      pendingInteractions: [],
+      messages: [
+        { id: submittedUserId, role: 'user', content: 'Run a long task' },
+        { id: 'a', role: 'assistant', content: 'First second' },
+      ],
+    });
+  });
+  const current = view({
+    cancelRun() { stopRequested = true; },
+    async *runAgent(input) {
+      submittedUserId = input.messages[0]?.id ?? '';
+      yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_START', messageId: 'a', role: 'assistant' } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'First' } as BaseEvent;
+      const stallDeadline = Date.now() + 5_000;
+      while (!stopRequested && Date.now() < stallDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      yield { type: 'RUN_ERROR', runId: input.runId, code: 'CANCELLED', message: 'Run was cancelled' } as BaseEvent;
+      await streamGate;
+    },
+  }, 80, 24, sessions);
+  await tick();
+  await submit(current, 'Run a long task');
+  await until(() => store.getState().runStatus === 'running');
+  await until(() => transcript().includes('First'));
+
+  await submit(current, '/stop');
+  await until(() => summaries().some((summary) => summary.runSummary?.status === 'interrupted'));
+  releaseStream();
+  await until(() => transcript().includes('First second'));
+  assert.equal(transcript().match(/First second/g)?.length, 1, 'the suffix completes the one bubble, no duplicate');
+});
+
+it('Esc does nothing when no run is active', async () => {
+  let runCount = 0;
+  const current = view({ async *runAgent(input) {
+    runCount += 1;
+    yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+    yield { type: 'RUN_FINISHED', runId: input.runId } as BaseEvent;
+  } });
+  await tick();
+  current.stdin.write('\x1b');
+  await tick(); await tick();
+  assert.equal(runCount, 0);
+  assert.equal(store.getState().runStatus, 'idle');
+  assert.equal(summaries().length, 0);
+});
+
+it('Esc with an open slash popover closes the menu first; a second Esc interrupts', async () => {
+  let cancelled = false;
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    if (String(url).endsWith('/cancel')) return new Response(null, { status: 204 });
+    return ok({ threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
+      status: 'interrupted', hasCheckpoint: true, notice: null, messages: [], pendingInteractions: [] });
+  });
+  const current = view({
+    cancelRun() { cancelled = true; },
+    async *runAgent(input) {
+      yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'working' } as BaseEvent;
+      // Stall guard: if the test fails before Esc, the 5ms poll timers would
+      // keep the process alive forever (node:test has no default timeout).
+      const stallDeadline = Date.now() + 5_000;
+      while (!cancelled && Date.now() < stallDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      if (!cancelled) return;
+      throw new Error('The run was cancelled');
+    },
+  }, 80, 24, sessions);
+  await tick();
+  await submit(current, 'Run a long task');
+  await until(() => store.getState().runStatus === 'running');
+
+  // Opening the command menu keeps Esc for the menu: the run must keep going.
+  current.stdin.write('/');
+  await until(() => stripVTControlCharacters(current.frames.at(-1) ?? '').includes('Clear chat history'));
+  current.stdin.write('\x1b');
+  // Ink needs real time to flush the keystroke and re-render; three
+  // setImmediate ticks proved too few on slower machines, so poll the frame.
+  await until(() =>
+    !stripVTControlCharacters(current.frames.at(-1) ?? '').includes('Clear chat history'),
+  );
+  assert.equal(cancelled, false, 'the menu-owned Esc must not interrupt the run');
+  assert.equal(store.getState().runStatus, 'running');
+
+  // With the menu closed, Esc reaches the interrupt control again.
+  current.stdin.write('\x1b');
+  await until(() => summaries().some((summary) => summary.runSummary?.status === 'interrupted'));
+  assert.equal(cancelled, true);
+});
+
+it('Esc interrupt returns the queued prompt to the input box instead of dispatching it', async () => {
+  const requests: RunAgentInput[] = [];
+  let cancelled = false;
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    if (String(url).endsWith('/cancel')) return new Response(null, { status: 204 });
+    return ok({ threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
+      status: 'interrupted', hasCheckpoint: true, notice: null, messages: [], pendingInteractions: [] });
+  });
+  const current = view({
+    cancelRun() { cancelled = true; },
+    async *runAgent(input) {
+      requests.push(input);
+      yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'working' } as BaseEvent;
+      // Stall guard: if the test fails before Esc, the 5ms poll timers would
+      // keep the process alive forever (node:test has no default timeout).
+      const stallDeadline = Date.now() + 5_000;
+      while (!cancelled && Date.now() < stallDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      if (!cancelled) return;
+      throw new Error('The run was cancelled');
+    },
+  }, 80, 24, sessions);
+  await tick();
+  await submit(current, 'First task');
+  await until(() => store.getState().runStatus === 'running');
+  await submit(current, 'Queued task');
+  await tick(); await tick();
+  current.stdin.write('\x1b');
+  await until(() => summaries().some((summary) => summary.runSummary?.status === 'interrupted'));
+  await tick(); await tick(); await tick();
+  assert.equal(requests.length, 1, 'the queued prompt must not auto-dispatch after an interrupt');
+  const screen = stripVTControlCharacters(current.frames.at(-1) ?? '');
+  assert.ok(screen.includes('Queued task'), 'the queued prompt returns to the input box');
+});
+
+it('an interrupted merge keeps a fresh short reply that repeats an older turn, without duplicating the partial text', async () => {
+  let cancelled = false;
+  let secondUserId = '';
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    if (String(url).endsWith('/cancel')) return new Response(null, { status: 204 });
+    return ok({
+      threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
+      status: 'interrupted', hasCheckpoint: true, notice: null,
+      messages: [
+        { id: 'h-user-1', role: 'user', content: 'First task' },
+        // A prior turn whose long answer contains the short reply the next
+        // interrupt will persist: content matching against the whole
+        // transcript would swallow the fresh "Done.".
+        { id: 'h-answer-1', role: 'assistant', content: 'Analysis finished. Done.' },
+        { id: secondUserId, role: 'user', content: 'Second task' },
+        // The server persists this run's partial under its stream id ('b1').
+        { id: 'b1', role: 'assistant', content: 'partial answer two' },
+        { id: 'srv-short', role: 'assistant', content: 'Done.' },
+      ],
+      pendingInteractions: [],
+    });
+  });
+  let runs = 0;
+  const current = view({
+    cancelRun() { cancelled = true; },
+    async *runAgent(input) {
+      runs += 1;
+      if (runs === 1) {
+        yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+        yield { type: 'TEXT_MESSAGE_START', messageId: 'a1', role: 'assistant' } as BaseEvent;
+        yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a1', delta: 'Analysis finished. Done.' } as BaseEvent;
+        yield { type: 'TEXT_MESSAGE_END', messageId: 'a1' } as BaseEvent;
+        yield { type: 'RUN_FINISHED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+        return;
+      }
+      secondUserId = input.messages[0]?.id ?? '';
+      yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_START', messageId: 'b1', role: 'assistant' } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'b1', delta: 'partial answer two' } as BaseEvent;
+      // Stall guard: if the test fails before Esc, the 5ms poll timers would
+      // keep the process alive forever (node:test has no default timeout).
+      const stallDeadline = Date.now() + 5_000;
+      while (!cancelled && Date.now() < stallDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      if (!cancelled) return;
+      throw new Error('The run was cancelled');
+    },
+  }, 80, 24, sessions);
+  await tick();
+  await submit(current, 'First task');
+  await until(() => summaries().some((summary) => summary.runSummary?.status === 'completed'));
+  await submit(current, 'Second task');
+  await until(() => store.getState().runStatus === 'running');
+
+  current.stdin.write('\x1b');
+  await until(() => summaries().some((summary) => summary.runSummary?.status === 'interrupted'));
+  // "Done." is a substring of the first turn's answer, but it was never
+  // streamed this run: it must land in the transcript, not be deduped away.
+  assert.equal(transcript().match(/Done\./g)?.length, 2);
+  // This run's partial text stays single: content-deduped against the raw
+  // delta stream of this run only.
+  assert.equal(transcript().match(/partial answer two/g)?.length, 1);
+  assert.equal(transcript().match(/Analysis finished\./g)?.length, 1);
+});
+
+it('an interrupted checkpoint without the current user boundary replays no history', async () => {
+  let cancelled = false;
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    if (String(url).endsWith('/cancel')) return new Response(null, { status: 204 });
+    return ok({
+      threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
+      status: 'interrupted', hasCheckpoint: true, notice: null,
+      // No message echoes the submitted user id, so the boundary is missing.
+      messages: [
+        { id: 'h-user-1', role: 'user', content: 'Old question' },
+        { id: 'h-answer-1', role: 'assistant', content: 'Stale answer' },
+        { id: 'srv-partial', role: 'assistant', content: 'partial text' },
+      ],
+      pendingInteractions: [],
+    });
+  });
+  const current = view({
+    cancelRun() { cancelled = true; },
+    async *runAgent(input) {
+      yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_START', messageId: 'a', role: 'assistant' } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'partial text' } as BaseEvent;
+      // Stall guard: if the test fails before Esc, the 5ms poll timers would
+      // keep the process alive forever (node:test has no default timeout).
+      const stallDeadline = Date.now() + 5_000;
+      while (!cancelled && Date.now() < stallDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      if (!cancelled) return;
+      throw new Error('The run was cancelled');
+    },
+  }, 80, 24, sessions);
+  await tick();
+  await submit(current, 'New question');
+  await until(() => store.getState().runStatus === 'running');
+
+  current.stdin.write('\x1b');
+  await until(() => summaries().some((summary) => summary.runSummary?.status === 'interrupted'));
+  assert.doesNotMatch(transcript(), /Stale answer/);
+  assert.equal(transcript().match(/partial text/g)?.length, 1);
+});
+
+it('a slow interrupted-checkpoint refetch never splices into a newer run', async () => {
+  const cancelledRuns = new Set<string>();
+  let releaseMerge!: () => void;
+  const mergeGate = new Promise<void>((resolve) => { releaseMerge = resolve; });
+  let mergeFetchResolved = false;
+  let firstUserId = '';
+  let sessionFetches = 0;
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    if (String(url).endsWith('/cancel')) return new Response(null, { status: 204 });
+    if (String(url).includes('/traces/')) return traceOk(url);
+    sessionFetches += 1;
+    if (sessionFetches === 1) {
+      // The interrupt refetch stalls until a newer run has taken over.
+      await mergeGate;
+      mergeFetchResolved = true;
+    }
+    return ok({
+      threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
+      status: 'interrupted', hasCheckpoint: true, notice: null,
+      messages: [
+        { id: firstUserId, role: 'user', content: 'First task' },
+        { id: 'srv-partial', role: 'assistant', content: 'Done.' },
+        { id: 'srv-tool', role: 'assistant', content: '', toolCalls: [{ id: 'call-1', type: 'function', function: { name: 'run_sql_readonly', arguments: '{}' } }] },
+        { id: 'srv-result', role: 'tool', content: '{"rows": 3}', toolCallId: 'call-1' },
+      ],
+      pendingInteractions: [],
+    });
+  });
+  let runs = 0;
+  const current = view({
+    cancelRun(runId) { cancelledRuns.add(runId); },
+    async *runAgent(input) {
+      runs += 1;
+      yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+      if (runs === 1) {
+        firstUserId = input.messages[0]?.id ?? '';
+        yield { type: 'TEXT_MESSAGE_START', messageId: 'a1', role: 'assistant' } as BaseEvent;
+        yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a1', delta: 'first answer streaming' } as BaseEvent;
+        yield { type: 'TOOL_CALL_START', toolCallId: 'call-1', toolCallName: 'run_sql_readonly' } as BaseEvent;
+        // Stall guard: if the test fails before Esc, the 5ms poll timers would
+        // keep the process alive forever (node:test has no default timeout).
+        const stallDeadline = Date.now() + 5_000;
+        while (!cancelledRuns.has(input.runId) && Date.now() < stallDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        if (!cancelledRuns.has(input.runId)) return;
+        throw new Error('The run was cancelled');
+      }
+      yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a2', delta: 'second answer streaming' } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_END', messageId: 'a2' } as BaseEvent;
+      yield { type: 'RUN_FINISHED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+    },
+  }, 80, 24, sessions);
+  await tick();
+  await submit(current, 'First task');
+  await until(() => store.getState().runStatus === 'running');
+
+  current.stdin.write('\x1b');
+  await until(() => summaries().some((summary) => summary.runSummary?.status === 'interrupted'));
+  // The user immediately continues: the second run takes over the store
+  // while the first run's checkpoint refetch is still in flight.
+  await submit(current, 'Second task');
+  await until(() => summaries().some((summary) => summary.runSummary?.status === 'completed'));
+
+  releaseMerge();
+  await until(() => mergeFetchResolved);
+  await tick(); await tick();
+  // The stale checkpoint would append "Done." after the second run's answer
+  // and rewind checkpointMessageIds to the pre-interrupt snapshot: the
+  // currency guard skips the whole merge instead.
+  assert.doesNotMatch(transcript(), /Done\./);
+  assert.equal(store.getState().runStatus, 'completed');
+  assert.equal(sessionFetches, 1, 'only the interrupted run refetches the checkpoint');
+});
+
+it('remounting the composer after an interrupt does not pop a newly queued prompt', async () => {
+  let released = false;
+  const releaseThird = () => { released = true; };
+  const sessions = new SessionClient('http://127.0.0.1:8790', async (url) => {
+    if (String(url).endsWith('/cancel')) return new Response(null, { status: 204 });
+    if (String(url).includes('/outputs')) return ok({ files: [] });
+    return ok({
+      threadId: 'ui-test', title: 'Task', createdAt: '', updatedAt: '',
+      status: 'interrupted', hasCheckpoint: true, notice: null, messages: [],
+      pendingInteractions: [],
+    });
+  });
+  let runs = 0;
+  const requests: string[] = [];
+  const current = view({
+    cancelRun() { cancelledNow = true; },
+    async *runAgent(input) {
+      runs += 1;
+      requests.push(typeof input.messages[0]?.content === 'string' ? input.messages[0]?.content : '');
+      yield { type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+      if (runs === 1) {
+        yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'working' } as BaseEvent;
+        // Stall guard: if the test fails before Esc, the 5ms poll timers would
+        // keep the process alive forever (node:test has no default timeout).
+        const stallDeadline = Date.now() + 5_000;
+        while (!cancelledNow && Date.now() < stallDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        if (!cancelledNow) return;
+        throw new Error('The run was cancelled');
+      }
+      if (runs === 3) {
+        // The third run finishes only when the test releases it.
+        const stallDeadline = Date.now() + 5_000;
+        while (!released && Date.now() < stallDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      }
+      yield { type: 'TEXT_MESSAGE_CONTENT', messageId: 'b', delta: `answer ${runs}` } as BaseEvent;
+      yield { type: 'TEXT_MESSAGE_END', messageId: 'b' } as BaseEvent;
+      yield { type: 'RUN_FINISHED', threadId: input.threadId, runId: input.runId } as BaseEvent;
+    },
+  }, 80, 24, sessions);
+  let cancelledNow = false;
+  await tick();
+
+  // First interrupt fires the restore signal (queued prompt -> input box).
+  await submit(current, 'First task');
+  await until(() => store.getState().runStatus === 'running');
+  await submit(current, 'Queued task');
+  await tick(); await tick();
+  current.stdin.write('\x1b');
+  await until(() => summaries().some((summary) => summary.runSummary?.status === 'interrupted'));
+  const screenAfterInterrupt = stripVTControlCharacters(current.frames.at(-1) ?? '');
+  assert.ok(screenAfterInterrupt.includes('Queued task'), 'the queued prompt returns to the input box');
+  await submit(current, 'Queued task');
+  await until(() => runs === 2 && store.getState().runStatus === 'completed');
+
+  // A fresh run collects a new queued prompt, then /outputs unmounts the
+  // composer and closing it remounts with the stale restore signal.
+  await submit(current, 'Second task');
+  await until(() => store.getState().runStatus === 'running');
+  await submit(current, 'Third task');
+  await tick(); await tick();
+  await submit(current, '/outputs');
+  await until(() => stripVTControlCharacters(current.frames.at(-1) ?? '').includes('Esc/q close'));
+  current.stdin.write('\x1b');
+  await until(() => !stripVTControlCharacters(current.frames.at(-1) ?? '').includes('Esc/q close'));
+  const screenAfterRemount = stripVTControlCharacters(current.frames.at(-1) ?? '');
+  assert.ok(screenAfterRemount.includes('Queued follow-ups'),
+    'a remount after the interrupt must keep the prompt in the queue display');
+
+  // The queue contract survives: when the run ends, the queued prompt
+  // auto-dispatches instead of sitting in the composer.
+  releaseThird();
+  await until(() => runs === 3);
+  await until(() => requests.includes('Third task'));
+  assert.equal(store.getState().messages.at(-1)?.runSummary?.status, 'completed');
 });
