@@ -403,6 +403,9 @@ def test_public_sdk_exports_only_the_high_level_path():
         "update_plugin_state",
     }
     assert set(dataagent.host.__all__) == {
+        "async_sqlite_write_lock",
+        "resolve_authoring_models",
+        "summarize_session_title",
         "authoring_catalog",
         "validate_authoring_config",
         "validate_plugin_package",

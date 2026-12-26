@@ -61,7 +61,8 @@ def parse_instance_config(text: str) -> InstanceConfig:
         # strict_yaml emits fixed categories and line/column, never source snippets.
         raise InstanceConfigError(str(error)) from None
     if "agentId" not in document:
-        return InstanceConfig(None, None, document)
+        canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
+        return InstanceConfig(None, hashlib.sha256(canonical.encode()).hexdigest(), document)
     agent_id = document.pop("agentId")
     if not isinstance(agent_id, str) or not re.fullmatch(NAME_PATTERN, agent_id):
         raise InstanceConfigError("agentId must match " + NAME_PATTERN)

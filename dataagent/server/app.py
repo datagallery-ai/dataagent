@@ -26,7 +26,7 @@ from ag_ui_langgraph.utils import langchain_messages_to_agui
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.background import BackgroundTask
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -38,6 +38,7 @@ from dataagent.host import (
     diagnostic_traceback,
     log_context,
     model_context_limits,
+    summarize_session_title,
 )
 from dataagent.server.a2a.agent_card import JSONRPC_PATH
 from dataagent.server.a2a.request_context import route_path
@@ -56,6 +57,7 @@ from dataagent.server.instances import (
 )
 from dataagent.server.outputs import list_outputs, preview_output, serve_output
 from dataagent.server.product import ConversationReadyGuard, register_product_routes
+from dataagent.server.run_streams import RunStreams
 from dataagent.server.sessions import (
     Sessions,
     SessionTurn,
@@ -154,7 +156,17 @@ class DisconnectAwareResponse(StreamingResponse):
                         await self.background()
 
 
+class TitleInput(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+
+
 class QueryInput(RunAgentInput):
+    background: bool = False
+    resume_run_id: str | None = Field(
+        default=None, alias="resumeRunId", pattern=f"^{OPAQUE_ID_PATTERN}$"
+    )
+    edit_message_id: str | None = Field(default=None, alias="editMessageId")
+
     answers: dict[str, str] | None = None
     extension_selection: dict[str, list[str]] | None = Field(
         default=None, alias="extensionSelection"
@@ -172,6 +184,10 @@ class QueryInput(RunAgentInput):
                 if any(not re.fullmatch(AGENT_ID_PATTERN, item) for item in items):
                     raise ValueError("extensionSelection contains an invalid plugin or Skill name")
         if self.answers is not None:
+            if self.background and not self.resume_run_id:
+                raise ValueError("Background feedback requires the originating resumeRunId")
+            if self.edit_message_id:
+                raise ValueError("Editing cannot answer an interaction")
             if not self.answers or self.messages:
                 raise ValueError("Resume requires answers and no new messages")
             if (
@@ -233,9 +249,11 @@ async def conversation_lifespan(app, runtime: PreparedRuntime, *, model=None):
         app.state.sessions = sessions
         app.state.checkpointer = agents.checkpointer
         app.state.agents = agents
+        app.state.run_streams = await RunStreams(sessions).open()
         try:
             yield
         finally:
+            await app.state.run_streams.close()
             app.state.agents = None
             app.state.sessions = None
             app.state.checkpointer = None
@@ -521,6 +539,7 @@ def session_detail(row: dict, messages: list, agents: SessionAgents | None) -> d
         **context,
         "messages": messages,
         "pendingInteractions": [] if deleted else row.get("pendingInteractions", []),
+        "agentDeleted": deleted,
         "notice": notice,
     }
     if resume_error:
@@ -668,6 +687,25 @@ def register_conversation_routes(
             raise HTTPException(404, "Session not found")
         return row
 
+    title_slots = asyncio.Semaphore(4)
+
+    @app.post("/api/v1/session-title")
+    async def session_title(body: TitleInput, agent_id: str | None = agent_header):
+        try:
+            async with asyncio.timeout(12), title_slots, read_agents(app, agent_id) as agents:
+                if agents is None:
+                    raise HTTPException(409, "Agent is archived")
+                title = await summarize_session_title(
+                    agents.runtime, body.question, model=agents.model
+                )
+                if not title:
+                    raise ValueError("Empty title")
+                return success({"title": title})
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(503, "Title unavailable; retain the question excerpt") from None
+
     @app.get("/api/v1/sessions")
     async def list_sessions(
         limit: int = Query(default=50, ge=1, le=100),
@@ -771,16 +809,65 @@ def register_conversation_routes(
                 row, messages = await load_session_checkpoint(
                     agents, row, thread_id, refresh=refresh
                 )
-            return success(session_detail(row, messages, agents))
+            detail = session_detail(row, messages, agents)
+            latest = next((m for m in reversed(messages) if m["role"] == "user"), None)
+            detail["editableMessageId"] = None
+            if (
+                agents is not None
+                and latest
+                and (user_id, thread_id) not in busy
+                and not detail.get("pendingInteractions")
+                and not detail.get("resumeError")
+            ):
+                if await app.state.sessions.turn_origin(user_id, thread_id, latest["id"]):
+                    detail["editableMessageId"] = latest["id"]
+            return success(detail)
+
+    @app.get("/api/v1/runs/{run_id}/events")
+    async def replay(run_id: str, after: int = Query(0, ge=0), agent_id: str | None = agent_header):
+        return await app.state.run_streams.response(run_id, user_id, agent_id, after)
+
+    @app.get("/api/v1/runs/{run_id}")
+    async def run_status(run_id: str, agent_id: str | None = agent_header):
+        row = await app.state.run_streams.row(run_id, user_id, agent_id)
+        if row is None:
+            raise HTTPException(404, "Run not found")
+        return success({"runId": run_id, "threadId": row["thread"], "status": row["status"]})
 
     register_trace_routes(app, user_id, agent_header=agent_header)
 
     @app.post("/api/v1/runs")
     async def stream(body: QueryInput, agent_id: str | None = agent_header):
+        if not body.background:
+            return await start_stream(body, agent_id)
+        streams = app.state.run_streams
+
+        async def admit():
+            async with streams.admission(body.run_id):
+                existing = await streams.row(body.run_id, user_id, agent_id)
+                if existing:
+                    if existing["digest"] != streams.digest(body):
+                        raise HTTPException(409, "Run ID already used with different input")
+                    return await streams.response(body.run_id, user_id, agent_id)
+                return await start_stream(body, agent_id)
+
+        # Admission owns the commit-to-producer handoff. A disconnected request
+        # cannot leave a durable running row without its corresponding task.
+        with anyio.CancelScope(shield=True):
+            acceptance = asyncio.create_task(admit())
+            try:
+                return await asyncio.shield(acceptance)
+            except asyncio.CancelledError:
+                await asyncio.gather(acceptance, return_exceptions=True)
+                raise
+
+    async def start_stream(body, agent_id):
         thread_id = body.thread_id
         agents, handle = await _register_run(app, body.run_id, agent_id)
         sessions = app.state.sessions
         try:
+            if body.edit_message_id is not None and await sessions.get(user_id, thread_id) is None:
+                raise HTTPException(409, "Session has no editable message")
             if agent_id is not None:
                 row = await sessions.get(user_id, thread_id)
                 # A failed first graph build can bind the thread before it is indexed.
@@ -833,8 +920,21 @@ def register_conversation_routes(
                     state, agent.context, status=row["status"]
                 ):
                     raise ApiError(409, **_HITL_RESUME_ERROR)
+                if body.edit_message_id is not None:
+                    if pending_interactions(state) or row["status"] == "waiting_for_input":
+                        raise HTTPException(409, "Answer the pending interaction before editing")
+                    users = [m for m in _public_messages(state.values) if m.role == "user"]
+                    if not users or users[-1].id != body.edit_message_id:
+                        raise HTTPException(409, "Only the latest user message can be edited")
+                    origin = await sessions.turn_origin(user_id, thread_id, body.edit_message_id)
+                    if origin is None:
+                        raise HTTPException(409, "This message has no editable checkpoint")
+                    config["configurable"]["checkpoint_id"] = origin
+                    state = await graph.aget_state({"configurable": config["configurable"]})
                 pending = pending_interactions(state)
                 if body.answers is not None:
+                    if body.resume_run_id is not None and row["last_run_id"] != body.resume_run_id:
+                        raise HTTPException(409, "Interaction belongs to a different run")
                     if not set(body.answers).issubset({item["interruptId"] for item in pending}):
                         raise HTTPException(409, "Interaction is no longer pending")
                     if config["configurable"].get("checkpoint_id"):
@@ -856,12 +956,29 @@ def register_conversation_routes(
                     for message in state.values.get("messages", [])
                 ):
                     raise HTTPException(409, "Message replay or editing is not supported")
+            if body.edit_message_id is not None and not row:
+                raise HTTPException(409, "Session has no editable message")
             if body.answers is not None and not row:
                 raise HTTPException(409, "Session has no pending interaction")
-            await turn.start(
-                body.run_id,
-                "Human feedback" if body.answers is not None else _turn_text(body.messages),
-            )
+            origin_id = config["configurable"].get("checkpoint_id")
+            if body.answers is None and origin_id is None:
+                # An explicit empty origin makes the first question editable too.
+                origin = await graph.aupdate_state(
+                    {"configurable": config["configurable"]}, {"messages": []}, as_node="__start__"
+                )
+                origin_id = origin["configurable"]["checkpoint_id"]
+                config["configurable"]["checkpoint_id"] = origin_id
+            async with sessions.transaction():
+                await turn.start(
+                    body.run_id,
+                    "Human feedback" if body.answers is not None else _turn_text(body.messages),
+                )
+                if body.answers is None:
+                    await sessions.save_turn_origin(
+                        user_id, thread_id, body.run_id, body.messages[0].id, origin_id
+                    )
+                if body.background:
+                    await app.state.run_streams.register(body, user_id, agent_id)
         except HTTPException:
             busy.discard((user_id, thread_id))
             _unregister_run(app, body.run_id, handle)
@@ -1072,6 +1189,15 @@ def register_conversation_routes(
                         await _persist_partial_text(graph, thread_id, partial_text)
                         await _settle(turn, graph)
 
+        if body.background:
+            try:
+                await app.state.run_streams.start(
+                    body, user_id, agent_id, events(), release_session, registered=True
+                )
+            except BaseException:
+                await release_session()
+                raise
+            return await app.state.run_streams.response(body.run_id, user_id, agent_id)
         return DisconnectAwareResponse(
             events(),
             background=BackgroundTask(release_session),
@@ -1174,7 +1300,11 @@ def create_runtime_app(
         async with instance_lifespan(
             app, host_home, user_id, env_file, model, home_locked=home_locked
         ):
-            yield
+            app.state.run_streams = await RunStreams(app.state.sessions).open()
+            try:
+                yield
+            finally:
+                await app.state.run_streams.close()
 
     app = FastAPI(title="DataAgent Runtime API", version="0.3.0", lifespan=lifespan)
     app.state.local_user_id = user_id

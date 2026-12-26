@@ -3,17 +3,20 @@
 import ast
 import hashlib
 import json
+import os
+import re
 from importlib.metadata import version
 from pathlib import PurePosixPath
 
 from pydantic import ValidationError
 
+from dataagent.bootstrap.environment import load_env, selected_env_path
 from dataagent.bootstrap.instance_config import (
     InstanceConfigError,
     check_static_agent_configuration,
     parse_instance_config,
 )
-from dataagent.bootstrap.paths import RuntimePaths
+from dataagent.bootstrap.paths import RuntimePaths, read_home_template
 from dataagent.config.declarations import RESERVED_PLUGIN_IDS, PluginSpec
 from dataagent.config.plugins import contained_path
 from dataagent.config.strict_yaml import parse_yaml
@@ -133,6 +136,42 @@ def validate_authoring_config(yaml, plugin_manifests, *, home, user_id, env_file
                 }
             ],
         }
+
+
+def resolve_authoring_models(yaml, *, home, user_id, env_file):
+    """Resolve public model labels without exposing credentials or endpoints."""
+    config = parse_instance_config(yaml)
+    environment = load_env((selected_env_path(home, env_file),), env_file=env_file).values
+    # Only the host chooses which variable values may be returned to clients.
+    allowed = {"LLM_MODEL"} | {
+        name.strip()
+        for name in os.environ.get("DATAAGENT_PUBLIC_MODEL_ENV", "").split(",")
+        if name.strip()
+    }
+    defaults = parse_instance_config(read_home_template("config.yaml")).raw.get("models", {})
+    declared = config.raw.get("models", {})
+    if not isinstance(declared, dict):
+        raise ValueError("Invalid model declarations")
+    models = {**defaults, **declared}
+    for alias, values in declared.items():
+        if isinstance(values, dict):
+            models[alias] = {**defaults.get(alias, {}), **values}
+    if not isinstance(models, dict):
+        raise ValueError("Invalid model declarations")
+    public = []
+    for alias, settings in models.items():
+        if not isinstance(settings, dict) or not isinstance(settings.get("name"), str):
+            raise ValueError("Invalid model name")
+
+        def resolve(match):
+            key = match.group(1)
+            if key not in allowed or not environment.get(key):
+                raise ValueError("Model name environment source is not public or unavailable")
+            return environment[key]
+
+        name = re.sub(r"\$env\{([^}]+)\}", resolve, settings["name"])
+        public.append({"id": alias, "name": name})
+    return {"selected": config.raw.get("dataagent", {}).get("model", "primary"), "models": public}
 
 
 class ValidationError_(ValueError):

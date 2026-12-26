@@ -9,7 +9,12 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from dataagent.host import authoring_catalog, validate_authoring_config, validate_plugin_package
+from dataagent.host import (
+    authoring_catalog,
+    resolve_authoring_models,
+    validate_authoring_config,
+    validate_plugin_package,
+)
 from dataagent.server.envelopes import success
 from dataagent.server.instances import get_instances
 
@@ -20,6 +25,26 @@ class ValidationInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     yaml: str = Field(max_length=2_000_000)
     plugin_manifests: dict[str, str] = Field(default_factory=dict, max_length=128)
+
+
+@router.post("/resolve-models")
+async def resolve_models(body: ValidationInput, request: Request):
+    """Resolve model aliases from a submitted config without exposing credentials."""
+    instances = get_instances(request.app)
+
+    try:
+        return success(
+            await asyncio.to_thread(
+                resolve_authoring_models,
+                body.yaml,
+                home=instances.home,
+                user_id=instances.user_id,
+                env_file=instances.env_file,
+            )
+        )
+    except (ValueError, OSError, TypeError):
+        # Configuration can contain secrets and host paths; keep errors generic.
+        raise HTTPException(422, "Unable to resolve models from Runtime configuration") from None
 
 
 @router.get("/resources")

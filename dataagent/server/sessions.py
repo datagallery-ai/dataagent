@@ -4,7 +4,7 @@ import asyncio
 import os
 import sqlite3
 import sys
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -12,7 +12,7 @@ import aiosqlite
 import anyio
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-from dataagent.host import checkpoint_messages, instance_checkpoint_path
+from dataagent.host import async_sqlite_write_lock, checkpoint_messages, instance_checkpoint_path
 
 if sys.platform == "win32":
     import msvcrt
@@ -111,12 +111,17 @@ class Sessions:
     def __init__(self, path: Path, *, multi_agent: bool = False):
         self.multi_agent = multi_agent
         self.path = path
-        self._write_lock = asyncio.Lock()
+        self._transaction_owner = None
 
     async def __aenter__(self):
         self.db = await aiosqlite.connect(self.path)
         self.db.row_factory = aiosqlite.Row
         try:
+            await self.db.execute("PRAGMA journal_mode=WAL")
+            # Checkpoint persistence uses another SQLite connection and cannot
+            # participate in the in-process session lock above. Give short
+            # checkpoint writes time to release the shared file writer slot.
+            await self.db.execute("PRAGMA busy_timeout=30000")
             agent_column = "agent_id TEXT NOT NULL," if self.multi_agent else ""
             await self.db.execute(f"""
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -136,6 +141,11 @@ class Sessions:
             await self.db.execute(
                 "CREATE TABLE IF NOT EXISTS submitted_runs (thread_id TEXT, run_id TEXT, PRIMARY KEY(thread_id, run_id))"
             )
+            await self.db.execute(
+                "CREATE TABLE IF NOT EXISTS turn_origins ("
+                "user_id TEXT, thread_id TEXT, run_id TEXT, message_id TEXT, checkpoint_id TEXT, "
+                "PRIMARY KEY(user_id, thread_id, run_id))"
+            )
             await self.db.execute("UPDATE sessions SET status='interrupted' WHERE status='running'")
             # Rows written before the status was renamed; one value, one meaning.
             await self.db.execute("UPDATE sessions SET status='completed' WHERE status='complete'")
@@ -148,21 +158,69 @@ class Sessions:
     async def __aexit__(self, *args):
         await self.db.close()
 
+    @asynccontextmanager
+    async def transaction(self):
+        """Serialize writes and release SQLite locks even on failure/cancellation.
+
+        Acquire the write reservation before reading: session bindings also use
+        this database through a separate connection. A deferred read transaction
+        cannot safely upgrade after that connection has committed.
+        """
+        task = asyncio.current_task()
+        if self._transaction_owner is task:
+            yield self.db
+            return
+        async with async_sqlite_write_lock(self.path):
+            self._transaction_owner = task
+            try:
+                await self.db.execute("BEGIN IMMEDIATE")
+                yield self.db
+                await self.db.commit()
+            except BaseException:
+                with anyio.CancelScope(shield=True):
+                    await self.db.rollback()
+                raise
+            finally:
+                self._transaction_owner = None
+
+    async def committed_rows(self, sql, parameters=()):
+        """Never expose another task's uncommitted changes on the shared connection."""
+
+        async def read():
+            async with self.db.execute(sql, parameters) as cursor:
+                return await cursor.fetchall()
+
+        if self._transaction_owner is asyncio.current_task():
+            return await read()
+        async with async_sqlite_write_lock(self.path):
+            return await read()
+
     async def get(self, user_id: str, thread_id: str) -> dict | None:
-        async with self.db.execute(
-            "SELECT * FROM sessions WHERE user_id=? AND thread_id=?",
-            (user_id, thread_id),
-        ) as cursor:
-            row = await cursor.fetchone()
-        return dict(row) if row else None
+        rows = await self.committed_rows(
+            "SELECT * FROM sessions WHERE user_id=? AND thread_id=?", (user_id, thread_id)
+        )
+        return dict(rows[0]) if rows else None
+
+    async def save_turn_origin(self, user_id, thread_id, run_id, message_id, checkpoint_id):
+        async with self.transaction():
+            await self.db.execute(
+                "INSERT INTO turn_origins VALUES (?, ?, ?, ?, ?)",
+                (user_id, thread_id, run_id, message_id, checkpoint_id),
+            )
+
+    async def turn_origin(self, user_id, thread_id, message_id):
+        rows = await self.committed_rows(
+            "SELECT checkpoint_id FROM turn_origins "
+            "WHERE user_id=? AND thread_id=? AND message_id=? ORDER BY rowid DESC LIMIT 1",
+            (user_id, thread_id, message_id),
+        )
+        return rows[0][0] if rows else None
 
     async def owner(self, thread_id: str) -> str | None:
-        async with self.db.execute(
-            "SELECT user_id FROM sessions WHERE thread_id=?",
-            (thread_id,),
-        ) as cursor:
-            row = await cursor.fetchone()
-        return row["user_id"] if row else None
+        rows = await self.committed_rows(
+            "SELECT user_id FROM sessions WHERE thread_id=?", (thread_id,)
+        )
+        return rows[0]["user_id"] if rows else None
 
     async def binding_agent(self, user_id: str, thread_id: str) -> str | None:
         """Resolve an instance binding created before its first indexed turn."""
@@ -192,18 +250,18 @@ class Sessions:
         if agent_id is not None and self.multi_agent:
             where += " AND agent_id=?"
             params.append(agent_id)
-        async with self.db.execute(
+        rows = await self.committed_rows(
             f"SELECT * FROM sessions WHERE {where} ORDER BY updated_at DESC, thread_id DESC LIMIT ?",
             (*params, limit),
-        ) as cursor:
-            return [dict(row) for row in await cursor.fetchall()]
+        )
+        return [dict(row) for row in rows]
 
     async def start(
         self, user_id: str, thread_id: str, run_id: str, text: str, *, agent_id: str = "dataagent"
     ):
         now = datetime.now(UTC).isoformat()
-        async with self._write_lock:
-            try:
+        try:
+            async with self.transaction():
                 await self.db.execute(
                     "INSERT INTO submitted_runs VALUES (?, ?)", (thread_id, run_id)
                 )
@@ -240,16 +298,11 @@ class Sessions:
                 )
                 if not cursor.rowcount:
                     raise ValueError(f"Session {thread_id} belongs to a different agent")
-                await self.db.commit()
-            except BaseException as exc:
-                with anyio.CancelScope(shield=True):
-                    await self.db.rollback()
-                if isinstance(exc, sqlite3.IntegrityError):
-                    raise ValueError(
-                        f"Run was already submitted or session {thread_id} does not belong to user {user_id}. "
-                        "Choose one of this user's sessions or start a new one."
-                    ) from None
-                raise
+        except sqlite3.IntegrityError:
+            raise ValueError(
+                f"Run was already submitted or session {thread_id} does not belong to user {user_id}. "
+                "Choose one of this user's sessions or start a new one."
+            ) from None
 
     async def finish(
         self,
@@ -259,7 +312,7 @@ class Sessions:
         checkpoint_id: str | None = None,
         error_code: str | None = None,
     ):
-        async with self._write_lock:
+        async with self.transaction():
             await self.db.execute(
                 """
                 UPDATE sessions SET status=?, updated_at=?,
@@ -276,11 +329,10 @@ class Sessions:
                     thread_id,
                 ),
             )
-            await self.db.commit()
 
     async def interrupt_waiting(self, user_id: str, thread_id: str, run_id: str) -> None:
         """Mark a waiting turn as interrupted if it is still current."""
-        async with self._write_lock:
+        async with self.transaction():
             await self.db.execute(
                 """
                 UPDATE sessions SET status='interrupted', updated_at=?, last_error_code='CANCELLED'
@@ -288,7 +340,6 @@ class Sessions:
             """,
                 (datetime.now(UTC).isoformat(), user_id, thread_id, run_id),
             )
-            await self.db.commit()
 
 
 class SessionTurn:
