@@ -53,9 +53,9 @@ class SemanticServiceClient:
     ) -> None:
         """Create a client for the configured semantic-service base URL.
 
-        ``scenario`` tags outgoing requests with ``X-Semantic-Scenario`` (the
-        health check is exempt). TLS verification is on by default; ``from_settings``
-        applies the configured ``tls`` policy instead.
+        Outgoing requests carry ``X-Semantic-Scenario`` with an empty value when
+        ``scenario`` is unset. The health check is exempt. TLS verification is on
+        by default. ``from_settings`` applies the configured ``tls`` policy.
         """
         self.base_url = normalize_semantic_base_url(base_url)
         self.timeout = timeout
@@ -483,7 +483,10 @@ class SemanticServiceClient:
         headers: dict[str, str] | None = None,
     ) -> Any:
         """Send a request with JSON completeness checks and audit logging."""
-        headers = _scenario_headers(self.scenario, path, headers)
+        if path.strip("/") != "health" and not any(
+            name.lower() == "x-semantic-scenario" for name in (headers or {})
+        ):
+            headers = {**(headers or {}), "X-Semantic-Scenario": self.scenario or ""}
         url = self._url(path)
         started = time.perf_counter()
         try:
@@ -586,17 +589,6 @@ def normalize_semantic_scenario(value: Any) -> str | None:
     if not isinstance(value, str):
         raise ValueError("validation error: semantic scenario must be a string")
     return value.strip() or None
-
-
-def _scenario_headers(
-    scenario: str | None, path: str, headers: dict[str, str] | None
-) -> dict[str, str] | None:
-    """Attach ``X-Semantic-Scenario`` to every request except the health check."""
-    if not scenario or path.strip("/") == "health":
-        return headers
-    merged = dict(headers or {})
-    merged.setdefault("X-Semantic-Scenario", scenario)
-    return merged
 
 
 def _assert_json_content_type(response: httpx.Response) -> None:

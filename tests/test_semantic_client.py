@@ -86,8 +86,8 @@ def test_all_semantic_endpoints(method, args, verb, path):
     assert request.headers.get("accept") == "application/json"
 
 
-def test_scenario_view_tags_requests_and_skips_health():
-    """with_scenario() stamps X-Semantic-Scenario on every request except health."""
+def test_scenario_view_scopes_the_header_to_its_own_requests():
+    """A named view leaves its owner and a blank view on the empty default."""
     requests = []
 
     def respond(request):
@@ -97,21 +97,23 @@ def test_scenario_view_tags_requests_and_skips_health():
     with SemanticServiceClient(
         "http://semantic.test/api", transport=httpx.MockTransport(respond)
     ) as client:
-        client.get_table_list("db")
         view = client.with_scenario("business_twin")
         view.get_table_list("db")
-        view.search_basic({"query": "orders"})
-        view.get("health")
-    assert [request.headers.get("X-Semantic-Scenario") for request in requests] == [
-        None,
-        "business_twin",
-        "business_twin",
-        None,
+        client.get_table_list("db")
+        client.with_scenario("  ").get_table_list("db")
+    assert [request.headers.get_list("X-Semantic-Scenario") for request in requests] == [
+        ["business_twin"],
+        [""],
+        [""],
     ]
 
 
-def test_scenario_view_keeps_explicit_headers_and_blank_scenario_is_dropped():
-    """An explicit scenario header wins over the view's; a blank scenario sends none."""
+@pytest.mark.parametrize(
+    "name,value",
+    [("x-semantic-scenario", "traffic_insight"), ("x-SEMANTIC-scenario", "")],
+)
+def test_scenario_view_keeps_explicit_header(name, value):
+    """An explicit scenario header wins regardless of casing or value."""
     requests = []
 
     def respond(request):
@@ -122,12 +124,9 @@ def test_scenario_view_keeps_explicit_headers_and_blank_scenario_is_dropped():
         "http://semantic.test/api", transport=httpx.MockTransport(respond)
     ) as client:
         view = client.with_scenario("business_twin")
-        view.get("search/fulltext", headers={"X-Semantic-Scenario": "traffic_insight"})
-        client.with_scenario("  ").get("search/fulltext")
-    assert [request.headers.get("X-Semantic-Scenario") for request in requests] == [
-        "traffic_insight",
-        None,
-    ]
+        view.get("search/fulltext", headers={name: value})
+    (request,) = requests
+    assert request.headers.get_list("X-Semantic-Scenario") == [value]
 
 
 @pytest.mark.parametrize("scenario", [123, ["business_twin"]])
@@ -137,36 +136,28 @@ def test_scenario_must_be_a_string(scenario):
         SemanticServiceClient("http://semantic.test/api", scenario=scenario)
 
 
-def test_constructed_scenario_stamps_requests_and_skips_health():
-    """A client built with scenario= (as from_settings does) stamps the header; health is exempt."""
+@pytest.mark.parametrize(
+    "config,expected", [({}, ""), ({"semantic_scenario": "business_twin"}, "business_twin")]
+)
+def test_from_settings_sends_scenario_header(monkeypatch, config, expected):
+    """Send a single scenario header on business requests with or without a setting."""
     requests = []
 
-    def respond(request):
+    def respond(_transport, request):
         requests.append(request)
         return httpx.Response(200, json={"ok": True})
 
-    with SemanticServiceClient(
-        "http://semantic.test/api", transport=httpx.MockTransport(respond), scenario="business_twin"
-    ) as client:
-        assert client.scenario == "business_twin"
-        client.get("search/fulltext")
-        client.get("health")
-    assert [request.headers.get("X-Semantic-Scenario") for request in requests] == [
-        "business_twin",
-        None,
-    ]
-
-
-def test_from_settings_carries_the_configured_semantic_scenario():
-    """The root semantic.semantic_scenario setting rides the settings-built client."""
-    configured = SemanticSettings(
-        base_url="http://semantic.test", semantic_scenario="business_twin"
-    )
-    with SemanticServiceClient.from_settings(configured) as client:
-        assert client.scenario == "business_twin"
-    plain = SemanticSettings(base_url="http://semantic.test")
-    with SemanticServiceClient.from_settings(plain) as client:
-        assert client.scenario is None
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", respond)
+    settings = SemanticSettings(base_url="http://semantic.test", **config)
+    with SemanticServiceClient.from_settings(settings) as client:
+        assert client.scenario == config.get("semantic_scenario")
+        client.get_table_list("db")
+        client.semantic_retrieve("orders")
+        client.get("/health/")
+    get, post, health = requests
+    assert get.headers.get_list("X-Semantic-Scenario") == [expected]
+    assert post.headers.get_list("X-Semantic-Scenario") == [expected]
+    assert "X-Semantic-Scenario" not in health.headers
 
 
 def test_scenario_view_borrows_the_pool_and_closing_it_is_a_noop():
