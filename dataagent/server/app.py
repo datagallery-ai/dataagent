@@ -540,6 +540,7 @@ def session_detail(row: dict, messages: list, agents: SessionAgents | None) -> d
         "messages": messages,
         "pendingInteractions": [] if deleted else row.get("pendingInteractions", []),
         "agentDeleted": deleted,
+        "lastRunId": row["last_run_id"],
         "notice": notice,
     }
     if resume_error:
@@ -809,12 +810,16 @@ def register_conversation_routes(
                 row, messages = await load_session_checkpoint(
                     agents, row, thread_id, refresh=refresh
                 )
+            current = await app.state.sessions.get(user_id, thread_id)
+            if current and current["last_run_id"] != row["last_run_id"]:
+                raise HTTPException(409, "Session advanced while reading; reload its snapshot")
             detail = session_detail(row, messages, agents)
             latest = next((m for m in reversed(messages) if m["role"] == "user"), None)
             detail["editableMessageId"] = None
             if (
                 agents is not None
                 and latest
+                and row["status"] not in {"running", "waiting", "waiting_for_input"}
                 and (user_id, thread_id) not in busy
                 and not detail.get("pendingInteractions")
                 and not detail.get("resumeError")

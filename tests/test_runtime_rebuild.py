@@ -174,3 +174,30 @@ async def test_disconnect_during_admission_commit_still_starts_producer(runtime,
         assert status == "completed"
         detail = (await client.get("/api/v1/sessions/thread-1")).json()["data"]
         assert detail["messages"][-1]["content"] == "finished"
+
+
+async def test_session_snapshot_identifies_run_and_rejects_mixed_turns(runtime, monkeypatch):
+    from conftest import ScriptedModel
+    from langchain_core.messages import AIMessage
+    from test_api import client_for, query
+
+    import dataagent.server.app as module
+
+    async with client_for(runtime, ScriptedModel(responses=[AIMessage(content="answer")])) as (
+        client,
+        app,
+    ):
+        body = query()
+        assert (await client.post("/api/v1/runs", json=body)).status_code == 200
+        snapshot = (await client.get("/api/v1/sessions/thread-1")).json()["data"]
+        assert snapshot["lastRunId"] == body["runId"]
+        assert snapshot["messages"][-1]["content"] == "answer"
+        original = module.load_session_checkpoint
+
+        async def advancing(*args, **kwargs):
+            result = await original(*args, **kwargs)
+            await app.state.sessions.start(runtime.paths.user_id, "thread-1", "newer", "next")
+            return result
+
+        monkeypatch.setattr(module, "load_session_checkpoint", advancing)
+        assert (await client.get("/api/v1/sessions/thread-1")).status_code == 409

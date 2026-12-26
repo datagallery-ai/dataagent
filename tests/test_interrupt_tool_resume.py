@@ -206,7 +206,9 @@ async def test_persist_partial_text_skips_a_prefix_of_a_committed_message(tmp_pa
             state = None
             for _ in range(200):
                 state = await graph.aget_state({"configurable": {"thread_id": "thread-1"}})
-                if state.next:
+                # Editable first turns now have an explicit empty checkpoint.
+                # Wait for the actual tool boundary, not the first pending node.
+                if state.next == ("tools",) and (probe_dir / "calls").exists():
                     break
                 await asyncio.sleep(0.05)
             assert state.next == ("tools",), "the probe tool must be pending"
@@ -252,7 +254,9 @@ async def test_cancel_during_tool_does_not_reexecute_and_fills_placeholder(tmp_p
             state = None
             for _ in range(200):
                 state = await graph.aget_state({"configurable": {"thread_id": "thread-1"}})
-                if state.next:
+                # Editable first turns now have an explicit empty checkpoint.
+                # Wait for the actual tool boundary, not the first pending node.
+                if state.next == ("tools",) and (probe_dir / "calls").exists():
                     break
                 await asyncio.sleep(0.05)
             assert state.next == ("tools",), "the probe tool must be pending when we cancel"
@@ -318,7 +322,9 @@ async def test_cancel_during_tool_keeps_one_copy_of_the_committed_model_text(tmp
             state = None
             for _ in range(200):
                 state = await graph.aget_state({"configurable": {"thread_id": "thread-1"}})
-                if state.next:
+                # Editable first turns now have an explicit empty checkpoint.
+                # Wait for the actual tool boundary, not the first pending node.
+                if state.next == ("tools",) and (probe_dir / "calls").exists():
                     break
                 await asyncio.sleep(0.05)
             assert state.next == ("tools",), "the probe tool must be pending when we cancel"
@@ -371,7 +377,9 @@ async def test_cancel_during_tool_dedupes_committed_text_with_surrounding_whites
             state = None
             for _ in range(200):
                 state = await graph.aget_state({"configurable": {"thread_id": "thread-1"}})
-                if state.next:
+                # Editable first turns now have an explicit empty checkpoint.
+                # Wait for the actual tool boundary, not the first pending node.
+                if state.next == ("tools",) and (probe_dir / "calls").exists():
                     break
                 await asyncio.sleep(0.05)
             assert state.next == ("tools",), "the probe tool must be pending when we cancel"
