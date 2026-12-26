@@ -17,23 +17,23 @@ from uuid import uuid4
 _BYTE_UNITS = {"B": 1, "KB": 1000, "MB": 1000**2, "GB": 1000**3}
 
 
-def limits():
-    def read(suffix, default, minimum_mb):
-        key = "DATAAGENT_BACKEND_LOG_" + suffix
-        value = os.getenv(key, str(default)).strip()
-        match = re.fullmatch(r"([0-9]+)[ \t]*(B|KB|MB|GB)?", value.upper())
-        if match:
-            digits = match[1].lstrip("0")
-            if 0 < len(digits) <= 16:
-                size = int(digits) * _BYTE_UNITS[match[2] or "B"]
-                if minimum_mb * _BYTE_UNITS["MB"] <= size < 2**53:
-                    return size
-        raise ValueError(
-            f"{key} must be a positive size in bytes, KB, MB or GB (minimum {minimum_mb}MB)"
-        )
+def read_size(key, default, *, minimum=1):
+    value = os.getenv(key, str(default)).strip()
+    match = re.fullmatch(r"([0-9]+)[ \t]*(B|KB|MB|GB)?", value.upper())
+    if match:
+        digits = match[1].lstrip("0")
+        if 0 < len(digits) <= 16:
+            size = int(digits) * _BYTE_UNITS[match[2] or "B"]
+            if minimum <= size < 2**53:
+                return size
+    mb = _BYTE_UNITS["MB"]
+    label = f"{minimum // mb}MB" if minimum % mb == 0 else f"{minimum}B"
+    raise ValueError(f"{key} must be a positive size in bytes, KB, MB or GB (minimum {label})")
 
-    single = read("MAX_BYTES", 5_000_000, minimum_mb=1)
-    total = read("TOTAL_MAX_BYTES", 20_000_000, minimum_mb=5)
+
+def limits():
+    single = read_size("DATAAGENT_BACKEND_LOG_MAX_BYTES", 5_000_000, minimum=1_000_000)
+    total = read_size("DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES", 20_000_000, minimum=5_000_000)
     if total < single:
         raise ValueError(
             "DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES must be >= DATAAGENT_BACKEND_LOG_MAX_BYTES"

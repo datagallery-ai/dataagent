@@ -46,17 +46,25 @@ def register_log_secrets(values):
     _secrets.update(value for value in values if isinstance(value, str) and value)
 
 
+def diagnostic_secrets(secrets=()):
+    return (*_secrets, *secrets)
+
+
 def diagnostic_traceback(error: BaseException, secrets=()) -> str:
-    return redact_log_text("".join(traceback.format_exception(error)), (*_secrets, *secrets))
+    return redact_log_text("".join(traceback.format_exception(error)), diagnostic_secrets(secrets))
 
 
 _FIELD_ORDER = ("threadId", "runId", "requestId", "event", "stage", "code")
 
 
+def _compact_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
 def _field(value):
     if isinstance(value, str) and not any(c.isspace() or c in '"=|' for c in value):
         return value
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return _compact_json(value)
 
 
 def _format_text(data):
@@ -82,9 +90,95 @@ def _format_text(data):
     return " ".join(prefix) + " | " + body.replace("\n", "\n\t")
 
 
+_TRUNCATED = "…[truncated]"
+# The launcher requires level, component and message to recognize a JSON record.
+_CAPTURE_BASE = {"level": "DEBUG", "component": "dataagent.execution", "message": _TRUNCATED}
+_CAPTURE_MIN_BYTES = len(_compact_json(_CAPTURE_BASE).encode()) + 1
+_CAPTURE_PRIORITY = (
+    "event",
+    "model_call_id",
+    "subagent_call_id",
+    "hook_run_id",
+    "tool_call_id",
+    "threadId",
+    "timestamp",
+    "runId",
+    "requestId",
+    "parentId",
+)
+
+
+def execution_limit():
+    return log_files.read_size(
+        "DATAAGENT_EXECUTION_LOG_MAX_BYTES", 4096, minimum=_CAPTURE_MIN_BYTES
+    )
+
+
+def _bounded_line(text, maximum):
+    # Reserve one byte for the handler's newline.
+    data = text.encode()
+    if len(data) < maximum:
+        return text
+    available = maximum - 1
+    marker = _TRUNCATED.encode()
+    if available < len(marker):
+        return "[truncated]"[:available]
+    return data[: available - len(marker)].decode(errors="ignore") + _TRUNCATED
+
+
+def write_execution(logger, header, body, maximum):
+    # SDK consumers may attach a standard logging handler without our formatters.
+    prefix = " ".join(f"{key}={_field(value)}" for key, value in header.items())
+    message = _bounded_line(f"{prefix} | {body}", maximum)
+    logger.debug(
+        "%s",
+        message,
+        extra={"execution_event": {**header, "message": body}, "execution_limit": maximum},
+    )
+
+
+def _capture_execution(data, maximum):
+    # A sliced JSON line would bypass structured capture. Keep the envelope valid
+    # even if an unusually small destination limit only fits part of its header.
+    body = data["message"]
+    line = _compact_json(data)
+    if len(line.encode()) < maximum:
+        return line
+    header = {**data, "message": _TRUNCATED}
+    remaining = maximum - 1 - len(_compact_json(header).encode())
+    if remaining < 0:
+        # Keep complete correlation IDs in priority order. Node supplies a
+        # timestamp if even the original one cannot fit.
+        header = _CAPTURE_BASE.copy()
+        remaining = maximum - _CAPTURE_MIN_BYTES
+        for key in _CAPTURE_PRIORITY:
+            if key not in data:
+                continue
+            # Adding a field costs one comma instead of the two outer braces.
+            size = len(_compact_json({key: data[key]}).encode()) - 1
+            if size <= remaining:
+                header[key] = data[key]
+                remaining -= size
+    low, high = 0, min(len(body), remaining)
+    while low < high:
+        middle = (low + high + 1) // 2
+        # Count only the next segment, excluding its two JSON string quotes.
+        size = len(_compact_json(body[low:middle]).encode()) - 2
+        if size <= remaining:
+            remaining -= size
+            low = middle
+        else:
+            high = middle - 1
+    header["message"] = body[:low] + _TRUNCATED
+    return _compact_json(header)
+
+
 class TextFormatter(logging.Formatter):
     def format(self, record):
-        return _format_text(self.fields(record))
+        line = _format_text(self.fields(record))
+        if hasattr(record, "execution_event"):
+            return _bounded_line(line, record.execution_limit)
+        return line
 
     def fields(self, record):
         data = {
@@ -94,7 +188,7 @@ class TextFormatter(logging.Formatter):
             "level": record.levelname,
             "component": record.name,
             **{key: value for key, value in log_context.get().items() if not key.startswith("_")},
-            "message": record.getMessage(),
+            "message": "" if hasattr(record, "execution_event") else record.getMessage(),
         }
         for key in ("threadId", "runId", "requestId", "stage", "code", "stack"):
             if hasattr(record, key):
@@ -103,6 +197,8 @@ class TextFormatter(logging.Formatter):
             data["stack"] = self.formatException(record.exc_info)
         # Redact before encoding so newlines/quotes in configured secrets still match.
         data = {key: redact_log_text(str(value), tuple(_secrets)) for key, value in data.items()}
+        if hasattr(record, "execution_event"):
+            return {**data, **record.execution_event}
         if hasattr(record, "dataagent_event"):
             event = safe_log_fields(record.dataagent_event, tuple(_secrets))
             data.update(event)
@@ -114,7 +210,10 @@ class JsonFormatter(TextFormatter):
     """One structured record per line for the Node launcher."""
 
     def format(self, record):
-        return json.dumps(self.fields(record), ensure_ascii=False)
+        data = self.fields(record)
+        if hasattr(record, "execution_event"):
+            return _capture_execution(data, record.execution_limit)
+        return json.dumps(data, ensure_ascii=False)
 
 
 def _file_handler(directory):
@@ -133,6 +232,7 @@ def _log_level(key):
 
 
 def configure_logging(runtime=None):
+    execution_limit()  # Validate at startup, including in launcher capture mode.
     console_level = _log_level("DATAAGENT_CONSOLE_LOG_LEVEL")
     file_level = _log_level("DATAAGENT_FILE_LOG_LEVEL")
     captured = os.environ.get("DATAAGENT_LOG_CAPTURE") == "backend"

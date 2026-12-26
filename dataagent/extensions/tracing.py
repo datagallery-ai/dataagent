@@ -22,6 +22,7 @@ from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 
 from dataagent.diagnostics.logging import register_log_secrets
 from dataagent.diagnostics.render import is_secret_name, log_event, redact_log_text, safe_error
+from dataagent.extensions.execution_log import log_run
 from dataagent.extensions.trace_exporter import LocalFileExporter, RedactingSpanExporter
 
 logger = logging.getLogger(__name__)
@@ -287,6 +288,7 @@ class LocalLangChainTracer(LangChainTracer):
 
     def _start_trace(self, run: RunTree) -> None:
         super()._start_trace(run)
+        log_run(run, self.run_map, self.secrets, starting=True)
         if run.run_type != "llm":
             return
         parent = self.run_map.get(str(run.parent_run_id))
@@ -303,6 +305,10 @@ class LocalLangChainTracer(LangChainTracer):
                 return
             parent = self.run_map.get(str(parent.parent_run_id))
 
+    def _end_trace(self, run: RunTree) -> None:
+        log_run(run, self.run_map, self.secrets, starting=False)
+        super()._end_trace(run)
+
     def _persist_run(self, run: RunTree) -> None:
         # agenerate() can skip on_llm_error when its gather is cancelled. Close
         # existing model runs before the root PATCH; file commit still happens
@@ -313,11 +319,7 @@ class LocalLangChainTracer(LangChainTracer):
         while pending:
             child = pending.pop()
             pending.extend(child.child_runs)
-            if (
-                child.run_type != "llm"
-                or child.end_time is not None
-                or child.extra.get("__disabled")
-            ):
+            if child.run_type != "llm" or child.end_time is not None:
                 continue
             try:
                 child.end(
@@ -325,7 +327,10 @@ class LocalLangChainTracer(LangChainTracer):
                     error="Model wait interrupted locally when parent execution ended; "
                     "provider outcome unknown.",
                 )
-                super()._update_run_single(child)
+                log_run(child, self.run_map, self.secrets, starting=False)
+                # Tool-internal models still need a local DEBUG end event.
+                if not child.extra.get("__disabled"):
+                    super()._update_run_single(child)
             except Exception as error:
                 logger.warning(
                     "TRACE_SAVE_ERROR run=%s model_run=%s message=%s",

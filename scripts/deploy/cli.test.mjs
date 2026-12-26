@@ -729,6 +729,7 @@ test("standalone stop warns on invalid logging and terminates the managed servic
 for (const [command, key, value, expected = key] of [
   ["restart", "DATAAGENT_WEB_LOG_MAX_BYTES", "999KB", "DATAAGENT_WEB_LOG_MAX_BYTES.*minimum 1MB"],
   ["restart", "DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES", "4999KB", "DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES.*minimum 5MB"],
+  ["restart", "DATAAGENT_EXECUTION_LOG_MAX_BYTES", "78B", "DATAAGENT_EXECUTION_LOG_MAX_BYTES.*minimum 79B"],
   ["start", "DATAAGENT_FILE_LOG_LEVEL", "invalid"],
   ["deploy", "DATAAGENT_TUI_LOG_MAX_BYTES", "1KB", "DATAAGENT_TUI_LOG_MAX_BYTES.*minimum 1MB"],
   ["deploy", "DATAAGENT_FILE_LOG_LEVEL", "invalid"],
