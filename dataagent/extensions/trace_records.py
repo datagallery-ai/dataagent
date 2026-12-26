@@ -12,6 +12,7 @@ _SPAN_KIND = "langsmith.span.kind"
 _AGENT_NAME = "langsmith.metadata.lc_agent_name"
 _SUBAGENT_TYPE = "langsmith.metadata.ls_agent_type"
 _ROOT_RUN_ID = "langsmith.metadata.dataagent_root_run_id"
+_RUN_STATUS = "langsmith.metadata.dataagent_run_status"
 _PROMPT = "gen_ai.prompt"
 _COMPLETION = "gen_ai.completion"
 _REQUEST_MODEL = "gen_ai.request.model"
@@ -51,8 +52,12 @@ class Span:
         return max(0, round((self.end_ns - self.start_ns) / 1_000_000))
 
     @property
+    def waiting_for_input(self) -> bool:
+        return self.attrs.get(_RUN_STATUS) == "waiting_for_input"
+
+    @property
     def failed(self) -> bool:
-        return self.status_code == 2
+        return self.status_code == 2 and not self.waiting_for_input
 
     @property
     def is_subagent(self) -> bool:
@@ -116,6 +121,8 @@ def _iso(ns: int) -> str | None:
 
 
 def _status(span: Span) -> str:
+    if span.waiting_for_input:
+        return "waiting_for_input"
     return "error" if span.failed else "ok"
 
 
@@ -421,11 +428,20 @@ def run_record(
         # Assembly is defensive against arbitrary on-disk data: timestamp
         # overflow (ValueError/OverflowError), string-shaped token counts
         # (TypeError) etc. degrade to skipping the file with a warning.
+        # LangGraph handles a pause at the root. The interrupt bubbles up
+        # through the root's child span even though the root itself ends normally.
+        status = _status(root)
+        if status == "ok":
+            status = (
+                "waiting_for_input"
+                if any(span.waiting_for_input for span in tree.direct_children(root))
+                else "completed"
+            )
         record: dict[str, Any] = {
             "runId": root.attrs.get(_ROOT_RUN_ID) or path.stem,
             "nativeRunId": path.stem,
             "threadId": thread_id,
-            "status": "error" if root.failed else "completed",
+            "status": status,
             "errorMessage": root.status_message if root.failed else None,
             "startedAt": _iso(root.start_ns),
             "endedAt": _iso(root.end_ns),

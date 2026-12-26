@@ -106,7 +106,7 @@ export type LiveTraceRecord = {
   runId: string;
   /** "trace" = the saved record was fetched; "unavailable" = no record after retries. */
   source: "trace" | "unavailable";
-  status?: "completed" | "error" | undefined;
+  status?: "completed" | "error" | "waiting_for_input" | undefined;
   errorMessage?: string | undefined;
   durationMs?: number | undefined;
   model?: string | undefined;

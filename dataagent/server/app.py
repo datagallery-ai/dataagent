@@ -567,6 +567,7 @@ async def _acquire_run(
     rejected_status: int,
     selection: dict | None = None,
     model_alias: str | None = None,
+    resume: bool = False,
 ):
     """Reserve one session, then open or create its agent. Release the reservation on failure."""
     if (user_id, thread_id) in busy:
@@ -574,6 +575,12 @@ async def _acquire_run(
     busy.add((user_id, thread_id))
     try:
         await _reject_foreign_session(sessions, user_id, thread_id)
+        if resume:
+            # The paused turn owns its selections. Read them under the same
+            # reservation that protects the checkpoint and the subsequent run.
+            choice = await sessions.choice(user_id, thread_id)
+            model_alias = choice.get("model_alias")
+            selection = json.loads(choice["selection"]) if choice.get("selection") else None
         options = {}
         if selection is not None:
             options["selection"] = selection
@@ -902,6 +909,7 @@ def register_conversation_routes(
                 rejected_status=409,
                 selection=body.extension_selection,
                 model_alias=body.model_alias,
+                resume=body.answers is not None,
             )
         except BaseException:
             _unregister_run(app, body.run_id, handle)
@@ -995,14 +1003,14 @@ def register_conversation_routes(
                     await sessions.save_turn_origin(
                         user_id, thread_id, body.run_id, body.messages[0].id, origin_id
                     )
-                await sessions.save_choice(
-                    user_id,
-                    thread_id,
-                    body.model_alias,
-                    json.dumps(body.extension_selection)
-                    if body.extension_selection is not None
-                    else None,
-                )
+                    await sessions.save_choice(
+                        user_id,
+                        thread_id,
+                        body.model_alias,
+                        json.dumps(body.extension_selection)
+                        if body.extension_selection is not None
+                        else None,
+                    )
                 if body.background:
                     await app.state.run_streams.register(body, user_id, agent_id)
         except HTTPException:
