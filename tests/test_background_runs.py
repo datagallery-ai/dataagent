@@ -77,7 +77,10 @@ async def test_real_socket_disconnect_parallel_sessions_resume_and_cancel(runtim
 
     from dataagent.server.app import create_app
 
-    gates = {name: asyncio.Event() for name in ("first", "second", "stop", "four", "five", "six", "seven", "eight")}
+    gates = {
+        name: asyncio.Event()
+        for name in ("first", "second", "stop", "four", "five", "six", "seven", "eight")
+    }
     calls = []
 
     class WaitingStream(ScriptedModel):
