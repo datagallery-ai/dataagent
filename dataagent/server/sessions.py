@@ -146,6 +146,10 @@ class Sessions:
                 "user_id TEXT, thread_id TEXT, run_id TEXT, message_id TEXT, checkpoint_id TEXT, "
                 "PRIMARY KEY(user_id, thread_id, run_id))"
             )
+            await self.db.execute(
+                "CREATE TABLE IF NOT EXISTS session_choices (user_id TEXT, thread_id TEXT, "
+                "model_alias TEXT, selection TEXT, PRIMARY KEY(user_id,thread_id))"
+            )
             await self.db.execute("UPDATE sessions SET status='interrupted' WHERE status='running'")
             # Rows written before the status was renamed; one value, one meaning.
             await self.db.execute("UPDATE sessions SET status='completed' WHERE status='complete'")
@@ -200,6 +204,21 @@ class Sessions:
             "SELECT * FROM sessions WHERE user_id=? AND thread_id=?", (user_id, thread_id)
         )
         return dict(rows[0]) if rows else None
+
+    async def choice(self, user_id, thread_id):
+        rows = await self.committed_rows(
+            "SELECT model_alias,selection FROM session_choices WHERE user_id=? AND thread_id=?",
+            (user_id, thread_id),
+        )
+        return dict(rows[0]) if rows else {}
+
+    async def save_choice(self, user_id, thread_id, model_alias, selection):
+        async with self.transaction():
+            await self.db.execute(
+                "INSERT INTO session_choices VALUES(?,?,?,?) ON CONFLICT(user_id,thread_id) "
+                "DO UPDATE SET model_alias=excluded.model_alias,selection=excluded.selection",
+                (user_id, thread_id, model_alias, selection),
+            )
 
     async def save_turn_origin(self, user_id, thread_id, run_id, message_id, checkpoint_id):
         async with self.transaction():

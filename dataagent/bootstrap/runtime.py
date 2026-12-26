@@ -5,7 +5,7 @@ report. Each has one purpose; model display and host policy values derive from s
 """
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -97,3 +97,16 @@ class StartupReport:
     configs: tuple[ConfigSource, ...]
     plugin_origins: tuple[tuple[str, tuple[str, ...]], ...]
     env_file: Path | None = None
+
+
+def select_session_model(runtime, alias):
+    if alias is None:
+        return runtime
+    if alias not in runtime.settings.models:
+        raise ValueError("Selected model alias is not declared by this Agent")
+    if alias == runtime.settings.dataagent.model:
+        return runtime
+    settings = runtime.settings.model_copy(
+        update={"dataagent": runtime.settings.dataagent.model_copy(update={"model": alias})}
+    )
+    return replace(runtime, settings=settings, refresh_registered=lambda: runtime)

@@ -1,6 +1,7 @@
 """Local AG-UI endpoint with explicit terminal and recovery semantics."""
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -162,6 +163,7 @@ class TitleInput(BaseModel):
 
 class QueryInput(RunAgentInput):
     background: bool = False
+    model_alias: str | None = Field(default=None, alias="modelAlias", min_length=1, max_length=128)
     resume_run_id: str | None = Field(
         default=None, alias="resumeRunId", pattern=f"^{OPAQUE_ID_PATTERN}$"
     )
@@ -479,7 +481,13 @@ async def load_session_checkpoint(agents, row, thread_id: str, *, refresh: bool)
     turn is still running.
     """
     try:
-        opened = await agents.get(thread_id, create=False, refresh=refresh)
+        selection = json.loads(row["selection"]) if row.get("selection") else None
+        options = {}
+        if selection is not None:
+            options["selection"] = selection
+        if row.get("model_alias") is not None:
+            options["model_alias"] = row["model_alias"]
+        opened = await agents.get(thread_id, create=False, refresh=refresh, **options)
     except ExtensionReloadError as error:
         raise HTTPException(500, str(error)) from None
     except ValueError as error:
@@ -494,6 +502,7 @@ async def load_session_checkpoint(agents, row, thread_id: str, *, refresh: bool)
     )
     messages = [message.model_dump(by_alias=True) for message in _public_messages(state.values)]
     row["contextUsage"] = state.values.get("_context_usage")
+    row["modelContext"] = _model_context(run_runtime, agents.model)
     if _a2a_owns_interruption(state):
         row["pendingInteractions"] = []
     elif not run_runtime.settings.dataagent.entry and _has_incompatible_hitl(
@@ -512,7 +521,7 @@ def session_detail(row: dict, messages: list, agents: SessionAgents | None) -> d
         {}
         if agents is None
         else {
-            **_model_context(agents.runtime, agents.model),
+            **row.get("modelContext", _model_context(agents.runtime, agents.model)),
             "contextUsage": row.get("contextUsage"),
         }
     )
@@ -557,6 +566,7 @@ async def _acquire_run(
     *,
     rejected_status: int,
     selection: dict | None = None,
+    model_alias: str | None = None,
 ):
     """Reserve one session, then open or create its agent. Release the reservation on failure."""
     if (user_id, thread_id) in busy:
@@ -564,11 +574,12 @@ async def _acquire_run(
     busy.add((user_id, thread_id))
     try:
         await _reject_foreign_session(sessions, user_id, thread_id)
-        opened = (
-            await agents.get(thread_id, create=True, selection=selection)
-            if selection is not None
-            else await agents.get(thread_id, create=True)
-        )
+        options = {}
+        if selection is not None:
+            options["selection"] = selection
+        if model_alias is not None:
+            options["model_alias"] = model_alias
+        opened = await agents.get(thread_id, create=True, **options)
     except ExtensionReloadError as error:
         busy.discard((user_id, thread_id))
         raise HTTPException(500, str(error)) from None
@@ -794,6 +805,7 @@ def register_conversation_routes(
     @app.get("/api/v1/sessions/{thread_id}")
     async def get_session(thread_id: str, agent_id: str | None = agent_header):
         row = await session_row(thread_id, agent_id)
+        row.update(await app.state.sessions.choice(user_id, thread_id))
         async with read_agents(app, agent_id) as agents:
             if agents is None:
                 archived = await archived_session_state(
@@ -889,6 +901,7 @@ def register_conversation_routes(
                 thread_id,
                 rejected_status=409,
                 selection=body.extension_selection,
+                model_alias=body.model_alias,
             )
         except BaseException:
             _unregister_run(app, body.run_id, handle)
@@ -982,6 +995,14 @@ def register_conversation_routes(
                     await sessions.save_turn_origin(
                         user_id, thread_id, body.run_id, body.messages[0].id, origin_id
                     )
+                await sessions.save_choice(
+                    user_id,
+                    thread_id,
+                    body.model_alias,
+                    json.dumps(body.extension_selection)
+                    if body.extension_selection is not None
+                    else None,
+                )
                 if body.background:
                     await app.state.run_streams.register(body, user_id, agent_id)
         except HTTPException:

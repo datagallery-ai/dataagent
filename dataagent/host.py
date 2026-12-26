@@ -357,3 +357,10 @@ async def summarize_session_title(runtime, question: str, *, model=None) -> str:
     )
     title = answer.content if isinstance(answer.content, str) else ""
     return " ".join(title.split()).strip('"“”')[:80]
+
+
+def select_session_model(runtime, alias):
+    """Apply a declared model alias to one session without changing the host."""
+    from dataagent.bootstrap.runtime import select_session_model as select
+
+    return select(runtime, alias)
