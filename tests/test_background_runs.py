@@ -347,7 +347,7 @@ async def test_failed_event_commit_and_cleanup_do_not_leave_running(runtime, mon
         assert result.json()["data"]["status"] == "interrupted"
         response = await asyncio.wait_for(client.get("/api/v1/runs/" + body.run_id + "/events"), 2)
         assert any(e.get("code") == "RUN_INTERRUPTED" for e in sse(response))
-        assert streams._unpersisted[body.run_id] == "interrupted"
+        assert streams._unpersisted[body.run_id].status == "interrupted"
         monkeypatch.setattr(sessions.db, "commit", commit)
         assert (await client.get("/api/v1/runs/" + body.run_id)).json()["data"][
             "status"

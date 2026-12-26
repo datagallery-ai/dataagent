@@ -68,6 +68,7 @@ from dataagent.server.sessions import (
     pending_hitl_interrupts,
     pending_interactions,
     public_session,
+    saved_session_state,
 )
 from dataagent.server.traces import register_trace_routes
 
@@ -77,6 +78,13 @@ _HITL_RESUME_ERROR = {
     "code": "HITL_POLICY_INCOMPATIBLE",
     "message": "The confirmation policy has changed. Start a new conversation to continue.",
 }
+_HISTORY_CONFIG_NOTICE = (
+    "The previous model or extensions are unavailable. History is still readable. "
+    "Choose available settings for a new turn."
+)
+_TASK_CONTEXT_EDIT_NOTICE = (
+    "This Agent saves business context across turns. Send a new question to revise the request."
+)
 
 
 class RequestLogging:
@@ -222,7 +230,7 @@ class QueryInput(RunAgentInput):
 
 def _model_context(runtime, model) -> dict:
     return {
-        "model": getattr(model, "model_name", None) or runtime.model_name,
+        "model": runtime.public_model_name(),
         "contextWindow": model_context_limits(runtime, model),
     }
 
@@ -391,10 +399,15 @@ async def _pull_or_cancel(iterator, handle: _ActiveRun):
     return pull.result()
 
 
-async def _iter_until_cancelled(upstream, handle: _ActiveRun):
+async def _iter_until_cancelled(upstream, handle: _ActiveRun, deadline: float):
     iterator = upstream.__aiter__()
     while True:
-        event = await _pull_or_cancel(iterator, handle)
+        # Expire execution at the next pull, outside the caller's SSE/SQLite writes.
+        # One deadline covers the entire run, including time between pulls.
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError
+        async with asyncio.timeout_at(deadline):
+            event = await _pull_or_cancel(iterator, handle)
         if event is _STREAM_END:
             return
         if handle.event.is_set():
@@ -473,6 +486,27 @@ def _public_messages(state):
     return langchain_messages_to_agui(visible)
 
 
+def _uses_persistent_task_context(runtime, selection=None):
+    enabled = selection.get("plugins") if selection else None
+    if enabled is None:
+        enabled = runtime.settings.plugins.enabled
+    if "de-agent" not in enabled:
+        return False
+    # The built-in manifest enables both options by default. A graph checkpoint
+    # does not own DataTaskIR's current.json or its conversation-side effects.
+    options = runtime.settings.plugins.config.get("de-agent", {}).get("data_task_ir", {})
+    return not isinstance(options, dict) or (
+        options.get("enabled", True) is True and options.get("multi_turn", True) is True
+    )
+
+
+async def _editable_turn(sessions, user_id, thread_id, messages):
+    message_id, origin = await sessions.latest_turn_origin(user_id, thread_id)
+    if origin and any(m.role == "user" and m.id == message_id for m in messages):
+        return message_id, origin
+    return None, None
+
+
 async def load_session_checkpoint(agents, row, thread_id: str, *, refresh: bool):
     """Return the session row and the messages the next turn continues from.
 
@@ -488,10 +522,16 @@ async def load_session_checkpoint(agents, row, thread_id: str, *, refresh: bool)
         if row.get("model_alias") is not None:
             options["model_alias"] = row["model_alias"]
         opened = await agents.get(thread_id, create=False, refresh=refresh, **options)
-    except ExtensionReloadError as error:
-        raise HTTPException(500, str(error)) from None
-    except ValueError as error:
-        raise HTTPException(409, str(error)) from None
+    except (ExtensionReloadError, ValueError, OSError, ImportError):
+        saved = await saved_session_state(agents.checkpointer, thread_id, row)
+        row.update(
+            modelContext={},
+            pendingInteractions=[],
+            configurationNotice=_HISTORY_CONFIG_NOTICE,
+        )
+        if row["status"] in {"waiting", "waiting_for_input"}:
+            row.update(status="interrupted", resumeError=_HITL_RESUME_ERROR)
+        return row, _public_messages(saved)
     if opened is None:
         raise HTTPException(409, "Session binding is missing. Start a new conversation.")
     _, agent, run_runtime = opened
@@ -500,9 +540,12 @@ async def load_session_checkpoint(agents, row, thread_id: str, *, refresh: bool)
             "configurable": continuation_configurable(thread_id, row),
         }
     )
-    messages = [message.model_dump(by_alias=True) for message in _public_messages(state.values)]
+    messages = _public_messages(state.values)
     row["contextUsage"] = state.values.get("_context_usage")
     row["modelContext"] = _model_context(run_runtime, agents.model)
+    row["canEdit"] = not _uses_persistent_task_context(run_runtime, selection) and not (
+        state.metadata or {}
+    ).get("dataagent_a2a_task_id")
     if _a2a_owns_interruption(state):
         row["pendingInteractions"] = []
     elif not run_runtime.settings.dataagent.entry and _has_incompatible_hitl(
@@ -521,7 +564,11 @@ def session_detail(row: dict, messages: list, agents: SessionAgents | None) -> d
         {}
         if agents is None
         else {
-            **row.get("modelContext", _model_context(agents.runtime, agents.model)),
+            **(
+                row["modelContext"]
+                if "modelContext" in row
+                else _model_context(agents.runtime, agents.model)
+            ),
             "contextUsage": row.get("contextUsage"),
         }
     )
@@ -531,6 +578,8 @@ def session_detail(row: dict, messages: list, agents: SessionAgents | None) -> d
         notice = "实例已删除，会话仅供查看"
     elif resume_error:
         notice = resume_error["message"]
+    elif row.get("configurationNotice"):
+        notice = row["configurationNotice"]
     elif row["status"] in {"waiting", "waiting_for_input"}:
         notice = "This run is waiting for human input."
     elif row["status"] == "interrupted" and row.get("last_error_code") == "CANCELLED":
@@ -546,7 +595,7 @@ def session_detail(row: dict, messages: list, agents: SessionAgents | None) -> d
     detail = {
         **public_session(row),
         **context,
-        "messages": messages,
+        "messages": [message.model_dump(by_alias=True) for message in messages],
         "pendingInteractions": [] if deleted else row.get("pendingInteractions", []),
         "agentDeleted": deleted,
         "lastRunId": row["last_run_id"],
@@ -818,9 +867,7 @@ def register_conversation_routes(
                 archived = await archived_session_state(
                     get_instances(app).home, agent_id, thread_id, row
                 )
-                messages = [
-                    message.model_dump(by_alias=True) for message in _public_messages(archived)
-                ]
+                messages = _public_messages(archived)
             else:
                 refresh = (
                     row["status"] in {"waiting", "waiting_for_input", "interrupted", "error"}
@@ -833,18 +880,17 @@ def register_conversation_routes(
             if current and current["last_run_id"] != row["last_run_id"]:
                 raise HTTPException(409, "Session advanced while reading; reload its snapshot")
             detail = session_detail(row, messages, agents)
-            latest = next((m for m in reversed(messages) if m["role"] == "user"), None)
             detail["editableMessageId"] = None
             if (
-                agents is not None
-                and latest
+                row.get("canEdit")
                 and row["status"] not in {"running", "waiting", "waiting_for_input"}
                 and (user_id, thread_id) not in busy
                 and not detail.get("pendingInteractions")
                 and not detail.get("resumeError")
             ):
-                if await app.state.sessions.turn_origin(user_id, thread_id, latest["id"]):
-                    detail["editableMessageId"] = latest["id"]
+                detail["editableMessageId"], _ = await _editable_turn(
+                    app.state.sessions, user_id, thread_id, messages
+                )
             return success(detail)
 
     @app.get("/api/v1/runs/{run_id}/events")
@@ -862,18 +908,21 @@ def register_conversation_routes(
 
     @app.post("/api/v1/runs")
     async def stream(body: QueryInput, agent_id: str | None = agent_header):
-        if not body.background:
-            return await start_stream(body, agent_id)
         streams = app.state.run_streams
 
         async def admit():
             async with streams.admission(body.run_id):
                 existing = await streams.row(body.run_id, user_id, agent_id)
                 if existing:
-                    if existing["digest"] != streams.digest(body):
+                    if not body.background or existing["digest"] != streams.digest(body):
                         raise HTTPException(409, "Run ID already used with different input")
                     return await streams.response(body.run_id, user_id, agent_id)
+                if body.background and await streams.sessions.was_submitted(body.run_id):
+                    raise HTTPException(409, "Run ID already used by a foreground run")
                 return await start_stream(body, agent_id)
+
+        if not body.background:
+            return await admit()
 
         # Admission owns the commit-to-producer handoff. A disconnected request
         # cannot leave a durable running row without its corresponding task.
@@ -930,7 +979,9 @@ def register_conversation_routes(
         # limit. Forward only this default: bound callbacks already propagate natively.
         if graph.config and "recursion_limit" in graph.config:
             config["recursion_limit"] = graph.config["recursion_limit"]
-        turn = SessionTurn(sessions, user_id, thread_id, agent_id=handle.agent_id)
+        turn = SessionTurn(
+            sessions, user_id, thread_id, agent_id=handle.agent_id, defer_finish=body.background
+        )
         try:
             row = await sessions.get(user_id, thread_id)
             if row:
@@ -946,15 +997,39 @@ def register_conversation_routes(
                     state, agent.context, status=row["status"]
                 ):
                     raise ApiError(409, **_HITL_RESUME_ERROR)
+                if body.answers is None:
+                    message_id = body.messages[0].id
+                    if (
+                        any(
+                            message.id == message_id for message in state.values.get("messages", [])
+                        )
+                        or await sessions.was_replaced(user_id, thread_id, message_id)
+                        or (
+                            body.edit_message_id is not None
+                            and await sessions.turn_origin(user_id, thread_id, message_id)
+                        )
+                    ):
+                        raise HTTPException(409, "Use a new message ID")
                 if body.edit_message_id is not None:
                     if pending_interactions(state) or row["status"] == "waiting_for_input":
                         raise HTTPException(409, "Answer the pending interaction before editing")
-                    users = [m for m in _public_messages(state.values) if m.role == "user"]
-                    if not users or users[-1].id != body.edit_message_id:
+                    saved_choice = await sessions.choice(user_id, thread_id)
+                    old_selection = (
+                        json.loads(saved_choice["selection"])
+                        if saved_choice.get("selection")
+                        else None
+                    )
+                    if _uses_persistent_task_context(run_runtime) or _uses_persistent_task_context(
+                        agents.runtime, old_selection
+                    ):
+                        raise HTTPException(409, _TASK_CONTEXT_EDIT_NOTICE)
+                    latest, origin = await _editable_turn(
+                        sessions, user_id, thread_id, _public_messages(state.values)
+                    )
+                    if latest != body.edit_message_id or (state.metadata or {}).get(
+                        "dataagent_a2a_task_id"
+                    ):
                         raise HTTPException(409, "Only the latest user message can be edited")
-                    origin = await sessions.turn_origin(user_id, thread_id, body.edit_message_id)
-                    if origin is None:
-                        raise HTTPException(409, "This message has no editable checkpoint")
                     config["configurable"]["checkpoint_id"] = origin
                     state = await graph.aget_state({"configurable": config["configurable"]})
                 pending = pending_interactions(state)
@@ -977,11 +1052,6 @@ def register_conversation_routes(
                     raise HTTPException(
                         409, "Answer the pending interaction before sending a new message"
                     )
-                if body.answers is None and any(
-                    message.id == body.messages[0].id
-                    for message in state.values.get("messages", [])
-                ):
-                    raise HTTPException(409, "Message replay or editing is not supported")
             if body.edit_message_id is not None and not row:
                 raise HTTPException(409, "Session has no editable message")
             if body.answers is not None and not row:
@@ -1000,6 +1070,8 @@ def register_conversation_routes(
                     "Human feedback" if body.answers is not None else _turn_text(body.messages),
                 )
                 if body.answers is None:
+                    if body.edit_message_id is not None:
+                        await sessions.mark_replaced(user_id, thread_id, body.edit_message_id)
                     await sessions.save_turn_origin(
                         user_id, thread_id, body.run_id, body.messages[0].id, origin_id
                     )
@@ -1066,110 +1138,111 @@ def register_conversation_routes(
             settled = False
             try:
                 yield encoder.encode(RunStartedEvent(thread_id=thread_id, run_id=body.run_id))
-                async with asyncio.timeout(run_runtime.settings.server.run_timeout_seconds):
-                    if body.answers is not None:
-                        from ag_ui.core import ResumeEntry
+                deadline = (
+                    asyncio.get_running_loop().time()
+                    + run_runtime.settings.server.run_timeout_seconds
+                )
+                if body.answers is not None:
+                    from ag_ui.core import ResumeEntry
 
-                        body_input = body.model_copy(
-                            update={
-                                "resume": [
-                                    ResumeEntry(interrupt_id=key, status="resolved", payload=answer)
-                                    for key, answer in body.answers.items()
-                                ]
-                            }
-                        )
-                    else:
-                        body_input = body
-                    upstream = adapter.run(body_input)
-                    terminal = None
-                    async for event in _iter_until_cancelled(upstream, handle):
-                        if event is None:
-                            continue
-                        if event.type in (EventType.RUN_FINISHED, EventType.RUN_ERROR):
-                            if terminal is not None:
-                                raise _StreamProtocolError(
-                                    "Upstream emitted more than one terminal event"
-                                )
-                            terminal = event
-                            continue
+                    body_input = body.model_copy(
+                        update={
+                            "resume": [
+                                ResumeEntry(interrupt_id=key, status="resolved", payload=answer)
+                                for key, answer in body.answers.items()
+                            ]
+                        }
+                    )
+                else:
+                    body_input = body
+                upstream = adapter.run(body_input)
+                terminal = None
+                async for event in _iter_until_cancelled(upstream, handle, deadline):
+                    if event is None:
+                        continue
+                    if event.type in (EventType.RUN_FINISHED, EventType.RUN_ERROR):
                         if terminal is not None:
                             raise _StreamProtocolError(
-                                "Upstream emitted events after its terminal event"
+                                "Upstream emitted more than one terminal event"
                             )
-                        # Emit one authoritative final snapshot below. An adapter configured
-                        # with an older recovery checkpoint may otherwise snapshot that old state.
-                        if event.type in (
-                            EventType.RUN_STARTED,
-                            EventType.MESSAGES_SNAPSHOT,
-                            EventType.STATE_SNAPSHOT,
-                        ):
-                            continue
-                        # Keep AG-UI's native lifecycle/step identities. Child text,
-                        # tools and state stay out of the parent conversation stream.
-                        if getattr(event, "subagent_run_id", None) and event.type not in (
-                            EventType.SUBAGENT_STARTED,
-                            EventType.SUBAGENT_FINISHED,
-                            EventType.SUBAGENT_ERROR,
-                            EventType.STEP_STARTED,
-                            EventType.STEP_FINISHED,
-                        ):
-                            continue
-                        if event.type == EventType.SUBAGENT_ERROR:
-                            event.message = safe_error(RuntimeError(event.message), secrets)[
-                                "message"
-                            ]
-                            if event.code:
-                                event.code = safe_error(RuntimeError(event.code), secrets)[
-                                    "message"
-                                ]
-                        if isinstance(event, TextMessageStartEvent):
-                            open_text_ids.add(event.message_id)
-                            partial_text[event.message_id] = []
-                        elif isinstance(event, TextMessageContentEvent):
-                            if event.message_id in open_text_ids:
-                                partial_text[event.message_id].append(event.delta)
-                        elif isinstance(event, TextMessageEndEvent):
-                            open_text_ids.discard(event.message_id)
-                        yield encoder.encode(event)
-                    if terminal is None:
+                        terminal = event
+                        continue
+                    if terminal is not None:
                         raise _StreamProtocolError(
-                            "INCOMPLETE_STREAM: upstream ended without a terminal event"
+                            "Upstream emitted events after its terminal event"
                         )
-                    if terminal.type == EventType.RUN_ERROR:
-                        turn.status = "error"
-                        public = _public_run_error(terminal, secrets)
-                        turn.error_code = public.code
-                        logger.error(
-                            "RUN_ERROR run=%s thread=%s stage=agent_stream code=%s message=%s",
-                            body.run_id,
-                            thread_id,
-                            public.code,
-                            public.message,
-                            extra={"code": public.code, "stage": "agent_stream"},
-                        )
-                        await _persist_partial_text(graph, thread_id, partial_text)
-                        await _settle(turn, graph)
-                        settled = True
-                        yield encoder.encode(public)
-                        return
-                    latest = await turn.settle(graph, complete=True)
-                    pending = pending_interactions(latest)
-                    yield encoder.encode(CustomEvent(name="human_feedback", value=pending))
-                    yield encoder.encode(
-                        MessagesSnapshotEvent(
-                            messages=_public_messages(latest.values),
-                        )
+                    # Emit one authoritative final snapshot below. An adapter configured
+                    # with an older recovery checkpoint may otherwise snapshot that old state.
+                    if event.type in (
+                        EventType.RUN_STARTED,
+                        EventType.MESSAGES_SNAPSHOT,
+                        EventType.STATE_SNAPSHOT,
+                    ):
+                        continue
+                    # Keep AG-UI's native lifecycle/step identities. Child text,
+                    # tools and state stay out of the parent conversation stream.
+                    if getattr(event, "subagent_run_id", None) and event.type not in (
+                        EventType.SUBAGENT_STARTED,
+                        EventType.SUBAGENT_FINISHED,
+                        EventType.SUBAGENT_ERROR,
+                        EventType.STEP_STARTED,
+                        EventType.STEP_FINISHED,
+                    ):
+                        continue
+                    if event.type == EventType.SUBAGENT_ERROR:
+                        event.message = safe_error(RuntimeError(event.message), secrets)["message"]
+                        if event.code:
+                            event.code = safe_error(RuntimeError(event.code), secrets)["message"]
+                    if isinstance(event, TextMessageStartEvent):
+                        open_text_ids.add(event.message_id)
+                        partial_text[event.message_id] = []
+                    elif isinstance(event, TextMessageContentEvent):
+                        if event.message_id in open_text_ids:
+                            partial_text[event.message_id].append(event.delta)
+                    elif isinstance(event, TextMessageEndEvent):
+                        open_text_ids.discard(event.message_id)
+                    yield encoder.encode(event)
+                if terminal is None:
+                    raise _StreamProtocolError(
+                        "INCOMPLETE_STREAM: upstream ended without a terminal event"
                     )
-                    yield encoder.encode(
-                        RunFinishedEvent(
-                            thread_id=thread_id,
-                            run_id=body.run_id,
-                            metadata={
-                                "durationMs": round((time.monotonic() - started) * 1000),
-                                "status": turn.status,
-                            },
-                        )
+                if terminal.type == EventType.RUN_ERROR:
+                    turn.status = "error"
+                    public = _public_run_error(terminal, secrets)
+                    turn.error_code = public.code
+                    logger.error(
+                        "RUN_ERROR run=%s thread=%s stage=agent_stream code=%s message=%s",
+                        body.run_id,
+                        thread_id,
+                        public.code,
+                        public.message,
+                        extra={"code": public.code, "stage": "agent_stream"},
                     )
+                    await _persist_partial_text(graph, thread_id, partial_text)
+                    await _settle(turn, graph)
+                    settled = True
+                    yield encoder.encode(public)
+                    return
+                latest = await turn.settle(graph, complete=True)
+                settled = True
+                handle.finished = True
+                pending = pending_interactions(latest)
+                yield encoder.encode(CustomEvent(name="human_feedback", value=pending))
+                yield encoder.encode(
+                    MessagesSnapshotEvent(
+                        messages=_public_messages(latest.values),
+                    )
+                )
+                yield encoder.encode(
+                    RunFinishedEvent(
+                        thread_id=thread_id,
+                        run_id=body.run_id,
+                        metadata={
+                            "durationMs": round((time.monotonic() - started) * 1000),
+                            "status": turn.status,
+                        },
+                    )
+                )
             except _RunCancelled:
                 # The session stays "interrupted"; tell the client this was a
                 # requested stop — after the interrupt results are durable, so
@@ -1226,7 +1299,7 @@ def register_conversation_routes(
         if body.background:
             try:
                 await app.state.run_streams.start(
-                    body, user_id, agent_id, events(), release_session, registered=True
+                    body, user_id, agent_id, events(), release_session, registered=True, turn=turn
                 )
             except BaseException:
                 await release_session()

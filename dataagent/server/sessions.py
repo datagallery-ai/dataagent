@@ -142,9 +142,21 @@ class Sessions:
                 "CREATE TABLE IF NOT EXISTS submitted_runs (thread_id TEXT, run_id TEXT, PRIMARY KEY(thread_id, run_id))"
             )
             await self.db.execute(
+                "CREATE INDEX IF NOT EXISTS submitted_runs_by_id ON submitted_runs(run_id)"
+            )
+            await self.db.execute(
                 "CREATE TABLE IF NOT EXISTS turn_origins ("
                 "user_id TEXT, thread_id TEXT, run_id TEXT, message_id TEXT, checkpoint_id TEXT, "
                 "PRIMARY KEY(user_id, thread_id, run_id))"
+            )
+            await self.db.execute(
+                "CREATE INDEX IF NOT EXISTS turn_origins_by_message "
+                "ON turn_origins(user_id,thread_id,message_id)"
+            )
+            await self.db.execute(
+                "CREATE TABLE IF NOT EXISTS replaced_turn_messages ("
+                "user_id TEXT, thread_id TEXT, message_id TEXT, "
+                "PRIMARY KEY(user_id,thread_id,message_id))"
             )
             await self.db.execute(
                 "CREATE TABLE IF NOT EXISTS session_choices (user_id TEXT, thread_id TEXT, "
@@ -234,6 +246,36 @@ class Sessions:
             (user_id, thread_id, message_id),
         )
         return rows[0][0] if rows else None
+
+    async def latest_turn_origin(self, user_id, thread_id):
+        rows = await self.committed_rows(
+            "SELECT message_id,checkpoint_id FROM turn_origins "
+            "WHERE user_id=? AND thread_id=? ORDER BY rowid DESC LIMIT 1",
+            (user_id, thread_id),
+        )
+        return tuple(rows[0]) if rows else (None, None)
+
+    async def mark_replaced(self, user_id, thread_id, message_id):
+        async with self.transaction():
+            await self.db.execute(
+                "INSERT OR IGNORE INTO replaced_turn_messages VALUES(?,?,?)",
+                (user_id, thread_id, message_id),
+            )
+
+    async def was_replaced(self, user_id, thread_id, message_id):
+        return bool(
+            await self.committed_rows(
+                "SELECT 1 FROM replaced_turn_messages WHERE user_id=? AND thread_id=? AND message_id=?",
+                (user_id, thread_id, message_id),
+            )
+        )
+
+    async def was_submitted(self, run_id):
+        return bool(
+            await self.committed_rows(
+                "SELECT 1 FROM submitted_runs WHERE run_id=? LIMIT 1", (run_id,)
+            )
+        )
 
     async def owner(self, thread_id: str) -> str | None:
         rows = await self.committed_rows(
@@ -371,7 +413,13 @@ class SessionTurn:
     """
 
     def __init__(
-        self, sessions: Sessions, user_id: str, thread_id: str, *, agent_id: str = "dataagent"
+        self,
+        sessions: Sessions,
+        user_id: str,
+        thread_id: str,
+        *,
+        agent_id: str = "dataagent",
+        defer_finish: bool = False,
     ):
         self.agent_id = agent_id
         self.sessions = sessions
@@ -379,6 +427,8 @@ class SessionTurn:
         self.thread_id = thread_id
         self.status = "interrupted"
         self.error_code: str | None = None
+        self.checkpoint_id: str | None = None
+        self.defer_finish = defer_finish
 
     async def start(self, run_id: str, text: str) -> None:
         await self.sessions.start(
@@ -388,10 +438,17 @@ class SessionTurn:
     async def complete(self, checkpoint_id: str) -> None:
         self.status = "completed"
         self.error_code = None
-        await self.sessions.finish(self.user_id, self.thread_id, "completed", checkpoint_id)
+        await self._finish(checkpoint_id)
+
+    async def _finish(self, checkpoint_id: str) -> None:
+        self.checkpoint_id = checkpoint_id
+        if not self.defer_finish:
+            await self.sessions.finish(
+                self.user_id, self.thread_id, self.status, checkpoint_id, error_code=self.error_code
+            )
 
     async def release(self) -> None:
-        if self.status != "completed":
+        if not self.defer_finish and self.status != "completed":
             await self.sessions.finish(
                 self.user_id, self.thread_id, self.status, error_code=self.error_code
             )
@@ -409,20 +466,14 @@ class SessionTurn:
         if complete:
             if pending_interactions(latest):
                 self.status = "waiting_for_input"
-                await self.sessions.finish(self.user_id, self.thread_id, self.status, checkpoint_id)
+                await self._finish(checkpoint_id)
                 return latest
             if latest.next:
                 raise RuntimeError("Agent stopped with unfinished work or an unsupported interrupt")
             await self.complete(latest.config["configurable"]["checkpoint_id"])
             return latest
         if checkpoint_id and (latest.values or {}).get("messages"):
-            await self.sessions.finish(
-                self.user_id,
-                self.thread_id,
-                self.status,
-                checkpoint_id,
-                error_code=self.error_code,
-            )
+            await self._finish(checkpoint_id)
         return latest
 
 
@@ -448,14 +499,19 @@ async def archived_session_state(home: Path, agent_id: str, thread_id: str, row:
     # when opening a checkpoint database left by a previous WAL-based runtime.
     async with aiosqlite.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True) as db:
         saver = _ReadOnlyCheckpointSaver(db)
-        configurable = continuation_configurable(thread_id, row)
-        saved = await saver.aget_tuple({"configurable": configurable})
-        if saved is None:
-            return {}
-        return {
-            "messages": await checkpoint_messages(saver, configurable, saved=saved),
-            "hitl_history": saved.checkpoint["channel_values"].get("hitl_history", {}),
-        }
+        return await saved_session_state(saver, thread_id, row)
+
+
+async def saved_session_state(saver, thread_id: str, row: dict):
+    """Load the transcript without rebuilding the model or plugin graph."""
+    configurable = continuation_configurable(thread_id, row)
+    saved = await saver.aget_tuple({"configurable": configurable})
+    if saved is None:
+        return {}
+    return {
+        "messages": await checkpoint_messages(saver, configurable, saved=saved),
+        "hitl_history": saved.checkpoint["channel_values"].get("hitl_history", {}),
+    }
 
 
 def public_session(row: dict) -> dict:

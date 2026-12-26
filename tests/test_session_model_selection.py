@@ -107,3 +107,55 @@ async def test_hitl_reply_keeps_paused_choices(runtime, common_plugin, reply_cho
             runtime.model_name
         )
         assert "request_human_feedback" not in model.tool_schemas[-1]
+
+
+async def test_unavailable_historical_model_does_not_block_reading_checkpoint(runtime):
+    model = ScriptedModel(responses=[AIMessage(content="saved answer")])
+    async with client_for(choices(runtime), model) as (client, _):
+        response = await client.post("/api/v1/runs", json=query(modelAlias="other"))
+        assert sse(response)[-1]["type"] == "RUN_FINISHED"
+
+    async with client_for(runtime, ScriptedModel(responses=[AIMessage(content="next answer")])) as (
+        client,
+        _,
+    ):
+        detail = (await client.get("/api/v1/sessions/thread-1")).json()["data"]
+        assert [m["content"] for m in detail["messages"]] == ["hello", "saved answer"]
+        assert "unavailable" in detail["notice"]
+        assert detail["editableMessageId"] is None
+        assert (
+            sse(await client.post("/api/v1/runs", json=query("new question")))[-1]["type"]
+            == "RUN_FINISHED"
+        )
+
+
+async def test_secondary_model_public_name_and_context_profile(runtime, monkeypatch):
+    from dataagent.assembly import context
+
+    runtime = choices(runtime)
+    models = {
+        **runtime.settings.models,
+        "other": runtime.settings.models["other"].model_copy(update={"name": "$env{PUBLIC_ALT}"}),
+    }
+    runtime = replace(
+        runtime,
+        settings=runtime.settings.model_copy(update={"models": models}),
+        model_environment={"PUBLIC_ALT": "gpt-4o"},
+    )
+    monkeypatch.setenv("DATAAGENT_PUBLIC_MODEL_ENV", "PUBLIC_ALT")
+    primary = ScriptedModel(responses=[AIMessage(content="primary response")])
+    secondary = ScriptedModel(responses=[AIMessage(content="secondary response")])
+    monkeypatch.setattr(
+        context, "build_model", lambda runtime, name: {"primary": primary, "other": secondary}[name]
+    )
+    async with client_for(runtime, None) as (client, _):
+        result = await client.post("/api/v1/runs", json=query(modelAlias="other"))
+        assert sse(result)[-1]["type"] == "RUN_FINISHED"
+        assert (primary.cursor, secondary.cursor) == (0, 1)
+        detail = (await client.get("/api/v1/sessions/thread-1")).json()["data"]
+        assert detail["messages"][-1]["content"] == "secondary response"
+        assert detail["model"] == "gpt-4o"
+        assert detail["contextWindow"]["maxInputTokens"] == 128000
+        monkeypatch.delenv("DATAAGENT_PUBLIC_MODEL_ENV")
+        private = (await client.get("/api/v1/sessions/thread-1")).json()["data"]
+        assert private["model"] == "other"

@@ -179,3 +179,76 @@ async def test_model_catalog_resolves_all_public_names_and_rejects_secret(tmp_pa
             )
             assert bad.status_code == 422
             assert "do-not-return-this" not in bad.text
+
+
+async def test_model_catalog_uses_only_declared_models_and_returns_422_for_bad_section(
+    tmp_path, monkeypatch
+):
+    from test_multi_agent_api import host
+
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    yaml = "dataagent:\n  model: fast\nmodels:\n  fast: {name: local-fast}\n"
+    async with host(tmp_path / "home") as client:
+        path = "/api/v1/runtime/resolve-models"
+        expected = {
+            "selected": "fast",
+            "models": [{"id": "fast", "name": "local-fast"}],
+            "modelSelectable": True,
+        }
+        first = await client.post(path, json={"yaml": yaml})
+        assert first.json()["data"] == expected
+        monkeypatch.setenv("LLM_MODEL", "unused-template-name")
+        assert (await client.post(path, json={"yaml": yaml})).json()["data"] == expected
+        for invalid in ["null", "[]", "wrong"]:
+            result = await client.post(
+                path,
+                json={"yaml": yaml.replace("dataagent:\n  model: fast", f"dataagent: {invalid}")},
+            )
+            assert result.status_code == 422
+
+
+async def test_compiled_model_choice_is_rejected_at_admission(tmp_path, monkeypatch):
+    from test_multi_agent_api import MODELS, config, host, message
+
+    monkeypatch.setenv("TEST_MODEL_KEY", "local-test")
+    home = tmp_path / "home"
+    # Declarative compiled fixture echoes without contacting an LLM.
+    package = home / "plugins" / "worker"
+    package.mkdir(parents=True)
+    (package / ".plugin.yaml").write_text("id: worker\nsubagents: [worker.yaml]\n")
+    (package / "worker.yaml").write_text(
+        "kind: compiled\nname: worker\ndescription: Offline workflow\nentrypoint: worker.py:build\n"
+    )
+    (package / "worker.py").write_text(
+        "from langchain_core.messages import AIMessage\n"
+        "from langgraph.graph import END, START, MessagesState, StateGraph\n"
+        "def build(params, services):\n"
+        "    graph = StateGraph(MessagesState)\n"
+        "    graph.add_node('answer', lambda state: {'messages': [AIMessage(content='ok')]})\n"
+        "    graph.add_edge(START, 'answer')\n"
+        "    graph.add_edge('answer', END)\n"
+        "    return graph.compile()\n"
+    )
+    yaml = config(
+        "fixed",
+        dataagent={"entry": "worker"},
+        plugins={"enabled": ["worker"]},
+        models={**MODELS, "secondary": {**MODELS["primary"], "name": "other"}},
+    )
+    async with host(home) as client:
+        models = (await client.post("/api/v1/runtime/resolve-models", json={"yaml": yaml})).json()[
+            "data"
+        ]
+        assert models["modelSelectable"] is False
+        created = await client.post(
+            "/api/v1/agents", content=yaml, headers={"Content-Type": "application/yaml"}
+        )
+        assert created.status_code == 201, created.text
+        headers = {"X-Agent-Id": "fixed"}
+        rejected = await client.post(
+            "/api/v1/runs", json={**message("one"), "modelAlias": "secondary"}, headers=headers
+        )
+        assert rejected.status_code == 409
+        assert "does not support changing" in rejected.text
+        accepted = await client.post("/api/v1/runs", json=message("one"), headers=headers)
+        assert sse(accepted)[-1]["type"] == "RUN_FINISHED", accepted.text

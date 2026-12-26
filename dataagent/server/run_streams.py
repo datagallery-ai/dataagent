@@ -10,6 +10,8 @@ import json
 import logging
 from collections import deque
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import anyio
 from fastapi import HTTPException
@@ -19,6 +21,36 @@ MAX_EVENTS = 10000
 MAX_REPLAY_BYTES = 32 * 1024 * 1024
 MAX_FINISHED_RUNS = 256
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _Terminal:
+    status: str = "interrupted"
+    frame: tuple[int, str, int] | None = None
+    checkpoint: str | None = None
+    error_code: str | None = None
+
+
+def _terminal_status(data):
+    for line in data.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if not line.startswith("data:"):
+            continue
+        event = json.loads(line[5:])
+        if event.get("subagentRunId"):
+            continue
+        if event["type"] == "RUN_FINISHED":
+            return (event.get("metadata") or {}).get("status", "completed"), None
+        if event["type"] == "RUN_ERROR":
+            code = event.get("code")
+            return ("cancelled" if code == "CANCELLED" else "error"), code
+    return None
+
+
+def _replay_error(code, message):
+    return "data: " + json.dumps({"type": "RUN_ERROR", "code": code, "message": message}) + "\n\n"
+
+
+_EXPIRED = "Event window expired; reload the session snapshot"
 
 
 class RunStreams:
@@ -43,7 +75,8 @@ class RunStreams:
     async def open(self):
         db = self.sessions.db
         await db.execute(
-            "CREATE TABLE IF NOT EXISTS browser_runs (id TEXT PRIMARY KEY, owner TEXT, agent TEXT, thread TEXT, digest TEXT, status TEXT)"
+            "CREATE TABLE IF NOT EXISTS browser_runs (id TEXT PRIMARY KEY, owner TEXT, agent TEXT, "
+            "thread TEXT, digest TEXT, status TEXT, last_event_seq INTEGER NOT NULL DEFAULT 0)"
         )
         await db.execute(
             "CREATE TABLE IF NOT EXISTS browser_events (run TEXT, seq INTEGER, data TEXT, PRIMARY KEY(run,seq))"
@@ -51,6 +84,16 @@ class RunStreams:
         await db.execute(
             "CREATE TABLE IF NOT EXISTS browser_completions (seq INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT UNIQUE)"
         )
+        async with db.execute("PRAGMA table_info(browser_runs)") as rows:
+            columns = {row[1] for row in await rows.fetchall()}
+        if "last_event_seq" not in columns:
+            await db.execute(
+                "ALTER TABLE browser_runs ADD COLUMN last_event_seq INTEGER NOT NULL DEFAULT 0"
+            )
+            await db.execute(
+                "UPDATE browser_runs SET last_event_seq=COALESCE("
+                "(SELECT MAX(seq) FROM browser_events WHERE run=browser_runs.id), 0)"
+            )
         await db.execute("UPDATE browser_runs SET status='interrupted' WHERE status='running'")
         await db.execute(
             "INSERT OR IGNORE INTO browser_completions(run) SELECT id FROM browser_runs WHERE status!='running' ORDER BY rowid"
@@ -74,31 +117,66 @@ class RunStreams:
             raise HTTPException(404, "Run not found")
         # A failed producer is never reported as running even if storage is
         # still unavailable. Polling also retries persistence after recovery.
-        if run in self._unpersisted:
-            row["status"] = self._unpersisted[run]
+        terminal = self._unpersisted.get(run)
+        if terminal is not None and row["status"] == "running":
             try:
-                await self.persist_terminal(run, row["status"])
+                await self._commit_terminal(run, terminal)
             except Exception:
-                pass  # The producer logged the failure; retain the terminal state.
+                row["status"] = "interrupted"
+            else:
+                row["status"] = terminal.status
+                if terminal.frame is not None:
+                    row["last_event_seq"] = terminal.frame[0]
+        elif terminal is not None:
+            self._unpersisted.pop(run, None)
         return row
 
     async def persist_terminal(self, run, status):
+        await self._commit_terminal(run, _Terminal(status))
+
+    async def _write_frame(self, db, run, frame):
+        seq, data, through = frame
+        await db.execute("INSERT INTO browser_events VALUES (?,?,?)", (run, seq, data))
+        await db.execute("DELETE FROM browser_events WHERE run=? AND seq<=?", (run, through))
+        await db.execute("UPDATE browser_runs SET last_event_seq=? WHERE id=?", (seq, run))
+
+    async def _commit_terminal(self, run, terminal):
+        status = terminal.status
         async with self.sessions.transaction() as db:
-            await db.execute("UPDATE browser_runs SET status=? WHERE id=?", (status, run))
-            # Cleanup may itself have failed. Repair only this turn, never a
-            # newer run or an already-settled checkpoint/status.
-            await db.execute(
-                "UPDATE sessions SET status=? WHERE status='running' AND last_run_id=? "
-                "AND (user_id,thread_id) IN "
-                "(SELECT owner,thread FROM browser_runs WHERE id=?)",
-                (status, run, run),
+            updated = await db.execute(
+                "UPDATE browser_runs SET status=? WHERE id=? AND status='running'", (status, run)
             )
-            await db.execute("INSERT OR IGNORE INTO browser_completions(run) VALUES(?)", (run,))
-            await db.execute(
-                "DELETE FROM browser_events WHERE run IN (SELECT run FROM browser_completions "
-                "ORDER BY seq DESC LIMIT -1 OFFSET ?)",
-                (MAX_FINISHED_RUNS,),
-            )
+            if updated.rowcount:
+                if terminal.frame is not None:
+                    await self._write_frame(db, run, terminal.frame)
+                else:
+                    await db.execute(
+                        "UPDATE browser_runs SET last_event_seq=MAX(last_event_seq, COALESCE("
+                        "(SELECT MAX(seq) FROM browser_events WHERE run=?),0)) WHERE id=?",
+                        (run, run),
+                    )
+                # The run and session have different cancellation enums. Only
+                # settle this run, even when a failed write is retried later.
+                await db.execute(
+                    "UPDATE sessions SET status=?, updated_at=?, "
+                    "last_checkpoint_id=COALESCE(?,last_checkpoint_id), last_error_code=? "
+                    "WHERE status='running' AND last_run_id=? AND (user_id,thread_id) IN "
+                    "(SELECT owner,thread FROM browser_runs WHERE id=?)",
+                    (
+                        "interrupted" if status == "cancelled" else status,
+                        datetime.now(UTC).isoformat(),
+                        terminal.checkpoint,
+                        "CANCELLED" if status == "cancelled" else terminal.error_code,
+                        run,
+                        run,
+                    ),
+                )
+                await db.execute("INSERT OR IGNORE INTO browser_completions(run) VALUES(?)", (run,))
+                await db.execute(
+                    "DELETE FROM browser_events WHERE run IN (SELECT run FROM browser_completions "
+                    "ORDER BY seq DESC LIMIT -1 OFFSET ?)",
+                    (MAX_FINISHED_RUNS,),
+                )
         self._unpersisted.pop(run, None)
 
     @staticmethod
@@ -112,14 +190,14 @@ class RunStreams:
     async def register(self, body, owner, agent):
         async with self.sessions.transaction():
             await self.sessions.db.execute(
-                "INSERT INTO browser_runs VALUES (?,?,?,?,?,?)",
+                "INSERT INTO browser_runs(id,owner,agent,thread,digest,status) VALUES (?,?,?,?,?,?)",
                 (body.run_id, owner, agent or "", body.thread_id, self.digest(body), "running"),
             )
 
-    async def start(self, body, owner, agent, events, release, *, registered=False):
+    async def start(self, body, owner, agent, events, release, *, registered=False, turn=None):
         if not registered:
             await self.register(body, owner, agent)
-        task = asyncio.create_task(self.produce(body.run_id, events, release))
+        task = asyncio.create_task(self.produce(body.run_id, events, release, turn=turn))
         self.tasks.add(task)
         task.add_done_callback(self.finished)
 
@@ -128,9 +206,10 @@ class RunStreams:
         if not task.cancelled() and task.exception():
             logger.error("Background run producer failed", exc_info=task.exception())
 
-    async def produce(self, run, events, release):
+    async def produce(self, run, events, release, *, turn=None):
         seq = 0
-        status = "interrupted"
+        terminal = None
+        committed = False
         sizes = deque()
         total = 0
         try:
@@ -142,25 +221,18 @@ class RunStreams:
                 while len(sizes) > 1 and (len(sizes) > MAX_EVENTS or total > MAX_REPLAY_BYTES):
                     _, expired = sizes.popleft()
                     total -= expired
-                async with self.sessions.transaction():
-                    await self.sessions.db.execute(
-                        "INSERT INTO browser_events VALUES (?,?,?)", (run, seq, data)
+                frame = (seq, data, sizes[0][0] - 1)
+                result = _terminal_status(data)
+                if result is not None:
+                    status, error_code = result
+                    terminal = _Terminal(
+                        status, frame, getattr(turn, "checkpoint_id", None), error_code
                     )
-                    await self.sessions.db.execute(
-                        "DELETE FROM browser_events WHERE run=? AND seq<=?", (run, sizes[0][0] - 1)
-                    )
-                for line in data.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-                    if line.startswith("data:"):
-                        event = json.loads(line[5:])
-                        if not event.get("subagentRunId") and event.get("type") in (
-                            "RUN_FINISHED",
-                            "RUN_ERROR",
-                        ):
-                            status = (
-                                event.get("metadata", {}).get("status", "completed")
-                                if event["type"] == "RUN_FINISHED"
-                                else ("cancelled" if event.get("code") == "CANCELLED" else "error")
-                            )
+                    await self._commit_terminal(run, terminal)
+                    committed = True
+                    break
+                async with self.sessions.transaction() as db:
+                    await self._write_frame(db, run, frame)
         finally:
             # Neither closing the generator nor releasing its session may skip
             # terminalization. Shield cleanup from a disconnected/shutting-down
@@ -170,29 +242,36 @@ class RunStreams:
                     try:
                         await events.aclose()
                     finally:
-                        await release()
+                        if not committed:
+                            terminal = terminal or _Terminal(
+                                checkpoint=getattr(turn, "checkpoint_id", None),
+                                error_code=getattr(turn, "error_code", None),
+                            )
+                            self._unpersisted[run] = terminal
+                            try:
+                                await self._commit_terminal(run, terminal)
+                            except Exception:
+                                logger.exception(
+                                    "Could not persist terminal run status; retained in memory"
+                                )
                 finally:
-                    self._unpersisted[run] = status
-                    try:
-                        await self.persist_terminal(run, status)
-                    except Exception:
-                        logger.exception(
-                            "Could not persist terminal run status; retained in memory"
-                        )
+                    await release()
 
     async def response(self, run, owner, agent, after=0):
         row = await self.row(run, owner, agent)
         if row is None:
             raise HTTPException(404, "Run not found")
-        [(first, last)] = await self.sessions.committed_rows(
-            "SELECT MIN(seq),MAX(seq) FROM browser_events WHERE run=?", (run,)
+        [(first, last, last_written, status)] = await self.sessions.committed_rows(
+            "SELECT MIN(e.seq),MAX(e.seq),r.last_event_seq,r.status "
+            "FROM browser_runs r LEFT JOIN browser_events e ON e.run=r.id WHERE r.id=?",
+            (run,),
         )
-        if (first and after < first - 1) or (
-            first is None and row["status"] not in ("running", "interrupted")
-        ):
-            raise HTTPException(410, "Event window expired; reload the session snapshot")
-        if after > (last or 0):
+        if after > max(last_written, last or 0):
             raise HTTPException(409, "Event cursor is ahead of this run")
+        if (first is not None and after < first - 1) or (
+            first is None and (last_written or status not in ("running", "interrupted"))
+        ):
+            raise HTTPException(410, _EXPIRED)
 
         async def subscribe():
             cursor = after
@@ -203,43 +282,24 @@ class RunStreams:
                 )
                 for seq, data in rows:
                     if seq != cursor + 1:
-                        yield (
-                            "data: "
-                            + json.dumps(
-                                {
-                                    "type": "RUN_ERROR",
-                                    "code": "EVENT_WINDOW_EXPIRED",
-                                    "message": "Reload the session snapshot",
-                                }
-                            )
-                            + "\n\n"
-                        )
+                        yield _replay_error("EVENT_WINDOW_EXPIRED", _EXPIRED)
                         return
                     cursor = seq
                     yield f"id: {seq}\n{data}"
                 row = await self.row(run, owner, agent)
                 if not rows and row["status"] != "running":
-                    # The terminal event and status are committed in order, but
-                    # this poll can read the event table just before that commit
-                    # and the status just after it. Re-read once after observing
-                    # the terminal status so the final event is not skipped.
+                    # The two reads can straddle the terminal transaction.
                     terminal_rows = await self.sessions.committed_rows(
                         "SELECT seq,data FROM browser_events WHERE run=? AND seq>? ORDER BY seq LIMIT 128",
                         (run, cursor),
                     )
                     if terminal_rows:
                         continue
-                    if row["status"] == "interrupted":
-                        yield (
-                            "data: "
-                            + json.dumps(
-                                {
-                                    "type": "RUN_ERROR",
-                                    "code": "RUN_INTERRUPTED",
-                                    "message": "Run interrupted; reload the saved conversation",
-                                }
-                            )
-                            + "\n\n"
+                    if cursor < row["last_event_seq"]:
+                        yield _replay_error("EVENT_WINDOW_EXPIRED", _EXPIRED)
+                    elif row["status"] == "interrupted":
+                        yield _replay_error(
+                            "RUN_INTERRUPTED", "Run interrupted; reload the saved conversation"
                         )
                     return
                 if not rows:

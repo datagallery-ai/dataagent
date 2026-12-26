@@ -116,7 +116,7 @@ def model_context_limits(runtime, model=None) -> dict | None:
     settings = runtime.settings.models[runtime.settings.dataagent.model]
     configured = model is None and settings.max_input_tokens is not None
     if model is None:
-        profile = _get_default_model_profile(settings.name)
+        profile = _get_default_model_profile(runtime.public_model_name())
         if configured:
             profile["max_input_tokens"] = settings.max_input_tokens
         model = SimpleNamespace(profile=profile)
