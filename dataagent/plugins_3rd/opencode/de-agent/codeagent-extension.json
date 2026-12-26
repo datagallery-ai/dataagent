@@ -1,0 +1,8 @@
+{
+  "name": "de-agent",
+  "description": "Data engineering agent: metadata recall, NL2SQL, SQL checks and DataOps validation",
+  "version": "0.1.0",
+  "author": {
+    "name": "datagallery"
+  }
+}

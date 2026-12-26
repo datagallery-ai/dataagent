@@ -1,0 +1,190 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.prompt:inject_main_prompt",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Read|Glob|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.history_sql:guard_files",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.scope:guard_read_scope",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.scope:guard_bash",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.files:guard_shell_write",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.hitl:auto_resolve_or_guard_ask_user",
+            "timeout": 120
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.files:guard_insert",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.hitl:guard_caliber_review",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.ir:guard_ir_sql_write",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Task|Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.history_sql:prepare_search",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.history_sql:prepare_nl2sql",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.metadata:prepare_recall",
+            "timeout": 700
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.ir:ensure_ir_ready",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.hitl:guard_ir_question",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.ir:guard_ir_question",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.files:check_ddl",
+            "timeout": 20
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.files:check_insert_syntax",
+            "timeout": 20
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.word_roots:check_word_roots",
+            "timeout": 20
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.validation:remind_plan",
+            "timeout": 20
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.hitl:record_ask_user",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "TaskCreate|TaskUpdate",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.ir:update_ir",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.prompt:budget_notice",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.stop:delivery_gate",
+            "timeout": 20
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.hitl:guard_final_confirmation",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js\" httpx \"${CODEAGENT3_PLUGIN_ROOT}/scripts/run_hook.py\" hooks.ir:guard_ir_stop",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
