@@ -1,0 +1,384 @@
+// de-agent 插件配置全集（示例）。
+//
+// 用法：复制为 config.json 后按需修改。
+// 优先级：环境变量 > config.json > 代码内默认值。
+// 服务地址、账号和凭据用空字符串占位。请在启动 CodeAgent 前设置对应环境变量。
+// 本文件带注释，仅作说明，不会被插件加载；真正的 config.json 必须是纯 JSON。
+// 敏感信息（密码、Authorization）不要写进 config.json，用环境变量注入。
+//
+// Python 解释器：MCP Server 与 Hook 通过 scripts/run_with_python.sh 解析，
+// 顺序为 DE_AGENT_PYTHON > VIRTUAL_ENV/bin/python > <插件根>/.venv/bin/python
+// > python3 > python。推荐先 source venv/bin/activate，或设置：
+//   export DE_AGENT_PYTHON="<虚拟环境目录>/bin/python"
+{
+  "semantic": {
+    // 语义服务地址，插件会自动补全为 <base_url>/api/semantic/v1。
+    // 环境变量：SEMANTIC_BASE_URL
+    "base_url": "",
+
+    // 语义服务认证（可选）。留空表示不携带认证。
+    // 环境变量：SEMANTIC_USERNAME / SEMANTIC_PASSWORD
+    "username": "",
+    "password": "",
+
+    // 单次语义服务调用超时（秒）。
+    // 环境变量：SEMANTIC_TIMEOUT
+    "timeout": 30.0,
+
+    // metadata-recall 前置召回 Hook 的超时（秒），必须小于 hooks.json 中
+    // prepare_recall 的 timeout（当前 700）。
+    // 环境变量：DE_AGENT_RECALL_TIMEOUT
+    "recall_timeout": 30.0,
+
+    // 是否校验 HTTPS 证书。
+    // 环境变量：SEMANTIC_VERIFY_TLS
+    "verify_tls": false
+  },
+
+  // 会话工作目录。留空时使用 <cwd>/de-agent-outputs，并在其下按任务建子目录
+  // （current_task 指向当前任务，task.json 记录任务元数据）。
+  // 填值则是精确目录，不再加任务子目录；M5 评测按题注入。
+  // 环境变量：DE_AGENT_WORKSPACE
+  "workspace": "",
+
+  // 允许访问的数据库白名单，空数组表示不限制。
+  // 环境变量：DE_AGENT_ALLOWED_DATABASES（逗号分隔）
+  "allowed_databases": [],
+
+  "word_roots": {
+    // 领域词根 CSV 路径。相对路径按插件根目录解析；留空表示跳过词根校验。
+    // 仓库不含词典，请通过下方环境变量指定本地 CSV 文件。
+    // 环境变量：DE_AGENT_WORD_ROOTS_CSV
+    "csv_path": "data/full_roots.csv"
+  },
+
+  "data_task_ir": {
+    "refresh_policy": "eager", // 或 on_consume
+    "multi_turn": true,
+    "evidence_ttl_seconds": 86400,
+    "semantic_field_reuse": false,
+    "semantic_check_policy": "warn",
+    "consistency_policy": "warn", // enforce 会定向修复一次并全量复核
+    "failure_policy": "fallback_without_ir", // 或 strict
+    // 是否启用 DataTaskIR。环境变量：DE_AGENT_IR_ENABLED
+    "enabled": true
+  },
+
+  "history_sql": {
+    // 是否启用本地历史 SQL 检索（默认关闭，启用后需准备语料）。
+    // 环境变量：DE_AGENT_HISTORY_SQL_ENABLED
+    "enabled": false,
+
+    // 语料目录。留空使用 ~/.cac/de-agent/history_sql；相对路径按插件根目录解析。
+    // 环境变量：DE_AGENT_HISTORY_SQL_CORPUS
+    "corpus_path": "",
+
+    // 参考语料读取数量。历史检索子代理的精读上限还受指令约束。
+    // 环境变量：DE_AGENT_HISTORY_SQL_MAX_FILES
+    "max_files": 5,
+
+    // 注入 NL2SQL 的 history_sql_reference 最大字符数。
+    // 环境变量：DE_AGENT_HISTORY_SQL_MAX_REFERENCE_CHARS
+    "max_reference_chars": 2000,
+
+    // 下载脚本使用独立的 --page-size 参数，默认 200。
+    // 环境变量：DE_AGENT_HISTORY_SQL_PAGE_SIZE
+    "page_size": 200
+  },
+
+  "dataops": {
+    // 是否启用 DataOps 工具（探查 / 试算 / 数据校验）。
+    // 环境变量：DATAOPS_ENABLED
+    "enabled": true,
+
+    // true 时试算走本地 mock，直接返回 PASS，不连接真实服务。
+    // 环境变量：DATAOPS_MOCK
+    "mock": false,
+
+    // 运行环境。prod 使用 base_url；非 prod 且配置了 integration_url 时优先用它。
+    // 环境变量：DATAOPS_ENV
+    "environment": "prod",
+
+    // 真实 DataOps 服务地址（mock=false 时使用）。
+    // 环境变量：DATAOPS_MCP_URL
+    "base_url": "",
+
+    // 联调环境 DataOps MCP 地址（可选；为空时复用 base_url）。
+    // 环境变量：DATAOPS_INTEGRATION_URL
+    "integration_url": "",
+
+    // 真实 DataOps 服务凭据（mock=false 时使用）。请通过环境变量提供。
+    // 环境变量：DATAOPS_AUTHORIZATION
+    "authorization": "",
+
+    // DataOps 平台执行账号，用于审计与凭据核对。
+    // 环境变量：DATAOPS_EXEC_USER
+    "exec_user": "",
+
+    // 单次 MCP 调用超时（秒）。
+    // 环境变量：DATAOPS_MCP_TIMEOUT
+    "request_timeout_seconds": 300.0,
+
+    // 整轮作业轮询超时（秒）与轮询间隔（毫秒）。
+    // 环境变量：DATAOPS_TIMEOUT_S / DATAOPS_POLL_INTERVAL_MS
+    "timeout_s": 3600,
+    "poll_interval_ms": 30000,
+
+    // 试算临时表 schema / 行数上限 / 分区列 / 分区日期回退天数。
+    // 环境变量：DATAOPS_TEMP_SCHEMA / DATAOPS_TRIAL_ROW_LIMIT /
+    //           DATAOPS_PARTITION_COL / DATAOPS_PARTITION_OFFSET_DAYS
+    "temp_schema": "adhoctemp",
+    "trial_row_limit": 10000,
+    "partition_col": "pt_d",
+    "partition_offset_days": 7,
+
+    // 试算前是否先 DROP 临时表；是否保留临时表用于排查。
+    // 环境变量：DATAOPS_DROP_BEFORE_CREATE / DATAOPS_DISABLE_TEMP_CLEANUP
+    "drop_before_create": true,
+    "disable_temp_cleanup": false,
+
+    // 同一 SQL 对的最大试算次数。
+    // 环境变量：DATAOPS_MAX_ATTEMPTS
+    "max_attempts": 5,
+
+    // 临时表名后缀（可选）。
+    "table_suffix": ""
+  },
+
+  // 试算工具的独立业务配置（与独立数据校验互不继承）。
+  "trial_compute_table": {
+    "enable_thinking": false,
+    "quality_check": {
+      // 是否启用质量校验。
+      "enabled": true,
+
+      // 采样行数；<=0 表示不采样（全量扫描）。
+      // 仅支持 config.json 配置，无环境变量。
+      "sample_size": 10000,
+
+      // 质量校验项，可选 null_rate / single_value_ratio /
+      // outlier_ratio / row_count。
+      // 仅支持 config.json 配置，无环境变量。
+      "checks": ["null_rate", "single_value_ratio", "outlier_ratio", "row_count"],
+
+      // 正确性校验项，可选 pk_duplicate_rate / negative_count。
+      // 仅支持 config.json 配置，无环境变量。
+      "correctness_checks": ["pk_duplicate_rate", "negative_count"],
+
+      // 分区列。
+      "partition_col": "pt_d",
+
+      // 阈值。
+      "thresholds": {
+        "null_rate_threshold": 0.8,
+        "single_value_threshold": 0.95,
+        "outlier_ratio_threshold": 0.0,
+        "row_count_threshold": 1,
+        "pk_duplicate_rate_threshold": 0.0,
+        "negative_count_threshold": 0.0
+      },
+
+      // 覆盖率统计排除字段。
+      "exclude_fields": ["pt_d", "pt", "pt_h", "create_time", "update_time", "modify_time", "id", "uuid", "udid", "guid", "row_key"],
+
+      // 比率类字段：显式清单优先；留空时按字段名模式识别。
+      "ratio_fields": [],
+      "ratio_field_patterns": ["ratio"],
+
+      // 主键列（复合主键写多列）。留空时从 semantic 元数据的主键标记取。
+      "primary_key_columns": [],
+
+      // 计数型字段：显式清单优先；留空时按字段名模式 + 数值类型自动识别。
+      "count_fields": [],
+      "count_field_patterns": ["cnt", "count", "_num", "times", "_times"],
+      "negative_exclude_patterns": ["diff", "delta", "change", "chg"],
+
+      // 流程型校验抽样行数与数值容差。
+      "common_sense_sample_size": 20,
+      "reconcile_sample_size": 3,
+      "relative_tolerance": 0.000001,
+      "absolute_tolerance": 0.000000001,
+
+      // 自修正（由主流程执行，MCP 只提供违规证据与复检）。
+      "self_correct_enabled": true,
+      "self_correct_max_rounds": 3
+    }
+  },
+
+  // 独立数据校验工具的独立业务配置（与试算工具互不继承）。
+  "dataops_validate_data": {
+    "enable_thinking": false,
+    "quality_check": {
+      "enabled": true,
+      "sample_size": 10000,
+      "checks": ["null_rate", "single_value_ratio", "outlier_ratio", "row_count"],
+      "correctness_checks": ["pk_duplicate_rate", "negative_count"],
+      "partition_col": "pt_d",
+      "thresholds": {
+        "null_rate_threshold": 0.8,
+        "single_value_threshold": 0.95,
+        "outlier_ratio_threshold": 0.0,
+        "row_count_threshold": 1,
+        "pk_duplicate_rate_threshold": 0.0,
+        "negative_count_threshold": 0.0
+      },
+      "exclude_fields": ["pt_d", "pt", "pt_h", "create_time", "update_time", "modify_time", "id", "uuid", "udid", "guid", "row_key"],
+      "ratio_fields": [],
+      "ratio_field_patterns": ["ratio"],
+      "primary_key_columns": [],
+      "count_fields": [],
+      "count_field_patterns": ["cnt", "count", "_num", "times", "_times"],
+      "negative_exclude_patterns": ["diff", "delta", "change", "chg"],
+      "common_sense_sample_size": 20,
+      "reconcile_sample_size": 3,
+      "relative_tolerance": 0.000001,
+      "absolute_tolerance": 0.000000001,
+      "self_correct_enabled": true,
+      "self_correct_max_rounds": 3
+    }
+  },
+
+  "sql_checkers": {
+    // check-and-repair-sql 子代理的最大修复轮数。
+    // 环境变量：DE_AGENT_SQL_REPAIR_MAX_ROUNDS
+    "repair_max_rounds": 6,
+
+    // 每个 issue 的最大修复尝试次数（与 .plugin.yaml 对齐）。
+    "repair_attempts": 2,
+
+    // 单轮检查与修复允许的最大模型调用次数。
+    "max_model_calls": 6,
+
+    // 单轮检查与修复的超时（秒）。
+    "timeout_seconds": 600,
+
+    // 静态检查中禁用的规则名。
+    "disabled_rules": [],
+
+    // 静态检查 PASS 后是否继续执行 DataOps 试算阶段。
+    // 环境变量：DE_AGENT_SQL_DATAOPS_VALIDATION
+    "dataops_validation_enabled": true,
+
+    // 子代理是否开启 thinking（模型相关，由主流程/子代理使用）。
+    "enable_thinking": false
+  },
+
+  "quality_gate": {
+    // 交付前是否必须完成 quality-review 并写出 passed=true 的评审结论。
+    // 环境变量：DE_AGENT_QUALITY_GATE_REQUIRED
+    "required": true
+  },
+
+  "delivery": {
+    "dataops_max_attempts": 10,
+    "task_wall_budget_seconds": 0,
+    "forcing_window_seconds": 60,
+    "iteration_window": 2,
+    "max_model_calls": 0, // 宿主提供 model_call_count 且上限大于零时启用
+    // 交付前是否必须完成 DataOps 试算（mock 模式也会记录预算）。
+    // 环境变量：DE_AGENT_DELIVERY_REQUIRE_DATAOPS
+    "require_dataops": true
+  },
+
+  "read_scope": {
+    // 是否限制数据开发会话的读取范围：只允许当前 workspace 与 skills/，
+    // 拒绝插件实现目录和其他 de-agent 会话目录。默认关闭。
+    // 环境变量：DE_AGENT_READ_SCOPE
+    "enabled": false,
+    // 严格模式：除当前 workspace、skills/ 和原生大结果落盘外，拒绝一切路径。
+    // 评测/隔离环境建议开启，避免读取本机其他会话或历史产物。
+    // 环境变量：DE_AGENT_READ_SCOPE_STRICT
+    "strict": false
+  },
+
+  "interaction": {
+    // 非交互模式：true 时 AskUserQuestion 被 Hook 拒绝，模型按保守假设继续，
+    // 并在交付时输出 pending_confirmations。交互式对话保持 false；
+    // 评测/headless（codeagent -p）设为 true。
+    // 环境变量：DE_AGENT_NON_INTERACTIVE
+    "non_interactive": false,
+
+    // 自动代答：true 时 AskUserQuestion 在弹出前被 Hook 拦截，由 CodeAgent
+    // headless 子进程代为回答，答复经 【AUTO_ANSWER】 前缀回灌模型。
+    // 与 non_interactive 正交，二者同时开启时以本开关为准。
+    // 环境变量：DE_AGENT_HITL_AUTO_RESOLVE
+    "auto_resolve": false,
+    // 单次代答超时（秒）。Hook timeout 需大于该值。
+    // 环境变量：DE_AGENT_HITL_AUTO_RESOLVE_TIMEOUT
+    "auto_resolve_timeout_seconds": 90,
+    // 代答模型；空字符串表示继承当前会话默认模型。
+    // 环境变量：DE_AGENT_HITL_AUTO_RESOLVE_MODEL
+    "auto_resolve_model": "",
+    // 代答答复最大长度，超出截断。
+    // 环境变量：DE_AGENT_HITL_AUTO_RESOLVE_MAX_CHARS
+    "auto_resolve_max_reply_chars": 2000,
+    // 缓存 CodeAgent 代答结果，key = question_norm + 原始需求。
+    // 环境变量：DE_AGENT_HITL_AUTO_RESOLVE_CACHE
+    "auto_resolve_cache": true,
+    // 缓存有效期（秒），0 表示不过期。
+    // 环境变量：DE_AGENT_HITL_AUTO_RESOLVE_CACHE_TTL
+    "auto_resolve_cache_ttl_seconds": 604800,
+    // 缓存文件；留空使用 ~/.cac/de-agent/hitl_cache.json。
+    // 环境变量：DE_AGENT_HITL_AUTO_RESOLVE_CACHE_PATH
+    "auto_resolve_cache_path": ""
+  },
+
+  // HITL 强制门禁，对齐旧版 .plugin.yaml 的 hitl 策略。
+  // 非交互模式（interaction.non_interactive=true）下全部跳过。
+  "hitl": {
+    // 总开关。环境变量：DE_AGENT_HITL_ENABLED
+    "enabled": true,
+
+    // 单任务提问总预算。环境变量：DE_AGENT_HITL_BUDGET
+    "budget": 4,
+
+    // 可选 golden SQL 索引（JSON list，元素含 query/name/golden_sql_path），
+    // 供自动代答做内部参考与程序化判定。环境变量：DE_AGENT_HITL_GOLDEN_INDEX
+    "golden_index_path": "",
+
+    // CaliberReview：生成 SQL 前的一次业务口径复核。
+    "caliber_review": {
+      "enabled": false,
+      // 最多允许的提问次数；达到后按 best-effort 继续。
+      "max_fires": 1
+    },
+
+    // IRQuestionGuard：启动 nl2sql / check-and-repair-sql 前的门禁。
+    "ir_question": {
+      "enabled": true,
+      // 提问预算与最大触发次数，取两者较小值。
+      "budget": 8,
+      "max_fires": 2,
+      // 同一 fingerprint / 同一字段的重复提问上限。
+      "max_same_fingerprint_asks": 2,
+      "max_same_field_asks": 2,
+      // 阻塞字段（用于门禁提示；当前 IR 未提供字段值时按整体门禁处理）。
+      "blocking_fields": ["identity", "sources", "time_context", "output_features"],
+      // 需要门禁的子代理后缀。
+      "consumer_tools": ["nl2sql", "check-and-repair-sql"]
+    },
+
+    // HumanFeedbackGuard：交付前的最终确认。
+    "final_confirmation": {
+      "enabled": true,
+      // 预留的附加检查项。当前最终确认使用固定提问。
+      "conditions": []
+    }
+  }
+}
+
+// 运行时状态文件（位于 workspace/state/，由工具显式登记，不做目录扫描）：
+//   artifacts.json   check_sql 登记的 DDL/DML 对、报告路径与 NL2SQL staging
+//   evidence.json    metadata 工具登记的证据文件路径
+//   quality_reviews/<hash>.json  按 DDL/DML 内容哈希保存的评审结论
+//   dataops_budget.json / ir.json  既有状态
+//
+// 说明：以下变量由 CodeAgent 本体读取，不属于插件配置，无法写进 config.json：
+//   CODEAGENT3_PLUGIN_ROOT   CodeAgent 注入的插件根目录
+//   MCP_STDIO_TOOL_TIMEOUT   stdio MCP 单次工具调用超时（毫秒）。真实 DataOps
+//                            试算建议 >= 900000，默认 120000 会截断 Spark 作业
+//   MCP_TOOL_TIMEOUT         MCP 工具调用全局超时（毫秒），建议同上
+//   MCP_TIMEOUT              MCP 服务器启动连接超时（毫秒）
+//
+// 插件配置项 DE_AGENT_NON_INTERACTIVE 对应 interaction.non_interactive，
+// 不再属于 CodeAgent 本体变量。

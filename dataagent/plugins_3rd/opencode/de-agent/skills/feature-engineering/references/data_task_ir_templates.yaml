@@ -1,0 +1,1639 @@
+# DataTaskIR template catalog v1.2.0
+# Six field units: identity, sources, time_context, output_features, pipeline, sequence.
+template_id: data_task_ir
+template_version: 1.2.0
+language: zh-CN
+consistency_contract:
+- 最终输出由 identity.components 主键前缀与 output_features 业务列共同组成；不得因为主键未在 output_features 重复出现而报告漏列或要求双写。
+- 遵循本模板 output_features 对 grain 的约定：用户明确要求不去重时 grain 允许保持 null；不得仅凭 grain=null 就把 identity 已表达的结果主键判为遗漏。常规聚合已明确的分组信息仍需核对。
+- predicate_protocol.operands 按协议用字符串存储；字符串形式的数字不是数据库字段类型证据，没有元数据类型依据时不得仅比较 JSON 字符串/数字形式就判定业务冲突。
+- DataTaskIR 记录语义而不是可执行 SQL。自然语言时间范围必须与 time_context 的窗口、方向、边界语义一致，但不要求它本身是可执行 SQL 或重复计算具体日期常量。
+- 多轮原话按时间排序，最新用户修改或撤销覆盖先前要求；不能同时要求新旧时间窗口、已取消和仍保留的过滤都实现。
+- 按实体分组统计事件行数不要求源表在分组键上唯一；只有用户要求去重实体数时才核对 DISTINCT/去重证据，不为普通 COUNT 强加唯一性或去重。
+- 相等过滤已排除所有其它值，例如 flag=0 已排除 flag=2，不要求再重复添加 flag!=2。元数据已明确的枚举映射不因名称简称再次要求澄清。
+- 复合分类替换可由 calc.intent/description 表达条件与分支来源，不强制额外增加模板没有的可执行表达式槽位；仍须检查语义是否完整。
+- JOIN 关联键（sources.dimensions[].join.conditions）默认不是输出主键；identity / aggregation.grain 应以用户统计主体为准（如应用 ID），不得仅因「用中文名当搜索词」就把 query/app_cn_name 升成主键。
+- aggregation.kind=passthrough 表示透传已有标量/字符串列；不得无证据 invent collect_list/collect_set。仅当用户或工具证据明确要求多行拼序列时才用 list_agg。
+- 源表含小时分区（字段 pt_h，或表名/证据标明小时表如 _hm）时：单小时切片与「当天全部小时聚合」是不同口径，未确认不得默认。已确认单小时 → 过滤与写入须同时带 pt_d+pt_h；已确认全天小时聚合 → 只按 pt_d 过滤/写入天分区，且须在 time_context/rationale 明示「当天全部小时」，禁止无说明地漏写 pt_h。
+contract:
+- 每个 field unit 独立调用模型；只能修改当前 writable_template 中出现的字段。
+- 输出必须是单个 JSON 对象；field_id、value、rationale 必填；unresolved/question 按需。
+- null 表示证据不足，不表示沿用旧值；数组无项时填空数组。
+- 整个字段或任意子字段均允许信息不完备；required 只描述键结构，不要求猜测业务值。缺少的键可由程序补为 null。
+- completion_conditions 仅描述信息齐备状态，不是必须填满的要求；只提取已有证据，不为满足齐备条件而发明口径。
+- 未涉及的操作不新增、不强制追问；只有影响当前任务正确实现的缺失或冲突才写 unresolved/question。
+- 禁止把“通常/默认/建议/prefer”写成已确认口径。
+- 冲突时受影响槽位保持 null/空数组，并写 unresolved，禁止选边。
+- few-shot 只演示协议，禁止复制业务值。
+- 禁止在多个 field unit 中重复填写同一口径；若某信息已有权威位置，其他字段只引用。
+output_contract:
+  field_id: 必填；固定为当前 Field Unit 的 field_id。
+  value: 必填；结构遵循 writable_template。
+  rationale: 必填。
+  unresolved: 可选字符串数组。
+  question: unresolved 非空时必填。
+predicate_protocol:
+  shape_keys:
+  - source_ref
+  - field_ref
+  - operator
+  - operand_type
+  - operands
+  - null_semantics
+  - filter_scope
+  - branch_ref
+  operator_enum:
+  - eq
+  - ne
+  - in
+  - not_in
+  - like
+  - not_like
+  - contains
+  - not_contains
+  - gt
+  - gte
+  - lt
+  - lte
+  - between
+  - is_null
+  - is_not_null
+  - not
+  - null
+  mapping_rules_inherited:
+  - 字符串字面子串匹配用 contains/not_contains，operands 保存原始子串（例如英文点号为 ["."]），不当正则或通配符；SQL 可使用经元数据确认的 INSTR/LOCATE 等函数。SQL LIKE 模式匹配用 like/not_like（例如 ["%.%"]），两者不可混淆。
+  - “非零/不等于零/忽略为零” → operator=ne, operands=["0"]；禁止写成 gt
+  - 字符串类型空值判断（“为空/非空/不为空/过滤空值”且字段为字符串存储）→ 统一用 bicoredata.IsEmpty：判空表达 `bicoredata.IsEmpty(xxx)`；判非空为 operator=not, operands=["bicoredata.IsEmpty(xxx)"]（或经元数据确认的等价写法）。禁止对 STRING 字段用 is_null / is_not_null 或 IS NULL / IS NOT NULL、= '' / <> '' 凑合
+  - 区分存储类型与业务语义：① 语义非字符串但按字符串存储（时间/次数/金额等存 STRING）→ 仍映射 bicoredata.IsEmpty；② 元数据证实为非字符串类型存储 → 不适用 bicoredata.IsEmpty，用 is_null / is_not_null。不得用业务语义代替 schema
+  - operands 一律用字符串保存；between 恰好两个值；is_null/is_not_null 用 []（仅用于非字符串类型存储、且空值仅为 SQL NULL；字符串存储的空值/非空默认走 bicoredata.IsEmpty）
+  required_always:
+  - field_ref
+  - operator
+  optional_fields:
+  - source_ref
+  - operand_type
+  - operands
+  - null_semantics
+  - filter_scope
+  - branch_ref
+  conditional_required:
+  - when: operator 需要常量（eq/ne/in/gt/...）且证据已给出常量
+    require:
+    - operands
+  - when: filter_scope == window_branch 且当前 feature/context 没有可用 window_ref
+    require:
+    - branch_ref
+  - when: filter_scope == window_branch 且已有 window_ref
+    require: []
+    note: branch_ref 可省略，默认等于 window_ref
+  defaults:
+    source_ref:
+      in_sources_facts_or_dimensions: 省略则使用外层 source_ref
+      in_output_features_filters: 省略则尝试 feature.source；仍不明则 null，不编造
+    filter_scope:
+      in_sources_filters: 省略则默认 source_level
+      in_output_features_filters_with_window_ref: 省略则视为该 window_ref 分支过滤（等价 window_branch）
+      in_output_features_filters_without_window_ref: 省略则默认 source_level；无法判定则 null + unresolved
+    branch_ref:
+      when_window_ref_present: 可省略（= window_ref）
+      when_filter_scope_window_branch_without_window_ref: 必填
+      otherwise: null
+    operand_type: 证据不足时保持 null，禁止猜测 string/number
+    null_semantics: 证据不足时保持 null
+    operands: operator 为 is_null/is_not_null 时用 []；其他缺证据时 null 或省略并 unresolved
+  forbidden:
+  - 不得新增 shape_keys 以外的键（additionalProperties=false）
+  - 不得为“填满可选字段”而 invent operand_type / null_semantics / branch_ref
+  - 不得把列级过滤提升写进 sources.facts[].filters（或反向把共享过滤抄进每个 feature）
+fields:
+- field_id: identity
+  title: 特征主键
+  purpose: >
+    定义最终特征记录的逻辑主键（分组键/实体键）。已确认 components 是最终输出的唯一定义处与必选前缀列；
+    不得在 output_features 中再作为业务列重复出现。
+  field_instructions:
+    global_rules:
+    - 只填最终逻辑主键，不得把源表物理主键、去重键、join 键自动当成特征主键。
+    - '【关联键 ≠ 统计主体】sources.dimensions[].join.conditions 中的 fact_field/dim_field 默认只是关联键。除非用户明确要求以该字段作为最终统计主体/输出主键，否则不得写入 identity.components，也不得单独把它当作唯一 aggregation.grain。'
+    - '【匹配方式 ≠ 主键】「用中文名作为搜索词 / query=app_cn_name」只描述 JOIN 匹配方式；当用户说「为各应用 / 每个应用」时，输出主键应是应用实体键（通常 app_id），不是 query 或 app_cn_name。'
+    - 已确认 components 必须作为 INSERT SELECT 前缀列输出；这是主键列在 IR 中的唯一权威位置。
+    - '【禁止双写】identity.components[].field_ref 不得再出现在 output_features 的 measures/extras/features 的 measure_id、field_name，或作为“单独一列指标/维度特征”重复描述（包括把分组键再写成 role=metric/derived）。唯一例外：用户明确要求输出主键别名列时可用 role=key_alias，且 field_name 必须与 field_ref 不同。'
+    - 聚合维度与主键的关系：若某列既是最终记录主键又是聚合分组键，只在 identity 声明；
+      output_features 的 aggregation.grain 可以**引用**同一 field_ref（表示按该键聚合），但不得再把它展开成输出特征列。
+    - identity 只定义输出前缀键。仅当用户**明确要求不要去重**时：不得因 identity 存在而要求 output_features 填写 grain
+      或 sources 填写 dedup。常规聚合任务用户往往不显式说“要聚合/GROUP BY”，有求和/计数/均值等聚合语义时仍可正常填 grain。
+    - 不要为了“用户输出列表里写了 device_id”就把主键抄进 output_features；列表中的主键项由 identity 覆盖。
+    - 冲突且无优先级时 components 置空并 unresolved。
+    subfields:
+      components: 联合键顺序的 field_ref / semantic_role / null_semantics（= 最终输出前缀列清单）
+      uniqueness_scope: final_dataset | within_statistic_period | within_sequence_partition
+    completion_conditions:
+    - 有主键证据时提取 components；null_semantics/uniqueness_scope 无证据时留空，不为确认主键强制补齐这些子字段
+    common_errors:
+    - 因主键未出现在用户输出列表而省略
+    - 把明细行 id 当作用户/设备特征主键
+    - 把主键/分组键同时写进 identity 与 output_features（列重复）
+    - 误以为 grain 引用主键不够、还必须在 features 再出一列同名键
+    - 因 JOIN 用 query=app_cn_name 就把 query/app_cn_name 写成 identity，丢掉应用 ID 主体
+  few_shots:
+  - input: 每个设备一条特征；device_id 不允许为空
+    output:
+      field_id: identity
+      value:
+        components:
+        - field_ref: device_id
+          semantic_role: 设备
+          null_semantics: reject_record
+        uniqueness_scope: final_dataset
+      unresolved: []
+      rationale: 用户要求设备级特征，证据说明 device_id 非空，故为主键。
+  - input: 为各应用开发「用中文名当搜索词时的召回」；维表与召回表按 app_cn_name=query 关联
+    output:
+      field_id: identity
+      value:
+        components:
+        - field_ref: app_id
+          semantic_role: 应用
+          null_semantics: reject_record
+        uniqueness_scope: final_dataset
+      unresolved: []
+      rationale: 统计主体是应用；中文名=query 只是关联方式，不进入 identity。
+  writable_template:
+    field_id: identity
+    value:
+      components:
+      - field_ref: null
+        semantic_role: null
+        null_semantics: null
+      uniqueness_scope: null
+    unresolved: []
+  value_schema:
+    type: object
+    additionalProperties: false
+    required:
+    - components
+    - uniqueness_scope
+    properties:
+      components:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required:
+          - field_ref
+          - semantic_role
+          - null_semantics
+          properties:
+            field_ref:
+              type: string
+              minLength: 1
+            semantic_role:
+              type: string
+              minLength: 1
+            null_semantics:
+              enum:
+              - nulls_equal
+              - nulls_distinct
+              - reject_record
+              - conflict
+              - null
+      uniqueness_scope:
+        enum:
+        - final_dataset
+        - within_statistic_period
+        - within_sequence_partition
+        - null
+- field_id: sources
+  title: 数据源与关联预处理
+  purpose: 定义事实/维度源的共享过滤、派生、去重，以及 JOIN 关系与扇出语义。
+  field_instructions:
+    global_rules:
+    - 只填写对多列共享的预处理与关联；某一输出列私有的过滤/窗口写到 output_features.filters。
+    - filters[] 使用共用 predicate_protocol：保留 0.8.0 谓词键集合，仅 field_ref、operator 必填，其余可选；缺省规则见文件顶部 predicate_protocol.defaults。
+    - 在 facts[i]/dimensions[i] 内写过滤时，谓词可省略 source_ref（默认外层 source_ref）。
+    - '【JOIN 条件不是 identity】join.conditions 只描述关联；关联键不得自动复制到 identity。示例：召回事实表 query JOIN 应用维表 app_cn_name 时，identity 仍应是 app_id（若用户要应用级输出）。'
+    - '【小时分区表】元数据/表名表明源表含 pt_h（或 _hm 小时表）时：须先确认切片口径。① 单小时切片：facts[].filters 写 pt_d eq [\"$date\"] 且 pt_h eq [\"$hour\"]，写入 PARTITION 同时带 pt_d+pt_h。② 当天全部小时再聚合（已确认）：filters 只写 pt_d eq [\"$date\"]、不要写 pt_h，写入 PARTITION 仅 pt_d；须在 rationale 或 time_context.custom_definition 写明「当天全部小时聚合」。未确认前不得静默选①或②。'
+    - 维表关联键不唯一时 cardinality 必须标 one_to_many / many_to_many，不得掩盖扇出。
+    - 事实层 dedup 作用于 JOIN 前事实行；是否先去重再 JOIN 由 pipeline.deduplication_before_join 决定。
+    - 仅当用户明确要求不要去重时：facts/dimensions 的 dedup 必须为 null，禁止 invent 去重键或 record_selection。
+      常规任务有去重证据时仍可按证据填写；不要把本条理解成默认禁止 dedup。
+    - 无维度关联时 dimensions 填空数组。
+    subfields:
+      facts: 事实源列表（source_ref/filters/derived/dedup）
+      dimensions: 维度源列表（source_ref/filters/derived/dedup/join）
+    completion_conditions:
+    - 任务涉及的事实源均已列出；有 JOIN 时 join 条件与 cardinality 明确
+    - 每个共享过滤谓词至少有 field_ref 与 operator；有常量证据时 operands 已填
+    common_errors:
+    - 把列级指标过滤写进 facts.filters，污染其他指标
+    - 有扇出却标 many_to_one
+    - 为填满可选字段而编造 operand_type / null_semantics
+    - 用户要求不要去重却仍填写 facts/dimensions.dedup
+    - 把 join 的 query/app_cn_name 当成输出主键线索写进其它字段的权威主键
+    - 小时表未确认却只写 pt_d；或已确认全天小时却仍写 pt_h；或把「指定小时」默当成当天全部小时
+  few_shots:
+  - input: 事实表 evt 需 event_type=download；维表 dim_cat 按 category_id LEFT JOIN，一类目多行
+    output:
+      field_id: sources
+      value:
+        facts:
+        - source_ref: evt
+          filters:
+          - field_ref: event_type
+            operator: eq
+            operands:
+            - download
+          derived: []
+          dedup: null
+        dimensions:
+        - source_ref: dim_cat
+          filters: []
+          derived: []
+          dedup: null
+          join:
+            fact_source_ref: evt
+            join_type: left
+            conditions:
+            - fact_field: category_id
+              dim_field: category_id
+            cardinality: one_to_many
+            unmatched_fact: keep
+      unresolved: []
+      rationale: 共享下载事件过滤放 facts；谓词只填有证据的键；维表一对多如实记录。
+  - input: 召回表 recall 与应用维表 app_dim 按 query=app_cn_name 关联；维表需非元服务、双框架
+    output:
+      field_id: sources
+      value:
+        facts:
+        - source_ref: recall
+          filters: []
+          derived: []
+          dedup: null
+        dimensions:
+        - source_ref: app_dim
+          filters:
+          - field_ref: is_fa
+            operator: eq
+            operands:
+            - "0"
+          - field_ref: frame_type
+            operator: eq
+            operands:
+            - "0"
+          derived: []
+          dedup: null
+          join:
+            fact_source_ref: recall
+            join_type: inner
+            conditions:
+            - fact_field: query
+              dim_field: app_cn_name
+            cardinality: many_to_one
+            unmatched_fact: drop
+      unresolved: []
+      rationale: JOIN 仅用中文名=搜索词；主键仍由 identity 表达为 app_id，不在此把 query 升成主体。
+  - input: 小时分区事实表 calib_hm（含 pt_d/pt_h）；取任务基准日与指定小时的单小时切片，无维表
+    output:
+      field_id: sources
+      value:
+        facts:
+        - source_ref: calib_hm
+          filters:
+          - field_ref: pt_d
+            operator: eq
+            operands:
+            - "$date"
+          - field_ref: pt_h
+            operator: eq
+            operands:
+            - "$hour"
+          derived: []
+          dedup: null
+        dimensions: []
+      unresolved: []
+      rationale: 源表为小时分区；单小时切片须同时过滤 pt_d 与 pt_h，不能只留天分区。
+  - input: 小时分区事实表 calib_hm；用户已确认把当天全部小时合在一起按日聚合（不要指定小时）
+    output:
+      field_id: sources
+      value:
+        facts:
+        - source_ref: calib_hm
+          filters:
+          - field_ref: pt_d
+            operator: eq
+            operands:
+            - "$date"
+          derived: []
+          dedup: null
+        dimensions: []
+      unresolved: []
+      rationale: 已确认当天全部小时聚合；只过滤 pt_d，不写 pt_h；写入 PARTITION 仅天分区。
+  writable_template:
+    field_id: sources
+    value:
+      facts:
+      - source_ref: null
+        filters: []
+        derived: []
+        dedup: null
+      dimensions: []
+    unresolved: []
+  value_schema:
+    type: object
+    additionalProperties: false
+    required:
+    - facts
+    - dimensions
+    properties:
+      facts:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required:
+          - source_ref
+          - filters
+          - derived
+          - dedup
+          properties:
+            source_ref:
+              type: string
+              minLength: 1
+            filters:
+              type: array
+              items: &id001
+                type: object
+                additionalProperties: false
+                required:
+                - field_ref
+                - operator
+                properties:
+                  source_ref:
+                    type:
+                    - string
+                    - 'null'
+                  field_ref:
+                    type: string
+                    minLength: 1
+                  operator:
+                    enum:
+                    - eq
+                    - ne
+                    - in
+                    - not_in
+                    - like
+                    - not_like
+                    - contains
+                    - not_contains
+                    - gt
+                    - gte
+                    - lt
+                    - lte
+                    - between
+                    - is_null
+                    - is_not_null
+                    - not
+                    - null
+                  operand_type:
+                    enum:
+                    - string
+                    - number
+                    - boolean
+                    - null
+                  operands:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      type: string
+                  null_semantics:
+                    enum:
+                    - nulls_equal
+                    - nulls_distinct
+                    - reject_record
+                    - conflict
+                    - null
+                  filter_scope:
+                    enum:
+                    - source_level
+                    - window_branch
+                    - null
+                  branch_ref:
+                    type:
+                    - string
+                    - 'null'
+            derived:
+              type: array
+            dedup:
+              type:
+              - object
+              - 'null'
+              properties:
+                record_identity:
+                  type: object
+                record_selection:
+                  type: object
+      dimensions:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required:
+          - source_ref
+          - filters
+          - derived
+          - dedup
+          - join
+          properties:
+            source_ref:
+              type: string
+              minLength: 1
+            filters:
+              type: array
+              items: *id001
+            derived:
+              type: array
+            dedup:
+              type:
+              - object
+              - 'null'
+            join:
+              type: object
+              required:
+              - fact_source_ref
+              - join_type
+              - conditions
+              - cardinality
+              properties:
+                fact_source_ref:
+                  type: string
+                join_type:
+                  enum:
+                  - left
+                  - inner
+                  - null
+                conditions:
+                  type: array
+                cardinality:
+                  enum:
+                  - one_to_one
+                  - one_to_many
+                  - many_to_one
+                  - many_to_many
+                  - null
+                unmatched_fact:
+                  enum:
+                  - keep
+                  - drop
+                  - null
+                temporal_validity:
+                  type:
+                  - object
+                  - 'null'
+- field_id: time_context
+  title: 时间上下文
+  purpose: 同时定义输出统计分桶与输入回看窗口，避免二者混写。
+  field_instructions:
+    global_rules:
+    - output_bucket 回答“每条输出属于哪个时间桶”；input_windows 回答“取哪些历史事实”。
+    - “近 N 天”属于 input_windows，禁止写入 output_bucket.grain。
+    - 多窗口任务在 input_windows 中命名各窗口（如 w7d/w30d），供 output_features.window_ref 引用。
+    - 无统计分桶时 output_bucket.grain=none；无回看窗口时 input_windows=[]。
+    - '【小时分区】源表证据含 pt_h / 小时表（如 _hm）时必须处理小时口径：① 单小时切片 → output_bucket.grain=hour、time_field=pt_h，与 sources 中 pt_d+pt_h 一致，写入带双分区；② 当天全部小时再聚合（须已确认）→ output_bucket.grain=day、time_field=pt_d，custom_definition 写明「当天全部小时聚合」，sources 只留 pt_d、不写 pt_h，写入仅天分区；③ 未确认 → unresolved/question 二选一澄清，禁止静默选①或②。'
+    - 小时澄清 question 示例：「源表是小时分区。统计范围是 A) 只取任务指定的那一个小时，还是 B) 把当天全部小时合在一起聚合？」
+    subfields:
+      output_bucket: time_field/grain/timezone/calendar/week_start/custom_definition
+      input_windows: 命名窗口列表（window_id/time_field/anchor/range/boundary）
+    completion_conditions:
+    - 涉及时间时 output_bucket 或 input_windows 至少一侧有证据且二者不混用
+    - 小时源表时：已确认单小时或已确认全天小时聚合；二者未定时必须有 unresolved/question
+    common_errors:
+    - 把近30天写成 grain=day
+    - 多窗口不命名导致 features 无法引用
+    - 小时表未确认却写成 grain=day 且只留 pt_d；或已确认全天小时却仍要求 pt_h
+  few_shots:
+  - input: 按天输出；计算近7天与近30天下载
+    output:
+      field_id: time_context
+      value:
+        output_bucket:
+          time_field: pt_d
+          grain: day
+          timezone: Asia/Shanghai
+          calendar: gregorian
+          week_start: null
+          custom_definition: null
+        input_windows:
+        - window_id: w7d
+          time_field: event_time
+          anchor: current_partition
+          range:
+            type: duration
+            direction: past
+            number: 7
+            unit: day
+            include_anchor_period: true
+          boundary: half_open_right
+        - window_id: w30d
+          time_field: event_time
+          anchor: current_partition
+          range:
+            type: duration
+            direction: past
+            number: 30
+            unit: day
+            include_anchor_period: true
+          boundary: half_open_right
+      unresolved: []
+      rationale: 输出按 pt_d 日桶；两个回看窗口分别命名供特征引用。
+  - input: 小时分区源表；取任务基准日指定小时的单小时快照聚合（非近 N 天回看）
+    output:
+      field_id: time_context
+      value:
+        output_bucket:
+          time_field: pt_h
+          grain: hour
+          timezone: null
+          calendar: null
+          week_start: null
+          custom_definition: 与 sources 中 pt_d='$date' 且 pt_h='$hour' 单小时切片一致
+        input_windows: []
+      unresolved: []
+      rationale: 小时表单小时切片；grain=hour，无回看窗；天+小时过滤落在 sources。
+  - input: 源表含 pt_h，用户未说明取单小时还是当天全部小时
+    output:
+      field_id: time_context
+      value:
+        output_bucket:
+          time_field: null
+          grain: null
+          timezone: null
+          calendar: null
+          week_start: null
+          custom_definition: null
+        input_windows: []
+      unresolved:
+      - 小时分区切片未确认（单小时 vs 当天全部小时）
+      question: 源表是小时分区。统计范围是 A) 只取任务指定的那一个小时，还是 B) 把当天全部小时合在一起聚合？
+      rationale: 证据表明小时表，但原话未给小时切片口径，故留空并澄清，禁止默认全天或默认单小时而不提问。
+  - input: 小时分区源表；用户已确认把当天全部小时合在一起按日输出（不要指定小时）
+    output:
+      field_id: time_context
+      value:
+        output_bucket:
+          time_field: pt_d
+          grain: day
+          timezone: null
+          calendar: null
+          week_start: null
+          custom_definition: 当天全部小时聚合（源为小时表，不按 pt_h 切片；写入仅天分区）
+        input_windows: []
+      unresolved: []
+      rationale: 已确认全天小时口径；grain=day 表示按日桶输出，custom_definition 标明汇入当天全部小时，与 sources 仅 pt_d 过滤一致。
+  writable_template:
+    field_id: time_context
+    value:
+      output_bucket:
+        time_field: null
+        grain: null
+        timezone: null
+        calendar: null
+        week_start: null
+        custom_definition: null
+      input_windows: []
+    unresolved: []
+  value_schema:
+    type: object
+    additionalProperties: false
+    required:
+    - output_bucket
+    - input_windows
+    properties:
+      output_bucket:
+        type: object
+        required:
+        - time_field
+        - grain
+        - timezone
+        - calendar
+        - week_start
+        - custom_definition
+        properties:
+          time_field:
+            type:
+            - string
+            - 'null'
+          grain:
+            enum:
+            - none
+            - hour
+            - day
+            - week
+            - month
+            - quarter
+            - year
+            - custom
+            - null
+          timezone:
+            type:
+            - string
+            - 'null'
+          calendar:
+            type:
+            - string
+            - 'null'
+          week_start:
+            type:
+            - string
+            - 'null'
+          custom_definition:
+            type:
+            - string
+            - 'null'
+      input_windows:
+        type: array
+        items:
+          type: object
+          required:
+          - window_id
+          - time_field
+          - anchor
+          - range
+          - boundary
+          properties:
+            window_id:
+              type: string
+              minLength: 1
+            time_field:
+              type:
+              - string
+              - 'null'
+            anchor:
+              type:
+              - string
+              - 'null'
+            range:
+              type:
+              - object
+              - 'null'
+            boundary:
+              type:
+              - string
+              - 'null'
+- field_id: output_features
+  title: 输出特征目录
+  purpose: >
+    定义除特征主键前缀以外的全部业务/指标输出列口径（最终输出 = identity.components 前缀 + expand(本字段)）。
+    多维交叉（如多窗口×多指标）以 axes+measures 紧凑描述并由代码确定性展开；独立列用 layout=flat 的 features[]，
+    或 cartesian 下的 extras[]。分组键/主键列不属于本字段的输出列清单。
+  field_instructions:
+    global_rules:
+    - layout 二选一权威：cartesian（默认用于窗口×指标等可因子化交叉）或 flat（列彼此独立）。
+    - layout=cartesian 时：只填 axes + measures（+ 可选 overrides/extras）；禁止手写完整交叉列清单。
+    - axes[].values 对 window 轴必须引用 time_context.input_windows.window_id；禁止在 measure 内重复定义窗口。
+    - measures[] 写指标模板一次（calc/aggregation/filters/attach_rank/name_pattern）；**每个 measure 必须对全部轴组合展开**（不可只出轴的子集）。
+    - 判定口诀：该指标是否要对 axes 的每个取值各出一列？是 → measures；否（只出部分窗口/部分轴值，即使与轴有交集）→ extras，并用 window_ref（或等价字段）钉死那一个取值。
+    - 展开列名由 name_pattern 确定性生成（默认 "{measure_id}_{window}"）；render 用同一规则展开供主 Agent 对照。
+      展开列名不是 SQL/DDL 强制约束，下游可按规范另命名，不得因未照抄同名判失败。
+    - 期望业务列数 = ∏|axis.values| × |measures|（每个 measure×轴组合一列）+ |extras|；若 measure.attach_rank 非 null，
+      再为每个轴组合追加 1 个 rank 列（name_pattern 默认 "{measure_id}_{window}_pct"），禁止对跨窗口汇总值打一个分位替代分窗口分位。
+      **上述列数不含 identity 主键前缀**。
+    - overrides 仅用于极少数格子与模板不同；不得用 overrides 穷举笛卡尔积，也不得用 overrides“删掉”不需要的轴组合。
+    - extras[]：不参与笛卡尔积的独立列，包括 (1) 多阶段 Top1/全局比率/key_alias；(2) **只需轴上部分取值的指标**（如 A/B 要 7/14/21，C/D 只要 21 → C/D 进 extras 且 window_ref=w21d，禁止因 w21d∈axes 而把 C/D 放进 measures）。
+    - layout=flat 时：使用 features[] 逐列描述（同旧 features 语义）；axes/measures 必须为空。
+    - calc.intent 语义级，禁止可执行 SQL；aggregation.grain 为该 measure/列的粒度权威（[]=已确认全局聚合；null/未填写本身不确认粒度或是否聚合）。
+    - '【aggregation.kind】可选枚举：passthrough | count | sum | avg | distinct_count | list_agg | expression | null。含义：passthrough=透传源上已有标量/字符串列（可与 GROUP BY 去重共存，禁止 collect_*）；count/sum/avg/distinct_count=常规度量；list_agg=多行拼成序列/列表（collect_list/collect_set/concat 类）；expression=其它表达式。缺省 null 时仍须用 intent 说清语义，但不得默默写成 collect。'
+    - '【透传 vs 拼接】输出「召回结果 / 已有列表字符串列 / 源表已是完整串」且用户未要求拼接/序列/collect 时 → kind=passthrough，calc.intent 写「透传已有召回串，不做多行拼接」。GROUP BY 仅去重保留已有列 ≠ list_agg。仅当用户或工具证据明确要求把多行拼成一条序列时才填 kind=list_agg。'
+    - '【grain 是聚合元数据，不是输出列】aggregation.grain 中的 field_ref 表示 GROUP BY / 聚合维度，可与 identity.components 相同或为其超集；这不意味着要在 measures/extras/features 再生成同名输出列。最终输出列清单仍是 identity 前缀 + expand(本字段业务列)。grain 不得单独写成仅含 JOIN 搜索词键（query/app_cn_name）而丢掉已确认的应用/设备等主体键。'
+    - '【仅当用户明确要求不要去重时，禁止填写 aggregation.grain】（适用范围很窄）用户原话出现“不要去重 / 不去重 / 保留重复行 / 不去重后再算”等时，grain 必须保持 null，且不得因 identity 或“每个应用/设备”而 invent 分组键。此时已确认 grain 易被 nl2sql/质检当成按键折叠（等价去重），与“保留同键多行参与计算”冲突。【默认情况（用户未禁止去重）】多数聚合任务不会显式说“要聚合”；只要有求和/计数/均值/按主体汇总等聚合语义，仍应照常填写 grain，不要因为用户没写“GROUP BY/聚合”就留空 grain。'
+    - '【与 identity 防重复（硬规则）】(1) measures[].measure_id、展开后的 field_name、extras[].field_name、features[].field_name 均不得等于任何已确认的 identity.components[].field_ref；(2) 不得把“分组键/实体键/主键”再写成一条 metric/derived 特征；(3) 仅当用户明确要求主键别名输出列时，可用 role=key_alias，且 field_name ≠ 原 field_ref；(4) 用户输出列表里若同时写了主键与指标，主键归 identity，指标归本字段——不要两侧各写一遍主键；(5) 仅在用户明确禁止去重时：不得把 identity 键抄进 grain；常规聚合不受此条限制。'
+    - 不同 measure 允许不同 grain；禁止用单一全局粒度覆盖。
+    - 列私有过滤放 measure.filters / feature.filters；共享过滤放 sources。
+    - filters 使用 predicate_protocol；有 window 轴时展开列自动绑定对应 window_ref。
+    - based_on/depends_on 在模板层引用 measure_id 或 extras.field_name；展开后映射到具体列名。
+    - TopN 截断写 sequence.truncation，不写本字段。
+    subfields:
+      layout: cartesian | flat
+      axes: 交叉轴（cartesian）
+      measures: 指标模板（cartesian；不含主键/分组键列）
+      overrides: 稀疏格子覆盖（cartesian）
+      extras: 非交叉独立业务列（cartesian；不含主键列）
+      features: 逐列清单（flat；不含主键列）
+    completion_conditions:
+    - cartesian：axes/measures 完整，窗口 id 可解析，name_pattern 可展开且无冲突
+    - flat：features 覆盖全部独立业务输出列（不含 identity 前缀）
+    - 有聚合语义时填写 grain（用户通常不显式说“聚合”）；仅当用户明确要求不要去重时 grain 必须为 null
+    - 展开后的业务列名与 identity.components.field_ref 无交集（key_alias 除外）
+    - 透传类输出已标明 kind=passthrough（或等价 intent）；list_agg 仅在有拼接证据时出现
+    common_errors:
+    - 5×3 交叉却逐列写 15 行 features（重复口径）
+    - 把近 N 天写进 grain
+    - invent SQL 到 calc.intent
+    - 用跨窗口汇总值打一个全局百分位替代分窗口百分位
+    - cartesian 与 flat 混用且两边都填满造成双权威
+    - 部分窗口指标因与 axes 有交集（如只要 w21d，而轴含 w7d/w14d/w21d）被误放进 measures，导致展开列数变成 ∏|axis|×全部指标，与“3×2+2=8”类口径不符；此类必须进 extras
+    - rationale 写对了列数（如 3×2+2=8）但 value 把本应 extras 的指标放进 measures（展开会变成 3×4=12）——以 value 槽位为准，必须纠正到 extras
+    - 把 device_id/user_id 等主键既写入 identity 又写入 measures/extras/features（或 field_name 与 field_ref 同名）
+    - 把 aggregation.grain 中的分组维误当成还要再出一列同名输出特征
+    - 用户明确要求不要去重，却仍填写 grain（因 identity/“每个应用”）误导下游折叠多行；或反过来：常规聚合任务因用户未显式说“聚合”而漏填 grain
+    - 把“仅禁止去重时不填 grain”误用成默认永远不填 grain
+    - 无拼接证据却在 intent/expression 中写 collect_list，或把透传召回串做成 list_agg
+  expansion_spec:
+    description: render/verify 使用的确定性展开（非 LLM）
+    algorithm: "if layout == flat:\n  columns = features\nelse:  # cartesian\n  columns = []\n  for each\
+      \ tuple t in cartesian_product(axes[i].values):\n    binding = {axes[i].axis_id: t[i]}\n    for\
+      \ each measure m in measures:\n      col = apply(m, binding)  # window_ref=binding.window if any\n\
+      \      col.field_name = format(m.name_pattern or \"{measure_id}_{window}\", binding, m)\n      apply\
+      \ matching override patch if any\n      columns.append(col)\n      if m.attach_rank:\n        rank_col\
+      \ = derive_rank_column(col, m.attach_rank)\n        rank_col.field_name = format(m.attach_rank.name_pattern\
+      \ or \"{measure_id}_{window}_pct\", ...)\n        columns.append(rank_col)\n  columns += extras\n\
+      output_columns = identity.components + columns\n"
+  few_shots:
+  - input: 主键 device_id；近7/30天下载次数与付费金额（2×2=4）；均按 device_id 聚合
+    output:
+      field_id: output_features
+      value:
+        layout: cartesian
+        axes:
+        - axis_id: window
+          values:
+          - w7d
+          - w30d
+        measures:
+        - measure_id: download_cnt
+          role: metric
+          output_type: bigint
+          description: 下载次数
+          source: evt.app_id
+          calc:
+            intent: 下载事件行计数
+            "on": app_id
+          aggregation:
+            grain:
+            - device_id
+            count_type: row_count
+            count_entity: record_row
+            distinct_field: null
+            expression_template: null
+          filters: []
+          name_pattern: '{measure_id}_{window}'
+          attach_rank: null
+          ratio: null
+          depends_on: []
+        - measure_id: pay_amt
+          role: metric
+          output_type: decimal(18,2)
+          description: 付费金额
+          source: evt.amount
+          calc:
+            intent: 付费金额求和
+            "on": amount
+          aggregation:
+            grain:
+            - device_id
+            count_type: null
+            count_entity: null
+            distinct_field: null
+            expression_template: null
+          filters: []
+          name_pattern: '{measure_id}_{window}'
+          attach_rank: null
+          ratio: null
+          depends_on: []
+        overrides: []
+        extras: []
+        features: []
+      unresolved: []
+      rationale: 只描述 2 窗口×2 指标模板；展开后 4 列由代码生成，不逐列抄写。
+  - input: 特征 A/B 要近7/14/21天；特征 C/D 只要近21天。共 3×2+2=8 列，均按 device_id 聚合
+    output:
+      field_id: output_features
+      value:
+        layout: cartesian
+        axes:
+        - axis_id: window
+          values:
+          - w7d
+          - w14d
+          - w21d
+        measures:
+        - measure_id: feat_a
+          role: metric
+          output_type: bigint
+          description: 特征A（7/14/21天均需）
+          source: evt.a
+          calc:
+            intent: 特征A计数
+            "on": a
+          aggregation:
+            grain:
+            - device_id
+            count_type: row_count
+            count_entity: record_row
+            distinct_field: null
+            expression_template: null
+          filters: []
+          name_pattern: '{measure_id}_{window}'
+          attach_rank: null
+          ratio: null
+          depends_on: []
+        - measure_id: feat_b
+          role: metric
+          output_type: bigint
+          description: 特征B（7/14/21天均需）
+          source: evt.b
+          calc:
+            intent: 特征B计数
+            "on": b
+          aggregation:
+            grain:
+            - device_id
+            count_type: row_count
+            count_entity: record_row
+            distinct_field: null
+            expression_template: null
+          filters: []
+          name_pattern: '{measure_id}_{window}'
+          attach_rank: null
+          ratio: null
+          depends_on: []
+        overrides: []
+        extras:
+        - field_name: feat_c
+          role: metric
+          output_type: bigint
+          description: 特征C（只要21天）
+          source: evt.c
+          calc:
+            intent: 特征C计数
+            "on": c
+          aggregation:
+            grain:
+            - device_id
+            count_type: row_count
+            count_entity: record_row
+            distinct_field: null
+            expression_template: null
+          filters: []
+          window_ref: w21d
+          ratio: null
+          rank: null
+          depends_on: []
+        - field_name: feat_d
+          role: metric
+          output_type: bigint
+          description: 特征D（只要21天）
+          source: evt.d
+          calc:
+            intent: 特征D计数
+            "on": d
+          aggregation:
+            grain:
+            - device_id
+            count_type: row_count
+            count_entity: record_row
+            distinct_field: null
+            expression_template: null
+          filters: []
+          window_ref: w21d
+          ratio: null
+          rank: null
+          depends_on: []
+        features: []
+      unresolved: []
+      rationale: A/B 对全部窗口轴展开（3×2=6）；C/D 虽与 w21d 相交但只需单窗口，必须进 extras（+2），禁止因交集放进 measures（否则会变成 3×4=12）。
+  - input: 近7/30天下载次数，且各窗口下载次数各打全球 NTILE(100)
+    output:
+      field_id: output_features
+      value:
+        layout: cartesian
+        axes:
+        - axis_id: window
+          values:
+          - w7d
+          - w30d
+        measures:
+        - measure_id: download_cnt
+          role: metric
+          output_type: bigint
+          description: 下载次数
+          source: evt.app_id
+          calc:
+            intent: 下载事件行计数
+            "on": app_id
+          aggregation:
+            grain:
+            - device_id
+            count_type: row_count
+            count_entity: record_row
+            distinct_field: null
+            expression_template: null
+          filters: []
+          name_pattern: '{measure_id}_{window}'
+          attach_rank:
+            rank_type: ntile
+            bucket_count: 100
+            order_direction: desc
+            partition_by: []
+            name_pattern: '{measure_id}_{window}_pct'
+          ratio: null
+          depends_on: []
+        overrides: []
+        extras: []
+        features: []
+      unresolved: []
+      rationale: 模板写一次 download_cnt+attach_rank；展开得 2 度量列+2 百分位列，禁止对 7d+30d 之和打一个分位。
+  - input: user_download_cnt 按 user_id；user_top_category 依赖 user_category_cnt（粒度不同，非窗口交叉）
+    output:
+      field_id: output_features
+      value:
+        layout: flat
+        axes: []
+        measures: []
+        overrides: []
+        extras: []
+        features:
+        - field_name: user_download_cnt
+          role: metric
+          output_type: bigint
+          description: 用户下载次数
+          source: evt.app_id
+          calc:
+            intent: 下载事件行计数
+            "on": app_id
+          aggregation:
+            grain:
+            - user_id
+            count_type: row_count
+            count_entity: record_row
+            distinct_field: null
+            expression_template: null
+          filters: []
+          window_ref: null
+          ratio: null
+          rank: null
+          depends_on: []
+        - field_name: user_category_cnt
+          role: metric
+          output_type: bigint
+          description: 用户各类目下载次数（中间阶段）
+          source: evt.category
+          calc:
+            intent: 按用户+类目计数
+            "on": category
+          aggregation:
+            grain:
+            - user_id
+            - category
+            count_type: row_count
+            count_entity: record_row
+            distinct_field: null
+            expression_template: null
+          filters: []
+          window_ref: null
+          ratio: null
+          rank: null
+          depends_on: []
+        - field_name: user_top_category
+          role: metric
+          output_type: string
+          description: 用户下载量最高的类目
+          source: evt.category
+          calc:
+            intent: 按下载量取Top1类目
+            "on": category
+          aggregation:
+            grain:
+            - user_id
+            count_type: null
+            count_entity: null
+            distinct_field: null
+            expression_template: null
+          filters: []
+          window_ref: null
+          ratio: null
+          rank: null
+          depends_on:
+          - user_category_cnt
+      unresolved: []
+      rationale: 非因子化多阶段关系，用 flat 逐列描述；depends_on 连接阶段。
+  - input: 只要全局销售总额一列
+    output:
+      field_id: output_features
+      value:
+        layout: flat
+        axes: []
+        measures: []
+        overrides: []
+        extras: []
+        features:
+        - field_name: total_amount
+          role: metric
+          output_type: decimal(18,2)
+          description: 销售总额
+          source: orders.amount
+          calc:
+            intent: 销售金额求和
+            "on": amount
+          aggregation:
+            grain: []
+            count_type: null
+            count_entity: null
+            distinct_field: null
+            expression_template: null
+          filters: []
+          window_ref: null
+          ratio: null
+          rank: null
+          depends_on: []
+      unresolved: []
+      rationale: 单列全局聚合，flat + grain=[]。
+  - input: 按应用输出已有召回串字段，不做多行拼接；主键已是 app_id
+    output:
+      field_id: output_features
+      value:
+        layout: flat
+        axes: []
+        measures: []
+        overrides: []
+        extras: []
+        features:
+        - field_name: recalled_apps
+          role: metric
+          output_type: string
+          description: AI Search 召回应用串
+          source: recall.agent_recall_apps
+          calc:
+            intent: 透传已有召回串，不做多行拼接
+            "on": agent_recall_apps
+          aggregation:
+            kind: passthrough
+            grain:
+            - app_id
+            count_type: null
+            count_entity: null
+            distinct_field: null
+            expression_template: null
+          filters: []
+          window_ref: null
+          ratio: null
+          rank: null
+          depends_on: []
+      unresolved: []
+      rationale: 源列已是完整字符串；kind=passthrough，grain 引用应用主体，禁止 collect_list。
+  writable_template:
+    field_id: output_features
+    value:
+      layout: cartesian
+      axes:
+      - axis_id: window
+        values: []
+      measures:
+      - measure_id: null
+        role: null
+        output_type: null
+        description: null
+        source: null
+        calc:
+          intent: null
+          "on": null
+        aggregation:
+          kind: null
+          grain: null
+          count_type: null
+          count_entity: null
+          distinct_field: null
+          expression_template: null
+        filters: []
+        name_pattern: '{measure_id}_{window}'
+        attach_rank: null
+        ratio: null
+        depends_on: []
+      overrides: []
+      extras: []
+      features: []
+    unresolved: []
+  value_schema:
+    type: object
+    additionalProperties: false
+    required:
+    - layout
+    - axes
+    - measures
+    - overrides
+    - extras
+    - features
+    properties:
+      layout:
+        enum:
+        - cartesian
+        - flat
+      axes:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required:
+          - axis_id
+          - values
+          properties:
+            axis_id:
+              type: string
+              minLength: 1
+              description: 如 window；用于 name_pattern 占位符
+            values:
+              type: array
+              items:
+                type: string
+                minLength: 1
+              description: window 轴时必须是 time_context.input_windows.window_id
+      measures:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required:
+          - measure_id
+          - role
+          - output_type
+          - description
+          - source
+          - calc
+          - aggregation
+          - filters
+          - name_pattern
+          - attach_rank
+          - ratio
+          - depends_on
+          properties:
+            measure_id:
+              type: string
+              minLength: 1
+            role:
+              enum:
+              - metric
+              - derived
+              - rank
+              - null
+            output_type:
+              type: string
+              minLength: 1
+            description:
+              type: string
+              minLength: 1
+            source:
+              type:
+              - string
+              - 'null'
+            calc:
+              type: object
+              required:
+              - intent
+              - "on"
+              properties:
+                intent:
+                  type:
+                  - string
+                  - 'null'
+                "on":
+                  type:
+                  - string
+                  - 'null'
+            aggregation:
+              type:
+              - object
+              - 'null'
+              properties:
+                kind:
+                  enum:
+                  - passthrough
+                  - count
+                  - sum
+                  - avg
+                  - distinct_count
+                  - list_agg
+                  - expression
+                  - null
+                grain:
+                  type:
+                  - array
+                  - 'null'
+                  items:
+                    type: string
+                count_type:
+                  enum:
+                  - row_count
+                  - distinct_count
+                  - conditional_count
+                  - null
+                count_entity:
+                  type:
+                  - string
+                  - 'null'
+                distinct_field:
+                  type:
+                  - string
+                  - 'null'
+                expression_template:
+                  type:
+                  - string
+                  - 'null'
+            filters:
+              type: array
+              items: &id002
+                type: object
+                additionalProperties: false
+                required:
+                - field_ref
+                - operator
+                properties:
+                  source_ref:
+                    type:
+                    - string
+                    - 'null'
+                  field_ref:
+                    type: string
+                    minLength: 1
+                  operator:
+                    enum:
+                    - eq
+                    - ne
+                    - in
+                    - not_in
+                    - like
+                    - not_like
+                    - contains
+                    - not_contains
+                    - gt
+                    - gte
+                    - lt
+                    - lte
+                    - between
+                    - is_null
+                    - is_not_null
+                    - not
+                    - null
+                  operand_type:
+                    enum:
+                    - string
+                    - number
+                    - boolean
+                    - null
+                  operands:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      type: string
+                  null_semantics:
+                    enum:
+                    - nulls_equal
+                    - nulls_distinct
+                    - reject_record
+                    - conflict
+                    - null
+                  filter_scope:
+                    enum:
+                    - source_level
+                    - window_branch
+                    - null
+                  branch_ref:
+                    type:
+                    - string
+                    - 'null'
+            name_pattern:
+              type:
+              - string
+              - 'null'
+            attach_rank:
+              type:
+              - object
+              - 'null'
+              properties:
+                rank_type:
+                  enum:
+                  - ntile
+                  - rank
+                  - dense_rank
+                  - row_number
+                  - null
+                bucket_count:
+                  type:
+                  - integer
+                  - 'null'
+                order_direction:
+                  enum:
+                  - asc
+                  - desc
+                  - null
+                partition_by:
+                  type: array
+                  items:
+                    type: string
+                name_pattern:
+                  type:
+                  - string
+                  - 'null'
+            ratio:
+              type:
+              - object
+              - 'null'
+              properties:
+                numerator:
+                  type: string
+                denominator:
+                  type: string
+                precision:
+                  type:
+                  - integer
+                  - 'null'
+            depends_on:
+              type: array
+              items:
+                type: string
+      overrides:
+        type: array
+        description: 稀疏覆盖；binding 匹配轴值，patch 覆盖 measure 字段子集
+        items:
+          type: object
+          additionalProperties: false
+          required:
+          - measure_id
+          - binding
+          - patch
+          properties:
+            measure_id:
+              type: string
+            binding:
+              type: object
+              additionalProperties:
+                type: string
+              description: '如 {window: w30d}'
+            patch:
+              type: object
+      extras:
+        type: array
+        description: 不参与笛卡尔积的独立列（结构同 flat feature）
+        items:
+          type: object
+      features:
+        type: array
+        description: 仅 layout=flat 时使用的逐列清单
+        items:
+          type: object
+          additionalProperties: false
+          required:
+          - field_name
+          - role
+          - output_type
+          - description
+          - source
+          - calc
+          - aggregation
+          - filters
+          - window_ref
+          - ratio
+          - rank
+          - depends_on
+          properties:
+            field_name:
+              type: string
+              minLength: 1
+            role:
+              enum:
+              - key_alias
+              - metric
+              - derived
+              - rank
+              - null
+            output_type:
+              type: string
+              minLength: 1
+            description:
+              type: string
+              minLength: 1
+            source:
+              type:
+              - string
+              - 'null'
+            calc:
+              type: object
+              required:
+              - intent
+              - "on"
+              properties:
+                intent:
+                  type:
+                  - string
+                  - 'null'
+                "on":
+                  type:
+                  - string
+                  - 'null'
+            aggregation:
+              type:
+              - object
+              - 'null'
+              properties:
+                kind:
+                  enum:
+                  - passthrough
+                  - count
+                  - sum
+                  - avg
+                  - distinct_count
+                  - list_agg
+                  - expression
+                  - null
+                grain:
+                  type:
+                  - array
+                  - 'null'
+                  items:
+                    type: string
+                count_type:
+                  enum:
+                  - row_count
+                  - distinct_count
+                  - conditional_count
+                  - null
+                count_entity:
+                  type:
+                  - string
+                  - 'null'
+                distinct_field:
+                  type:
+                  - string
+                  - 'null'
+                expression_template:
+                  type:
+                  - string
+                  - 'null'
+            filters:
+              type: array
+              items: *id002
+            window_ref:
+              type:
+              - string
+              - 'null'
+            ratio:
+              type:
+              - object
+              - 'null'
+            rank:
+              type:
+              - object
+              - 'null'
+            depends_on:
+              type: array
+              items:
+                type: string
+- field_id: pipeline
+  title: 执行管道
+  purpose: 仅描述跨特征共享的操作层级与顺序；不含聚合粒度或计数语义。
+  field_instructions:
+    global_rules:
+    - 禁止在此填写 aggregation_key / group_by / count_semantics / input_grain / stages。
+    - 粒度与计数只在 output_features；本字段只回答“先做什么、作用在哪一层”。
+    - sources 中事实层去重按其作用层级解释；除此之外，不凭默认习惯填写执行顺序。JOIN 扇出必须保留，除非证据明确要求 JOIN 后去重且去重键含扇出维度。
+    - 仅当用户明确要求不要去重时：deduplication_before_join / deduplication_before_aggregation 保持 null，禁止 invent 为 true；
+      有去重证据的常规任务不受此限。
+    - 有 window_rank（role=rank）时，依据已确认的指标依赖确定 operation_order；不能确定先后关系时留空，不默认添加 aggregate。
+    - 无聚合任务时 operation_order 可不含 aggregate。
+    subfields:
+      deduplication_before_join: 事实去重是否在 JOIN 前
+      deduplication_before_aggregation: 聚合是否基于去重后数据
+      operation_order: 有序阶段名列表
+    completion_conditions:
+    - 存在去重或 JOIN 或 rank 时，相关布尔值与 order 明确
+    common_errors:
+    - 把 grain 写回本字段
+    - JOIN 后按事实键折叠扇出
+    - 用户禁止去重仍把 deduplication_before_* 填 true
+  few_shots:
+  - input: 先事实去重，再 LEFT JOIN 维表（保留扇出），再按设备聚合，再 NTILE
+    output:
+      field_id: pipeline
+      value:
+        deduplication_before_join: true
+        deduplication_before_aggregation: true
+        operation_order:
+        - fact_dedup
+        - join
+        - aggregate
+        - window_rank
+      unresolved: []
+      rationale: 扇出需保留故先去重再 JOIN；百分位在聚合后。
+  writable_template:
+    field_id: pipeline
+    value:
+      deduplication_before_join: null
+      deduplication_before_aggregation: null
+      operation_order: []
+    unresolved: []
+  value_schema:
+    type: object
+    additionalProperties: false
+    required:
+    - deduplication_before_join
+    - deduplication_before_aggregation
+    - operation_order
+    properties:
+      deduplication_before_join:
+        type:
+        - boolean
+        - 'null'
+      deduplication_before_aggregation:
+        type:
+        - boolean
+        - 'null'
+      operation_order:
+        type: array
+        items:
+          enum:
+          - fact_filter
+          - fact_dedup
+          - join
+          - aggregate
+          - window_rank
+          - sequence
+- field_id: sequence
+  title: 最终序列后处理
+  purpose: 定义逻辑序列的分区、排序、去重与 TopN；无序列需求时整段 not applicable。
+  field_instructions:
+    global_rules:
+    - 无 TopN/序列去重/序列排序时：partition_fields=[]，其余 null/空，表示不适用。
+    - 序列分区 ≠ 聚合 grain ≠ 窗口 partition_by（rank.partition_by）。
+    - “前 N”用 truncation；行号作为输出列属于 output_features.role=rank，不在此截断。
+    - 按主键压最终一行时用 dedup；identity_ref 优先 identity。
+    subfields: partition_fields / ordering / dedup / truncation / window_partition
+    completion_conditions:
+    - 有 TopN 时 truncation 与 ordering 明确；有序列去重时 dedup 明确
+    common_errors:
+    - 把聚合 grain 写成序列分区
+    - 把 NTILE 写进 truncation
+  few_shots:
+  - input: 每设备保留 weight 最大的 10 个应用
+    output:
+      field_id: sequence
+      value:
+        partition_fields:
+        - device_id
+        null_equality: nulls_distinct
+        ordering:
+        - field_ref: weight
+          direction: desc
+          value_type: number
+          null_rank: last
+        dedup: null
+        truncation:
+          limit_per_partition: 10
+          tie_behavior: retain_all
+        window_partition: null
+      unresolved: []
+      rationale: 设备内按 weight 排序取 Top10。
+  writable_template:
+    field_id: sequence
+    value:
+      partition_fields: []
+      null_equality: null
+      ordering: []
+      dedup: null
+      truncation: null
+      window_partition: null
+    unresolved: []
+  value_schema:
+    type: object
+    additionalProperties: false
+    required:
+    - partition_fields
+    - null_equality
+    - ordering
+    - dedup
+    - truncation
+    - window_partition
+    properties:
+      partition_fields:
+        type: array
+        items:
+          type: string
+      null_equality:
+        enum:
+        - nulls_equal
+        - nulls_distinct
+        - null
+      ordering:
+        type: array
+      dedup:
+        type:
+        - object
+        - 'null'
+      truncation:
+        type:
+        - object
+        - 'null'
+      window_partition:
+        type:
+        - object
+        - 'null'
+        description: 仅当存在与最终序列不同的独立窗口 PARTITION BY 时填写

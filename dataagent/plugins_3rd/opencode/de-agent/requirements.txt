@@ -1,0 +1,10 @@
+# Python >= 3.11；Hook 与 MCP 共用同一环境
+httpx
+pydantic>=2
+sqlglot
+pyyaml
+sqlparse
+loguru
+python-dotenv
+# mcp 2.x 已把 FastMCP 改名为 MCPServer，必须锁 1.x
+mcp<2

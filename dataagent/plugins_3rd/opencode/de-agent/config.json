@@ -1,0 +1,158 @@
+{
+  "semantic": {
+    "base_url": "",
+    "username": "",
+    "password": "",
+    "timeout": 30.0,
+    "recall_timeout": 30.0,
+    "verify_tls": false
+  },
+  "workspace": "",
+  "allowed_databases": [],
+  "word_roots": {
+    "csv_path": "data/full_roots.csv"
+  },
+  "data_task_ir": {
+    "enabled": true
+  },
+  "history_sql": {
+    "enabled": false,
+    "corpus_path": "",
+    "max_files": 5,
+    "max_reference_chars": 2000,
+    "page_size": 200
+  },
+  "dataops": {
+    "enabled": true,
+    "environment": "prod",
+    "mock": false,
+    "base_url": "",
+    "integration_url": "",
+    "authorization": "",
+    "exec_user": "",
+    "request_timeout_seconds": 300.0,
+    "timeout_s": 3600,
+    "poll_interval_ms": 30000,
+    "temp_schema": "adhoctemp",
+    "trial_row_limit": 10000,
+    "partition_col": "pt_d",
+    "partition_offset_days": 7,
+    "drop_before_create": true,
+    "disable_temp_cleanup": false,
+    "max_attempts": 5,
+    "table_suffix": ""
+  },
+  "trial_compute_table": {
+    "enable_thinking": false,
+    "quality_check": {
+      "enabled": true,
+      "checks": ["null_rate", "single_value_ratio", "outlier_ratio", "row_count"],
+      "correctness_checks": ["pk_duplicate_rate", "negative_count"],
+      "sample_size": 10000,
+      "partition_col": "pt_d",
+      "thresholds": {
+        "null_rate_threshold": 0.8,
+        "single_value_threshold": 0.95,
+        "outlier_ratio_threshold": 0.0,
+        "row_count_threshold": 1,
+        "pk_duplicate_rate_threshold": 0.0,
+        "negative_count_threshold": 0.0
+      },
+      "exclude_fields": ["pt_d", "pt", "pt_h", "create_time", "update_time", "modify_time", "id", "uuid", "udid", "guid", "row_key"],
+      "ratio_fields": [],
+      "ratio_field_patterns": ["ratio"],
+      "primary_key_columns": [],
+      "count_fields": [],
+      "count_field_patterns": ["cnt", "count", "_num", "times", "_times"],
+      "negative_exclude_patterns": ["diff", "delta", "change", "chg"],
+      "common_sense_sample_size": 20,
+      "reconcile_sample_size": 3,
+      "relative_tolerance": 0.000001,
+      "absolute_tolerance": 0.000000001,
+      "self_correct_enabled": true,
+      "self_correct_max_rounds": 3
+    }
+  },
+  "dataops_validate_data": {
+    "enable_thinking": false,
+    "quality_check": {
+      "enabled": true,
+      "checks": ["null_rate", "single_value_ratio", "outlier_ratio", "row_count"],
+      "correctness_checks": ["pk_duplicate_rate", "negative_count"],
+      "sample_size": 10000,
+      "partition_col": "pt_d",
+      "thresholds": {
+        "null_rate_threshold": 0.8,
+        "single_value_threshold": 0.95,
+        "outlier_ratio_threshold": 0.0,
+        "row_count_threshold": 1,
+        "pk_duplicate_rate_threshold": 0.0,
+        "negative_count_threshold": 0.0
+      },
+      "exclude_fields": ["pt_d", "pt", "pt_h", "create_time", "update_time", "modify_time", "id", "uuid", "udid", "guid", "row_key"],
+      "ratio_fields": [],
+      "ratio_field_patterns": ["ratio"],
+      "primary_key_columns": [],
+      "count_fields": [],
+      "count_field_patterns": ["cnt", "count", "_num", "times", "_times"],
+      "negative_exclude_patterns": ["diff", "delta", "change", "chg"],
+      "common_sense_sample_size": 20,
+      "reconcile_sample_size": 3,
+      "relative_tolerance": 0.000001,
+      "absolute_tolerance": 0.000000001,
+      "self_correct_enabled": true,
+      "self_correct_max_rounds": 3
+    }
+  },
+  "sql_checkers": {
+    "repair_max_rounds": 6,
+    "repair_attempts": 2,
+    "max_model_calls": 6,
+    "timeout_seconds": 600,
+    "disabled_rules": [],
+    "dataops_validation_enabled": true,
+    "enable_thinking": false
+  },
+  "quality_gate": {
+    "required": true
+  },
+  "delivery": {
+    "require_dataops": true
+  },
+  "read_scope": {
+    "enabled": false,
+    "strict": false
+  },
+  "interaction": {
+    "non_interactive": false,
+    "auto_resolve": false,
+    "auto_resolve_timeout_seconds": 90,
+    "auto_resolve_model": "",
+    "auto_resolve_max_reply_chars": 2000,
+    "auto_resolve_cache": true,
+    "auto_resolve_cache_ttl_seconds": 604800,
+    "auto_resolve_cache_path": ""
+  },
+  "hitl": {
+    "enabled": true,
+    "budget": 4,
+    "golden_index_path": "",
+    "caliber_review": {
+      "enabled": false,
+      "max_fires": 1
+    },
+    "ir_question": {
+      "enabled": true,
+      "budget": 8,
+      "max_fires": 2,
+      "max_same_fingerprint_asks": 2,
+      "max_same_field_asks": 2,
+      "blocking_fields": ["identity", "sources", "time_context", "output_features"],
+      "consumer_tools": ["nl2sql", "check-and-repair-sql"]
+    },
+    "final_confirmation": {
+      "enabled": true,
+      "conditions": []
+    }
+  }
+}

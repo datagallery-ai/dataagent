@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 本地配置与凭据
+.env
+.env.*
+config.local.json
+
+# 运行产物
+outputs/
+reports/
+dist/
+.cache/
+.codecovcli/
+*.log
+
+# 编辑器与系统
+.idea/
+.vscode/
+.DS_Store
+
+# 临时文件
+*.tmp
+*.bak
+
+# 评测数据集：golden / golden_schema 不得进入插件仓库，防止试题泄露
+sql_feature_eval/
+golden/
+golden_schema/
+
+# CodeGraph 本地索引
+.codegraph/
+
+# 本地业务资料
+/skills/readbook/*
+!/skills/readbook/.gitkeep
+/data/full_roots*

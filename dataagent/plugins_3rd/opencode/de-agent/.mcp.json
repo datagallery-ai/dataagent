@@ -1,0 +1,54 @@
+{
+  "mcpServers": {
+    "metadata": {
+      "command": "node",
+      "args": ["${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js", "mcp", "${CODEAGENT3_PLUGIN_ROOT}/servers/metadata_server.py"],
+      "env": {
+        "DE_AGENT_PYTHON": "${DE_AGENT_PYTHON}",
+        "VIRTUAL_ENV": "${VIRTUAL_ENV}",
+        "SEMANTIC_BASE_URL": "${SEMANTIC_BASE_URL}",
+        "SEMANTIC_USERNAME": "${SEMANTIC_USERNAME}",
+        "SEMANTIC_PASSWORD": "${SEMANTIC_PASSWORD}",
+        "SEMANTIC_TIMEOUT": "${SEMANTIC_TIMEOUT}",
+        "SEMANTIC_VERIFY_TLS": "${SEMANTIC_VERIFY_TLS}",
+        "DE_AGENT_WORKSPACE": "${DE_AGENT_WORKSPACE}",
+        "DE_AGENT_ALLOWED_DATABASES": "${DE_AGENT_ALLOWED_DATABASES}"
+      }
+    },
+    "checks": {
+      "command": "node",
+      "args": ["${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js", "mcp", "${CODEAGENT3_PLUGIN_ROOT}/servers/checks_server.py"],
+      "env": {
+        "DE_AGENT_PYTHON": "${DE_AGENT_PYTHON}",
+        "VIRTUAL_ENV": "${VIRTUAL_ENV}",
+        "DE_AGENT_WORKSPACE": "${DE_AGENT_WORKSPACE}",
+        "DE_AGENT_IR_ENABLED": "${DE_AGENT_IR_ENABLED}",
+        "DE_AGENT_WORD_ROOTS_CSV": "${DE_AGENT_WORD_ROOTS_CSV}"
+      }
+    },
+    "dataops": {
+      "command": "node",
+      "args": ["${CODEAGENT3_PLUGIN_ROOT}/scripts/run_with_python.js", "mcp", "${CODEAGENT3_PLUGIN_ROOT}/servers/dataops_server.py"],
+      "env": {
+        "DE_AGENT_PYTHON": "${DE_AGENT_PYTHON}",
+        "VIRTUAL_ENV": "${VIRTUAL_ENV}",
+        "DE_AGENT_WORKSPACE": "${DE_AGENT_WORKSPACE}",
+        "DATAOPS_ENABLED": "${DATAOPS_ENABLED}",
+        "DATAOPS_ENV": "${DATAOPS_ENV}",
+        "DATAOPS_MOCK": "${DATAOPS_MOCK}",
+        "DATAOPS_MCP_URL": "${DATAOPS_MCP_URL}",
+        "DATAOPS_INTEGRATION_URL": "${DATAOPS_INTEGRATION_URL}",
+        "DATAOPS_AUTHORIZATION": "${DATAOPS_AUTHORIZATION}",
+        "DATAOPS_EXEC_USER": "${DATAOPS_EXEC_USER}",
+        "DATAOPS_MCP_TIMEOUT": "${DATAOPS_MCP_TIMEOUT}",
+        "DATAOPS_TEMP_SCHEMA": "${DATAOPS_TEMP_SCHEMA}",
+        "DATAOPS_TRIAL_ROW_LIMIT": "${DATAOPS_TRIAL_ROW_LIMIT}",
+        "DATAOPS_PARTITION_COL": "${DATAOPS_PARTITION_COL}",
+        "DATAOPS_PARTITION_OFFSET_DAYS": "${DATAOPS_PARTITION_OFFSET_DAYS}",
+        "DATAOPS_DROP_BEFORE_CREATE": "${DATAOPS_DROP_BEFORE_CREATE}",
+        "DATAOPS_DISABLE_TEMP_CLEANUP": "${DATAOPS_DISABLE_TEMP_CLEANUP}",
+        "DATAOPS_MAX_ATTEMPTS": "${DATAOPS_MAX_ATTEMPTS}"
+      }
+    }
+  }
+}
