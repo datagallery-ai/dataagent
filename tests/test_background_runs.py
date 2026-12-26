@@ -77,7 +77,7 @@ async def test_real_socket_disconnect_parallel_sessions_resume_and_cancel(runtim
 
     from dataagent.server.app import create_app
 
-    gates = {name: asyncio.Event() for name in ("first", "second", "stop")}
+    gates = {name: asyncio.Event() for name in ("first", "second", "stop", "four", "five", "six", "seven", "eight")}
     calls = []
 
     class WaitingStream(ScriptedModel):
@@ -153,6 +153,11 @@ async def test_real_socket_disconnect_parallel_sessions_resume_and_cancel(runtim
                 # Same POST after disconnection subscribes; it cannot call the model again.
                 again = await client.post("/api/v1/runs", json=bodies["first"])
                 assert terminal(sse(again)) == ["RUN_FINISHED"]
+                assert calls == list(gates)
+                for name in ("four", "five", "six", "seven", "eight"):
+                    gates[name].set()
+                    completed = await client.get(f"/api/v1/runs/{bodies[name]['runId']}/events")
+                    assert terminal(sse(completed)) == ["RUN_FINISHED"]
                 assert calls == list(gates)
                 saved = (await client.get("/api/v1/sessions/first")).json()["data"]["messages"]
                 assert saved[-1]["content"] == "partial first complete"
