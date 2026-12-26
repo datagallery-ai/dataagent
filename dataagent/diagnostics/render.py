@@ -8,10 +8,13 @@ _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _SECRET_FIELD = r"(?:(?:api|access|secret|private)[_-]?key(?:[_-]?id)?|secret[_-]?access[_-]?key|password|passwd|secret|token|authorization|cookie|credentials?|signature)"
 _SECRET_NAME = re.compile(_SECRET_FIELD + r"$", re.IGNORECASE)
+_SECRET_ASSIGNMENT = r"""(\b[A-Za-z0-9_-]{0,64}""" + _SECRET_FIELD + r"""["']?\s*[:=]\s*)"""
 _QUOTED_SECRET = re.compile(
-    r"(\b[A-Za-z0-9_-]{0,64}"
-    + _SECRET_FIELD
-    + r"""["']?\s*[:=]\s*)("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')""",
+    _SECRET_ASSIGNMENT + r"""("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')""",
+    re.IGNORECASE,
+)
+_OPEN_SECRET = re.compile(
+    _SECRET_ASSIGNMENT + r"""(?:"(?:\\.|[^"\\\r\n])*|'(?:\\.|[^'\\\r\n])*)\\?\Z""",
     re.IGNORECASE,
 )
 _PLAIN_SECRET = re.compile(
@@ -97,6 +100,28 @@ def redact_log_text(value: str, secrets: tuple[str, ...] = ()) -> str:
     value = _URL_SECRET.sub(r"\1[REDACTED]", value)
     value = _PLAIN_SECRET.sub(r"\1[REDACTED]", value)
     return value
+
+
+def redact_preview(value: str, secrets: tuple[str, ...], limit: int) -> str:
+    """Bound regex work, checking beyond the cut only for known credentials."""
+    if len(value) <= limit:
+        return redact_log_text(value, secrets)
+
+    # Check at most one credential length on either side. A raw slice could
+    # expose the beginning of a key, especially when earlier redactions shrink it.
+    end = limit
+    for secret in secrets:
+        if not secret:
+            continue
+        start = value.find(secret, max(0, limit - len(secret) + 1), limit + len(secret) - 1)
+        if 0 <= start < end:
+            end = start
+    prefix = value[:end]
+    # A missing closing quote or URL '@' disables the normal full-value patterns.
+    prefix = _OPEN_SECRET.sub(r'\1"[REDACTED]"', prefix)
+    prefix = re.sub(r"(?i)(https?://)[^\s/@]+\Z", r"\1[REDACTED]", prefix)
+    suffix = "[REDACTED]" if end < limit else ""
+    return redact_log_text(prefix, secrets) + suffix + "…[truncated]"
 
 
 def safe_error(error: BaseException, secrets: tuple[str, ...] = ()) -> dict[str, str]:

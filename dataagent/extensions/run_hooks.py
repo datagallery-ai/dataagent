@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from langgraph.runtime import Runtime
 
+from dataagent.extensions.execution_log import log_hook
 from dataagent.extensions.hooks import _validate_handler
 
 
@@ -27,21 +28,22 @@ class RunHook:
         original = deepcopy(value)
         arguments = (deepcopy(value), runtime)
         params = deepcopy(self.params)
-        if inspect.iscoroutinefunction(self.handler):
-            result = await self.handler(*arguments, params=params)
-        else:
-            result = await asyncio.to_thread(self.handler, *arguments, params=params)
-        if result is None:
-            return original
-        if not isinstance(result, Mapping):
-            if inspect.iscoroutine(result):
-                result.close()
-            raise TypeError(f"{self.event} must return a mapping or None")
-        if self.event == "before_run":
-            return {**original, **result}
-        if original.get("error") and not result.get("error"):
-            raise ValueError("after_run cannot replace a failed workflow result with success")
-        return dict(result)
+        with log_hook(self.event, getattr(self.handler, "__name__", type(self.handler).__name__)):
+            if inspect.iscoroutinefunction(self.handler):
+                result = await self.handler(*arguments, params=params)
+            else:
+                result = await asyncio.to_thread(self.handler, *arguments, params=params)
+            if result is None:
+                return original
+            if not isinstance(result, Mapping):
+                if inspect.iscoroutine(result):
+                    result.close()
+                raise TypeError(f"{self.event} must return a mapping or None")
+            if self.event == "before_run":
+                return {**original, **result}
+            if original.get("error") and not result.get("error"):
+                raise ValueError("after_run cannot replace a failed workflow result with success")
+            return dict(result)
 
 
 def compile_run_hooks(entries, loader, context) -> tuple[RunHook, ...]:

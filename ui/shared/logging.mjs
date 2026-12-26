@@ -1,4 +1,4 @@
-import { appendLog, clearLogFiles, logFiles, logLimits } from "./log-files.mjs";
+import { appendLog, boundedLogLine, clearLogFiles, logFiles, logLimits, readSize } from "./log-files.mjs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { format } from "node:util";
@@ -68,6 +68,8 @@ export function createLogger({ file = "backend", component = file, env = process
   }
   const fileThreshold = levels[configuredLevel ?? (file === "backend" ? "INFO" : "DEBUG")];
   const limits = logLimits(file, env, maxBytes, totalMaxBytes);
+  // Minimum Python capture record with level, component, truncation marker and newline.
+  const executionLimit = file === "backend" ? readSize(env, "DATAAGENT_EXECUTION_LOG_MAX_BYTES", 4096, undefined, 79) : undefined;
   let warned = false;
   const write = (level, message, metadata = {}, { persist = true, echo } = {}) => {
     try {
@@ -78,7 +80,11 @@ export function createLogger({ file = "backend", component = file, env = process
         if (persist) process.stderr.write(JSON.stringify(record) + "\n");
         return;
       }
-      const line = formatText(record, file) + "\n";
+      let line = formatText(record, file) + "\n";
+      // Launcher-only credentials can expand to longer placeholders after Python capture.
+      if (executionLimit && (metadata.component ?? component) === "dataagent.execution" && level === "DEBUG") {
+        line = boundedLogLine(line, executionLimit).toString("utf8");
+      }
       echo?.write(line);
       if (!persist || (levels[level.toUpperCase()] ?? levels.INFO) < fileThreshold) return;
       appendLog(dir, file, line, limits);

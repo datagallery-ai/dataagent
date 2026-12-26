@@ -778,10 +778,13 @@ def _otlp_capture_server():
 
 
 @pytest.mark.parametrize("inside_tool", [False, True])
-async def test_cancelled_models_reach_both_sinks_and_keep_tool_filter(tmp_path, inside_tool):
+async def test_cancelled_models_reach_both_sinks_and_keep_tool_filter(
+    tmp_path, inside_tool, caplog
+):
     from langchain_core.runnables import RunnableConfig, RunnableLambda
     from langchain_core.tools import tool
 
+    caplog.set_level("DEBUG", logger="dataagent.execution")
     entered = asyncio.Event()
 
     class WaitingModel(ScriptedModel):
@@ -823,6 +826,25 @@ async def test_cancelled_models_reach_both_sinks_and_keep_tool_filter(tmp_path, 
         with pytest.raises(asyncio.CancelledError):
             await task
         assert_collector_empty(graph)
+        models = [
+            record.execution_event
+            for record in caplog.records
+            if record.name == "dataagent.execution"
+            and record.execution_event["event"].startswith("model.")
+        ]
+        assert [item["event"] for item in models] == [
+            "model.input",
+            "model.output",
+            "model.input",
+            "model.error",
+        ]
+        first, completed, second, interrupted = models
+        assert first["model_call_id"] == completed["model_call_id"] != second["model_call_id"]
+        assert second["model_call_id"] == interrupted["model_call_id"] == str(pending_model.id)
+        if inside_tool:
+            assert interrupted["tool_call_id"] == second["tool_call_id"]
+        assert "interrupted locally" in interrupted["message"]
+        assert int(interrupted["duration_ms"]) >= 0
         (path,) = tmp_path.glob("*.json")
         data = validate_file(path)
         local = [s for s in spans(data) if attributes(s).get("langsmith.span.kind") == "llm"]

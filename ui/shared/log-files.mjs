@@ -5,21 +5,22 @@ import { createHash, randomUUID } from "node:crypto";
 
 const byteUnits = { B: 1, KB: 1000, MB: 1000 ** 2, GB: 1000 ** 3 };
 
+export function readSize(env, key, fallback, override, minimumBytes = 1) {
+  const raw = String(override ?? env[key] ?? fallback).trim();
+  const match = /^(\d+)[ \t]*(B|KB|MB|GB)?$/.exec(raw.toUpperCase());
+  const size = match ? Number(match[1]) * byteUnits[match[2] ?? "B"] : NaN;
+  const minimum = override == null ? minimumBytes : 1;
+  if (!Number.isSafeInteger(size) || size < minimum) {
+    const label = minimum % byteUnits.MB === 0 ? minimum / byteUnits.MB + "MB" : minimum + "B";
+    throw new Error(key + " must be a positive size in bytes, KB, MB or GB (minimum " + label + ")");
+  }
+  return size;
+}
+
 export function logLimits(file, env, maxBytes, totalMaxBytes) {
   const prefix = `DATAAGENT_${file.toUpperCase()}_LOG_`;
-  function read(suffix, override, fallback, minimumMB) {
-    const raw = String(override ?? env[prefix + suffix] ?? fallback).trim();
-    const match = /^(\d+)[ \t]*(B|KB|MB|GB)?$/.exec(raw.toUpperCase());
-    const size = match ? Number(match[1]) * byteUnits[match[2] ?? "B"] : NaN;
-    const minimum = override == null ? minimumMB * byteUnits.MB : 1;
-    if (!Number.isSafeInteger(size) || size < minimum) {
-      const label = override == null ? minimumMB + "MB" : "1B";
-      throw new Error(prefix + suffix + " must be a positive size in bytes, KB, MB or GB (minimum " + label + ")");
-    }
-    return size;
-  }
-  const maximum = read("MAX_BYTES", maxBytes, 5_000_000, 1);
-  const total = read("TOTAL_MAX_BYTES", totalMaxBytes, 20_000_000, 5);
+  const maximum = readSize(env, prefix + "MAX_BYTES", 5_000_000, maxBytes, byteUnits.MB);
+  const total = readSize(env, prefix + "TOTAL_MAX_BYTES", 20_000_000, totalMaxBytes, 5 * byteUnits.MB);
   if (total < maximum) throw new Error(prefix + "TOTAL_MAX_BYTES must be >= " + prefix + "MAX_BYTES");
   return { maximum, total };
 }
@@ -225,7 +226,7 @@ function selectActive(dir, file, length, maximum, total) {
   return { dest, history };
 }
 
-export function appendLog(dir, file, line, { maximum, total }) {
+export function boundedLogLine(line, maximum) {
   let data = Buffer.from(line);
   if (data.length > maximum) {
     const marker = Buffer.from(" [truncated]\n").subarray(-maximum);
@@ -233,6 +234,11 @@ export function appendLog(dir, file, line, { maximum, total }) {
     while (end > 0 && (data[end] & 0xc0) === 0x80) end--;
     data = Buffer.concat([data.subarray(0, end), marker]);
   }
+  return data;
+}
+
+export function appendLog(dir, file, line, { maximum, total }) {
+  const data = boundedLogLine(line, maximum);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
   withWriterLock(dir, writers => {

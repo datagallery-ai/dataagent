@@ -18,6 +18,7 @@ from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
 from dataagent.config.declarations import HookSpec
+from dataagent.extensions.execution_log import log_hook
 from dataagent.extensions.loading import PythonLoader
 
 _STATE_DECORATORS = {
@@ -147,19 +148,21 @@ class _ToolHookAdapter(AgentMiddleware):
         if inspect.iscoroutinefunction(self.handler):
             raise TypeError("Async Hook requires ainvoke/astream, not a synchronous invocation")
         if self.event == "before_tool":
-            updated = self._tool_result(
-                self.handler(request, params=deepcopy(self.params)),
-                request,
-            )
+            with log_hook(self.event, self.entrypoint or self.name, request):
+                updated = self._tool_result(
+                    self.handler(request, params=deepcopy(self.params)),
+                    request,
+                )
             if isinstance(updated, (ToolMessage, Command)):
                 return updated
             request = request if updated is None else updated
         result = handler(request)
         if self.event == "after_tool":
-            updated = self._tool_result(
-                self.handler(request, result, params=deepcopy(self.params)),
-                request,
-            )
+            with log_hook(self.event, self.entrypoint or self.name, request):
+                updated = self._tool_result(
+                    self.handler(request, result, params=deepcopy(self.params)),
+                    request,
+                )
             result = result if updated is None else updated
         return result
 
@@ -169,12 +172,13 @@ class _ToolHookAdapter(AgentMiddleware):
             return await handler(request)
 
         async def call(*args):
-            params = deepcopy(self.params)
-            if inspect.iscoroutinefunction(self.handler):
-                result = await self.handler(*args, params=params)
-            else:
-                result = await asyncio.to_thread(self.handler, *args, params=params)
-            return self._tool_result(result, request)
+            with log_hook(self.event, self.entrypoint or self.name, request):
+                params = deepcopy(self.params)
+                if inspect.iscoroutinefunction(self.handler):
+                    result = await self.handler(*args, params=params)
+                else:
+                    result = await asyncio.to_thread(self.handler, *args, params=params)
+                return self._tool_result(result, request)
 
         if self.event == "before_tool":
             updated = await call(request)
@@ -207,13 +211,15 @@ def compile_hook(
     if inspect.iscoroutinefunction(handler):
 
         async def invoke(state, runtime):
-            result = await handler(state, runtime, params=deepcopy(params))
-            return _state_result(state, result, validate_update)
+            with log_hook(spec.event, spec.entrypoint):
+                result = await handler(state, runtime, params=deepcopy(params))
+                return _state_result(state, result, validate_update)
     else:
 
         def invoke(state, runtime):
-            result = handler(state, runtime, params=deepcopy(params))
-            return _state_result(state, result, validate_update)
+            with log_hook(spec.event, spec.entrypoint):
+                result = handler(state, runtime, params=deepcopy(params))
+                return _state_result(state, result, validate_update)
 
     return _STATE_DECORATORS[spec.event](invoke, name=name)
 

@@ -25,7 +25,8 @@ EXTENSION_DEPENDENCIES = {
     "context_usage": set(),
     "a2a": set(),
     "loop_detection": set(),
-    "tracing": {"trace_exporter"},
+    "execution_log": set(),
+    "tracing": {"trace_exporter", "execution_log"},
     "trace_exporter": set(),
     "trace_records": set(),
     "usage_reporting": set(),
@@ -34,11 +35,11 @@ EXTENSION_DEPENDENCIES = {
     "loading": set(),
     "skills": {"loading"},
     "tools": {"loading"},
-    "hooks": {"loading", "tracing"},
+    "hooks": {"loading", "tracing", "execution_log"},
     "plugin_state": {"loading"},
     "hitl": {"loading", "hitl_answers"},
     "hitl_answers": set(),
-    "run_hooks": {"hooks"},
+    "run_hooks": {"hooks", "execution_log"},
     "subagents": {"loading", "skills", "tools", "hooks", "run_hooks"},
     "compiler": {"loading", "skills", "tools", "subagents", "hooks", "hitl", "plugin_state"},
     "__init__": {"compiler", "loading"},
@@ -47,6 +48,7 @@ EXTENSION_CORE_DEPENDENCIES = {
     "context_usage": set(),
     "a2a": {"config.declarations", "diagnostics.errors"},
     "loop_detection": {"diagnostics.errors"},
+    "execution_log": {"core.backends.utils", "diagnostics.render", "diagnostics.logging"},
     "tracing": {"diagnostics.render", "diagnostics.logging"},
     "trace_exporter": {"diagnostics.render"},
     "trace_records": set(),
@@ -179,6 +181,7 @@ def test_bootstrap_class_ownership_is_explicit():
 
 def test_only_host_adapters_consume_runtime_and_bootstrap_paths():
     rewritten_core = {
+        "execution_log": "dataagent.core.backends.utils",
         "filesystem_backend": "dataagent.core",
         "skills": "dataagent.core",
     }

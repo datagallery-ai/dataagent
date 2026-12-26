@@ -257,3 +257,50 @@ test("file threshold filters all modules independently from captured console out
     }
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test("captured execution previews stay within 4 KiB after launcher redaction", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "dataagent-preview-"));
+  try {
+    const env = {
+      DATAAGENT_HOME: home, DATAAGENT_FILE_LOG_LEVEL: "DEBUG",
+      DATAAGENT_CONSOLE_LOG_LEVEL: "DEBUG", LAUNCHER_TOKEN: "z9q",
+    };
+    const logger = createLogger({ env });
+    let echoed = "";
+    const output = captureOutput(logger, { echo: { write: text => { echoed += text; } } });
+    output.append(JSON.stringify({
+      component: "dataagent.execution", level: "DEBUG", event: "model.input",
+      message: "z9q ".repeat(300) + "中文".repeat(240),
+    }) + "\n");
+    const text = readFileSync(logger.path, "utf8");
+    assert.equal(text, echoed);
+    assert(Buffer.byteLength(text) <= 4096);
+    assert(text.endsWith(" [truncated]\n"));
+    assert(!text.includes("z9q") && !text.includes("\uFFFD"));
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("backend execution line limit accepts size units and only bounds execution DEBUG", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "dataagent-execution-limit-"));
+  try {
+    const env = {
+      DATAAGENT_HOME: home, DATAAGENT_FILE_LOG_LEVEL: "DEBUG",
+      DATAAGENT_EXECUTION_LOG_MAX_BYTES: " 1 kb ",
+    };
+    const logger = createLogger({ env });
+    const output = captureOutput(logger);
+    const message = "中文🌐".repeat(800);
+    for (const component of ["dataagent.execution", "ordinary"]) {
+      output.append(JSON.stringify({ level: "DEBUG", component, message }) + "\n");
+    }
+    const [preview, ordinary] = readFileSync(logger.path, "utf8").trimEnd().split("\n");
+    assert(Buffer.byteLength(preview) < 1000 && Buffer.byteLength(preview) >= 996);
+    assert(preview.endsWith("[truncated]") && !preview.includes("\uFFFD"));
+    assert(ordinary.endsWith(message));
+    assert.doesNotThrow(() => createLogger({ env: { ...env, DATAAGENT_EXECUTION_LOG_MAX_BYTES: "79B" } }));
+    for (const value of ["0", "78B", "-1KB", "1.5MB", "bad"]) {
+      assert.throws(() => createLogger({ env: { ...env, DATAAGENT_EXECUTION_LOG_MAX_BYTES: value } }),
+        /DATAAGENT_EXECUTION_LOG_MAX_BYTES.*minimum 79B/);
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
