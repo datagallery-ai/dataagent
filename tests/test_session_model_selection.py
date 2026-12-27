@@ -4,6 +4,7 @@ from dataclasses import replace
 import pytest
 from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage
+from test_a2a_server import message, rpc, task_of
 from test_api import client_for, query, sse
 from test_api_hitl import enable_hitl, pending_event
 
@@ -33,6 +34,40 @@ async def test_selected_model_is_applied_and_survives_history_read(runtime):
         assert (await client.get("/api/v1/sessions/thread-1")).json()["data"][
             "model"
         ] == "second-model"
+
+
+async def test_a2a_followup_records_default_choices_with_new_turn(runtime, monkeypatch):
+    runtime = choices(runtime)
+    model = ScriptedModel(responses=[AIMessage(content="one"), AIMessage(content="two")])
+    async with client_for(runtime, model) as (client, app):
+        payload = query(modelAlias="other", extensionSelection={"plugins": [], "skills": []})
+        assert sse(await client.post("/api/v1/runs", json=payload))[-1]["type"] == "RUN_FINISHED"
+        url = "/api/v1/sessions/thread-1"
+        first = (await client.get(url)).json()["data"]
+        assert first["model"] == "second-model"
+        sessions = app.state.sessions
+        key = (runtime.paths.user_id, "thread-1")
+        previous = await sessions.choice(*key)
+        assert json.loads(previous["selection"]) == payload["extensionSelection"]
+
+        async def fail_choice(*args):
+            raise RuntimeError("choice write failed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sessions, "save_choice", fail_choice)
+            failed = task_of(await rpc(client, message("not accepted", "thread-1")))
+            assert failed["status"]["state"] == "TASK_STATE_FAILED"
+        assert await sessions.choice(*key) == previous
+        assert (await sessions.get(*key))["last_run_id"] == first["lastRunId"]
+        assert (await sessions.get(*key))["status"] == "completed"
+
+        followup = task_of(await rpc(client, message("follow up", "thread-1")))
+        assert followup["status"]["state"] == "TASK_STATE_COMPLETED"
+        detail = (await client.get(url)).json()["data"]
+        assert detail["lastRunId"] != first["lastRunId"]
+        assert detail["messages"][-1]["content"] == "two"
+        assert detail["model"] == runtime.model_name
+        assert await sessions.choice(*key) == {"model_alias": None, "selection": None}
 
 
 async def test_unknown_model_is_rejected_without_binding_or_session(runtime):
