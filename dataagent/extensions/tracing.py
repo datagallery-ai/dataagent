@@ -13,6 +13,7 @@ from datetime import UTC
 from pathlib import Path
 
 from langchain_core.tracers.langchain import LangChainTracer
+from langgraph.errors import GraphInterrupt
 from langsmith import Client, RunTree
 from langsmith.schemas import LangSmithInfo
 from opentelemetry.sdk.resources import Resource
@@ -304,6 +305,28 @@ class LocalLangChainTracer(LangChainTracer):
                 run.extra["__disabled"] = True
                 return
             parent = self.run_map.get(str(parent.parent_run_id))
+
+    def _mark_human_feedback(self, error, run_id) -> None:
+        if not isinstance(error, GraphInterrupt) or not error.args:
+            return
+        interrupts = error.args[0]
+        if not interrupts or not all(
+            isinstance(item.value, dict)
+            and item.value.get("type") == "human_feedback"
+            and isinstance(item.value.get("message"), str)
+            for item in interrupts
+        ):
+            return
+        if (run := self.run_map.get(str(run_id))) is not None:
+            run.add_metadata({"dataagent_run_status": "waiting_for_input"})
+
+    def on_chain_error(self, error, *, run_id, **kwargs):
+        self._mark_human_feedback(error, run_id)
+        return super().on_chain_error(error, run_id=run_id, **kwargs)
+
+    def on_tool_error(self, error, *, run_id, **kwargs):
+        self._mark_human_feedback(error, run_id)
+        return super().on_tool_error(error, run_id=run_id, **kwargs)
 
     def _end_trace(self, run: RunTree) -> None:
         log_run(run, self.run_map, self.secrets, starting=False)

@@ -44,24 +44,34 @@ function summaryLine(run: TraceRunSummary): string {
   ].join(' · ');
 }
 
+function TraceStatus({ status, success }: {
+  status: TraceRunSummary['status'] | TraceRunDetail['steps'][number]['status'];
+  success: '✓' | '·';
+}) {
+  if (status === 'waiting_for_input') {
+    return <Text color={inkColors.warning}>Waiting for input</Text>;
+  }
+  return (
+    <Text color={status === 'error' ? inkColors.error : inkColors.success}>
+      {status === 'error' ? '✖' : success}
+    </Text>
+  );
+}
+
 function DetailSection({ detail }: { detail: TraceRunDetail }) {
   return (
     <Box flexDirection="column" paddingLeft={2}>
       {detail.steps.map((step, index) => (
         <Box key={index} flexDirection="column" marginTop={index === 0 ? 0 : 1}>
           <Text>
-            <Text color={step.status === 'error' ? inkColors.error : inkColors.success}>
-              {step.status === 'error' ? '✖' : '✓'}
-            </Text>{' '}
+            <TraceStatus status={step.status} success="✓" />{' '}
             <Text bold>{step.kind === 'model' ? 'Model calls' : 'Tool calls'}</Text>
             <Text dimColor> · {formatDuration(step.durationMs)}</Text>
           </Text>
           {step.calls.map((call, callIndex) => (
             <Box key={callIndex} flexDirection="column" paddingLeft={2}>
               <Text wrap="truncate-end">
-                <Text color={call.status === 'error' ? inkColors.error : inkColors.success}>
-                  {call.status === 'error' ? '✖' : '·'}
-                </Text>{' '}
+                <TraceStatus status={call.status} success="·" />{' '}
                 <Text>{call.model ?? call.name ?? '—'}</Text>
                 <Text dimColor>
                   {' '}
@@ -248,9 +258,7 @@ export function RunRecordsView({ columns, rows, list, detail, onCancel }: RunRec
               wrap="truncate-end"
             >
               {prefix}
-              <Text color={run.status === 'error' ? inkColors.error : inkColors.success}>
-                {run.status === 'error' ? '✖' : '✓'}
-              </Text>{' '}
+              <TraceStatus status={run.status} success="✓" />{' '}
               {summaryLine(run)}
               {run.model ? ` · ${run.model}` : ''}
             </Text>

@@ -24,12 +24,37 @@ from dataagent.lowlevel import build_graph
 @pytest.fixture
 def binding_sql(monkeypatch):
     """Capture actual SQLite statements, including registration inside graph assembly."""
-    statements = []
+
+    class BindingStatements(list):
+        def __init__(self):
+            super().__init__()
+            self.connections = []
+
+        def clear(self):
+            super().clear()
+            for statements in self.connections:
+                statements.clear()
+
+        def registration_transactions(self):
+            return sum(
+                statements.count("BEGIN IMMEDIATE")
+                for statements in self.connections
+                if any("INSERT INTO session_bindings" in sql for sql in statements)
+            )
+
+    statements = BindingStatements()
     connect = sqlite3.connect
 
     def traced_connect(*args, **kwargs):
         connection = connect(*args, **kwargs)
-        connection.set_trace_callback(statements.append)
+        per_connection = []
+        statements.connections.append(per_connection)
+
+        def record(sql):
+            statements.append(sql)
+            per_connection.append(sql)
+
+        connection.set_trace_callback(record)
         return connection
 
     monkeypatch.setattr(sqlite3, "connect", traced_connect)
@@ -194,8 +219,10 @@ async def test_rest_assembly_and_turns_register_each_binding_once(runtime, bindi
         for text in ("first", "again"):
             response = await client.post("/api/v1/runs", json=query(text, "task"))
             assert terminal(sse(response)) == ["RUN_FINISHED"]
-        assert binding_sql.count("BEGIN IMMEDIATE") == 1
+        # Session/index/event transactions are distinct from output registration.
+        assert binding_sql.registration_transactions() == 1
         assert sum("INSERT INTO session_bindings" in sql for sql in binding_sql) == 1
+        assert sum("SELECT user_id, thread_id, output_dir FROM" in sql for sql in binding_sql) == 1
 
 
 def test_output_browsing_does_not_require_old_input_directories(runtime, tmp_path):

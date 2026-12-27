@@ -6,6 +6,7 @@ from uuid import uuid4
 from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage
 from test_api import _entry_runtime, client_for, query, sse, terminal
+from test_api_hitl import enable_hitl
 
 from dataagent import find_run_record, list_run_records
 
@@ -533,3 +534,44 @@ async def test_trace_routes_reject_unknown_sessions_and_runs(runtime):
 
         invalid = await client.get("/api/v1/sessions/bad%21id/traces")
         assert invalid.status_code == 400
+
+
+async def test_hitl_trace_records_waiting_and_preserves_usage(runtime, common_plugin):
+    enable_hitl(common_plugin)
+    question = call("request_human_feedback", {"question": "Which ID?"}, "ask")
+    question.usage_metadata = USAGE_ONE
+    model = ScriptedModel(responses=[question])
+    async with client_for(runtime, model) as (client, _):
+        body = query()
+        events = sse(await client.post("/api/v1/runs", json=body))
+        assert events[-1]["metadata"]["status"] == "waiting_for_input"
+        path = "/api/v1/sessions/thread-1/traces"
+        listing = (await client.get(path)).json()["data"]
+        (summary,) = listing["runs"]
+        assert summary["status"] == "waiting_for_input"
+        assert summary["errorMessage"] is None
+        assert summary["usage"]["totalTokens"] == 14
+        detail = (await client.get(f"{path}/{body['runId']}")).json()["data"]
+        assert detail["status"] == "waiting_for_input"
+        model_step, tool_step = detail["steps"]
+        assert model_step["status"] == "ok"
+        (tool,) = tool_step["calls"]
+        assert tool["name"] == "request_human_feedback"
+        for entry in [tool_step, tool]:
+            assert entry["status"] == "waiting_for_input"
+            assert entry["errorMessage"] is None
+            assert entry["durationMs"] >= 0
+
+
+async def test_failed_model_still_has_error_trace(runtime):
+    async with client_for(runtime, ScriptedModel(responses=[])) as (client, _):
+        body = query()
+        events = sse(await client.post("/api/v1/runs", json=body))
+        assert terminal(events) == ["RUN_ERROR"]
+        path = f"/api/v1/sessions/thread-1/traces/{body['runId']}"
+        detail = (await client.get(path)).json()["data"]
+        assert detail["status"] == "error"
+        assert "Scripted model ran out of responses" in detail["errorMessage"]
+        (model_step,) = detail["steps"]
+        assert model_step["status"] == "error"
+        assert model_step["calls"][0]["status"] == "error"

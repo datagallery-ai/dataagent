@@ -137,11 +137,21 @@ def _prepare_layers(
     )
     # Retain only model-referenced values, not the entire process environment. Resolve
     # secondary models on first use without rereading dotenv or changing os.environ.
+    model_name_sources = {
+        alias: fields["name"]
+        for layer in layers
+        for alias, fields in layer.data.get("models", {}).items()
+        if "name" in fields
+    }
     model_environment = MappingProxyType(
         {
             name: environment.values[name]
-            for model in settings.models.values()
-            for value in (model.name, model.base_url, model.api_key.get_secret_value())
+            for alias, model in settings.models.items()
+            for value in (
+                model_name_sources.get(alias, model.name),
+                model.base_url,
+                model.api_key.get_secret_value(),
+            )
             for name in ENV_REFERENCE.findall(value)
             if name in environment.values
         }
@@ -152,6 +162,7 @@ def _prepare_layers(
         report=report,
         extensions=extensions,
         model_environment=model_environment,
+        model_name_sources=MappingProxyType(model_name_sources),
         a2a_auth_token=environment.values.get("DATAAGENT_A2A_AUTH_TOKEN", "").strip() or None,
     )
     return runtime, selected

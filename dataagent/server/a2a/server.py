@@ -138,12 +138,19 @@ class AgentHost:
                 if snapshot.interrupts:
                     raise A2ARejection("This session is waiting for a HITL response", "CONFLICT")
                 graph_input = {"messages": [HumanMessage(content=inputs)]}
-            turn = prepared_turn
-            if turn is not None:
-                await turn.start(
-                    config["metadata"]["dataagent_root_run_id"],
-                    inputs if isinstance(inputs, str) else "HITL response",
-                )
+            if prepared_turn is not None:
+                sessions = prepared_turn.sessions
+                async with sessions.transaction():
+                    await prepared_turn.start(
+                        config["metadata"]["dataagent_root_run_id"],
+                        inputs if isinstance(inputs, str) else "HITL response",
+                    )
+                    # A new A2A question uses the host defaults. Resuming an
+                    # interrupt keeps the choices of the paused turn.
+                    if isinstance(inputs, str):
+                        await sessions.save_choice(user_id, thread_id, None, None)
+                # Only a committed turn may be settled or released on failure.
+                turn = prepared_turn
             if graph.config and "recursion_limit" in graph.config:
                 config["recursion_limit"] = graph.config["recursion_limit"]
             if invocation:

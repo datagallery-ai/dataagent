@@ -14,10 +14,12 @@ from uuid import uuid4
 import aiosqlite
 import anyio
 from fastapi import FastAPI, Header, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
 
 from dataagent.host import (
     AGENT_ID_PATTERN,
     InstanceConfigError,
+    async_sqlite_write_lock,
     multi_agent_state_dir,
     parse_instance_config,
 )
@@ -76,12 +78,20 @@ class ActiveInstance:
         await self.resources.aclose()
 
 
+class LoadInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_config_digest: str | None = Field(
+        default=None, alias="expectedConfigDigest", pattern=r"^[0-9a-f]{64}$"
+    )
+
+
 class Instances:
-    def __init__(self, home, user_id, env_file, db, resources, model):
+    def __init__(self, home, user_id, env_file, db, database, resources, model):
         self.home = home
         self.user_id = user_id
         self.env_file = env_file
         self.db = db
+        self.database = database
         self.resources = resources
         self.model = model
         self.active: dict[str, ActiveInstance] = {}
@@ -103,6 +113,54 @@ class Instances:
     async def describe(self, agent_id):
         record = await self.record(agent_id)
         return self.metadata(agent_id, record[1])
+
+    async def load(self, agent_id, expected_digest=None):
+        """Explicitly reload a persisted instance without creating or rebinding it."""
+        async with self.lock:
+            digest, plugin_id, _ = await self.record(agent_id)
+            if agent_id in self.active:
+                return self.metadata(agent_id, plugin_id)
+            path = self.home / "instances" / agent_id / "config.yaml"
+            try:
+                text = await asyncio.to_thread(path.read_text, encoding="utf-8")
+            except (OSError, UnicodeError):
+                raise HTTPException(409, "Saved instance configuration is unavailable") from None
+            config = await asyncio.to_thread(parse_instance_config, text)
+            legacy = digest is None
+            if legacy:
+                # The caller verifies against its original immutable build, not
+                # against this potentially changed on-disk registration file.
+                if expected_digest is None:
+                    raise HTTPException(
+                        409, "Legacy instance requires a verified configuration fingerprint"
+                    )
+                digest = expected_digest
+            if config.agent_id not in (None, agent_id) or config.digest != digest:
+                raise HTTPException(409, "Saved instance identity does not match registration")
+            runtime = await asyncio.to_thread(
+                config.prepare,
+                agent_id,
+                host_home=self.home,
+                user_id=self.user_id,
+                env_file=self.env_file,
+            )
+            loaded_plugin = runtime.plugin_entry.manifest.id if runtime.plugin_entry else None
+            if loaded_plugin != plugin_id:
+                raise HTTPException(409, "Saved instance entry does not match registration")
+
+            async def activate():
+                if legacy:
+                    async with async_sqlite_write_lock(self.database):
+                        await self.db.execute(
+                            "UPDATE agent_instances SET digest=? WHERE agent_id=? AND digest IS NULL",
+                            (digest, agent_id),
+                        )
+                await self._activate(
+                    runtime, agent_id, digest=digest, plugin_id=plugin_id, body=None
+                )
+
+            await _finish_storage_change(activate())
+            return self.metadata(agent_id, plugin_id)
 
     def metadata(self, agent_id, plugin_id=None):
         return {
@@ -168,12 +226,13 @@ class Instances:
 
     async def _mark_deleted(self, agent_id):
         try:
-            async with self.db.execute(
-                "UPDATE agent_instances SET deleted_at=? WHERE agent_id=? AND deleted_at IS NULL",
-                (datetime.now(UTC).isoformat(), agent_id),
-            ) as cursor:
-                if not cursor.rowcount:
-                    raise HTTPException(404, "Agent instance not found")
+            async with async_sqlite_write_lock(self.database):
+                async with self.db.execute(
+                    "UPDATE agent_instances SET deleted_at=? WHERE agent_id=? AND deleted_at IS NULL",
+                    (datetime.now(UTC).isoformat(), agent_id),
+                ) as cursor:
+                    if not cursor.rowcount:
+                        raise HTTPException(404, "Agent instance not found")
         except (aiosqlite.Error, ValueError):
             raise HTTPException(500, "Could not delete the agent instance") from None
 
@@ -241,10 +300,11 @@ class Instances:
                 )
                 if body is not None:
                     await asyncio.to_thread(_save_config, instance_dir / "config.yaml", body)
-                    await self.db.execute(
-                        "INSERT INTO agent_instances(agent_id, digest, plugin_id) VALUES (?, ?, ?)",
-                        (agent_id, digest, plugin_id),
-                    )
+                    async with async_sqlite_write_lock(self.database):
+                        await self.db.execute(
+                            "INSERT INTO agent_instances(agent_id, digest, plugin_id) VALUES (?, ?, ?)",
+                            (agent_id, digest, plugin_id),
+                        )
                 self.publish(agent_id, agents, candidate.pop_all())
         except BaseException as exc:
             if created:
@@ -273,6 +333,7 @@ async def instance_lifespan(app, home, user_id, env_file, model, *, home_locked=
             path = state_dir / "sessions.sqlite"
             sessions = await resources.enter_async_context(Sessions(path, multi_agent=True))
             db = await resources.enter_async_context(aiosqlite.connect(path, isolation_level=None))
+            await db.execute("PRAGMA busy_timeout=30000")
             await db.execute(
                 "CREATE TABLE IF NOT EXISTS agent_instances "
                 "(agent_id TEXT PRIMARY KEY, digest TEXT, plugin_id TEXT, deleted_at TEXT)"
@@ -283,7 +344,7 @@ async def instance_lifespan(app, home, user_id, env_file, model, *, home_locked=
                 await db.execute("ALTER TABLE agent_instances ADD COLUMN plugin_id TEXT")
             if "deleted_at" not in columns:
                 await db.execute("ALTER TABLE agent_instances ADD COLUMN deleted_at TEXT")
-            instances = Instances(home, user_id, env_file, db, resources, model)
+            instances = Instances(home, user_id, env_file, db, path, resources, model)
             app.state.sessions = sessions
             app.state.instances = instances
             try:
@@ -354,6 +415,17 @@ def register_instance_routes(app: FastAPI):
     @app.get("/api/v1/agents/{agent_id}")
     async def get_agent(agent_id: str):
         return success(await get_instances(app).describe(agent_id))
+
+    @app.post("/api/v1/agents/{agent_id}/load")
+    async def load_agent(agent_id: str, body: LoadInput | None = None):
+        try:
+            return success(
+                await get_instances(app).load(
+                    agent_id, body.expected_config_digest if body else None
+                )
+            )
+        except InstanceConfigError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     @app.delete("/api/v1/agents/{agent_id}", status_code=204)
     async def delete_agent(agent_id: str):

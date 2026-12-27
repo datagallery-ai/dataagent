@@ -5,7 +5,7 @@ import { afterEach, it } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 import { render } from 'ink';
 import { RunRecordsView } from './RunRecordsView.js';
-import type { TraceRunDetail, TraceRunSummary } from '../protocol/session-client.js';
+import { traceDetail, traceSummary, type TraceRunDetail, type TraceRunSummary } from '../protocol/session-client.js';
 
 const RUN: TraceRunSummary = {
   runId: 'run-1',
@@ -175,4 +175,19 @@ it('keeps the ❯ cursor on screen when the selection scrolls past the first pag
   current.stdin.write('\r');
   await until(() => opened.length === 1);
   assert.equal(opened[0], 'run-30');
+});
+
+it('displays a paused run and tool from the saved trace response', async () => {
+  const run = traceSummary.parse({ ...RUN, status: 'waiting_for_input' });
+  const detail = traceDetail.parse({
+    ...run,
+    steps: [{
+      kind: 'tools', status: 'waiting_for_input', durationMs: 20,
+      calls: [{ name: 'request_human_feedback', status: 'waiting_for_input', durationMs: 19 }],
+    }],
+  });
+  const current = view(async () => [run], async () => detail);
+  await until(() => text(current.frames).includes('Waiting for input'));
+  current.stdin.write('\r');
+  await until(() => text(current.frames).includes('Waiting for input request_human_feedback'));
 });

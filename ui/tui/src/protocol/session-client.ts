@@ -48,7 +48,7 @@ export const traceSummary = z.object({
   runId: z.string(),
   nativeRunId: z.string(),
   threadId: z.string(),
-  status: z.enum(["completed", "error"]),
+  status: z.enum(["completed", "error", "waiting_for_input"]),
   errorMessage: z.string().nullable().optional(),
   startedAt: z.string().nullable().optional(),
   endedAt: z.string().nullable().optional(),
@@ -58,11 +58,12 @@ export const traceSummary = z.object({
   totals: traceTotals,
 });
 export type TraceRunSummary = z.infer<typeof traceSummary>;
+const traceStepStatus = z.enum(["ok", "error", "waiting_for_input"]);
 const traceIo = z.object({ content: z.unknown(), truncated: z.boolean() });
 const traceSubagent: z.ZodType<TraceSubagent> = z.lazy(() =>
   z.object({
     name: z.string(),
-    status: z.enum(["ok", "error"]),
+    status: traceStepStatus,
     errorMessage: z.string().nullable().optional(),
     startedAt: z.string().nullable().optional(),
     endedAt: z.string().nullable().optional(),
@@ -76,7 +77,7 @@ const traceSubagent: z.ZodType<TraceSubagent> = z.lazy(() =>
 );
 export type TraceSubagent = {
   name: string;
-  status: "ok" | "error";
+  status: z.infer<typeof traceStepStatus>;
   errorMessage?: string | null | undefined;
   startedAt?: string | null | undefined;
   endedAt?: string | null | undefined;
@@ -91,7 +92,7 @@ export const traceDetail = traceSummary.extend({
   steps: z.array(
     z.object({
       kind: z.enum(["model", "tools"]),
-      status: z.enum(["ok", "error"]),
+      status: traceStepStatus,
       errorMessage: z.string().nullable().optional(),
       startedAt: z.string().nullable().optional(),
       endedAt: z.string().nullable().optional(),
@@ -100,7 +101,7 @@ export const traceDetail = traceSummary.extend({
         z.object({
           name: z.string().optional(),
           model: z.string().nullable().optional(),
-          status: z.enum(["ok", "error"]),
+          status: traceStepStatus,
           errorMessage: z.string().nullable().optional(),
           startedAt: z.string().nullable().optional(),
           endedAt: z.string().nullable().optional(),

@@ -24,6 +24,7 @@ from dataagent.host import (
     extension_revision,
     refresh_extensions,
     register_log_secrets,
+    select_session_model,
     skill_sources_for_selection,
 )
 
@@ -172,7 +173,13 @@ class SessionAgents:
         return ExtensionReloadError(f"Extension reload failed: {message}")
 
     async def get(
-        self, thread_id: str, *, create: bool, selection: dict | None = None, refresh: bool = False
+        self,
+        thread_id: str,
+        *,
+        create: bool,
+        selection: dict | None = None,
+        refresh: bool = False,
+        model_alias: str | None = None,
     ):
         """Prepare a session handle while retaining the host's shared semantic client."""
         async with self.lock:
@@ -195,6 +202,7 @@ class SessionAgents:
                 if selection is not None
                 else baseline
             )
+            candidate = select_session_model(candidate, model_alias)
             revision = _selection_revision(host_revision, selection_key)
             opened_session = None
             try:
@@ -205,7 +213,7 @@ class SessionAgents:
                     return None
                 session, workspaces = opened
                 opened_session = (session, workspaces)
-                key = (thread_id, workspaces, selection_key)
+                key = (thread_id, workspaces, selection_key, model_alias)
                 if not host_changed and key in self.cache:
                     self.cache.move_to_end(key)
                     return session, self.cache[key], candidate

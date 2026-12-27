@@ -145,6 +145,7 @@ def test_runtime_separates_settings_paths_extensions_and_report(tmp_path):
         "extensions",
         "report",
         "model_environment",
+        "model_name_sources",
         "a2a_auth_token",
         "plugin_entry",
         "refresh_registered",

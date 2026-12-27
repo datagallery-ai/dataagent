@@ -8,12 +8,14 @@ from pathlib import PurePosixPath
 
 from pydantic import ValidationError
 
+from dataagent.bootstrap.environment import load_env, selected_env_path
 from dataagent.bootstrap.instance_config import (
     InstanceConfigError,
     check_static_agent_configuration,
     parse_instance_config,
 )
 from dataagent.bootstrap.paths import RuntimePaths
+from dataagent.bootstrap.runtime import public_model_label
 from dataagent.config.declarations import RESERVED_PLUGIN_IDS, PluginSpec
 from dataagent.config.plugins import contained_path
 from dataagent.config.strict_yaml import parse_yaml
@@ -133,6 +135,39 @@ def validate_authoring_config(yaml, plugin_manifests, *, home, user_id, env_file
                 }
             ],
         }
+
+
+def resolve_authoring_models(yaml, *, home, user_id, env_file):
+    """Resolve public model labels without exposing credentials or endpoints."""
+    config = parse_instance_config(yaml)
+    environment = load_env((selected_env_path(home, env_file),), env_file=env_file).values
+    agent = config.raw.get("dataagent", {})
+    models = config.raw.get("models")
+    if not isinstance(agent, dict) or not isinstance(models, dict):
+        raise ValueError("Invalid model declarations")
+    selected = agent.get("model", "primary")
+    if not isinstance(selected, str) or selected not in models:
+        raise ValueError("Selected model is not declared")
+    selectable = True
+    if agent.get("entry") is not None:
+        runtime = config.prepare(
+            config.agent_id or "validation-preview",
+            host_home=home,
+            user_id=user_id,
+            env_file=env_file,
+        )
+        selected = runtime.model_display_alias
+        selectable = runtime.session_model_selectable
+    public = []
+    for alias, settings in models.items():
+        if (
+            not isinstance(settings, dict)
+            or not isinstance(settings.get("name"), str)
+            or not settings["name"].strip()
+        ):
+            raise ValueError("Invalid model name")
+        public.append({"id": alias, "name": public_model_label(settings["name"], environment)})
+    return {"selected": selected, "models": public, "modelSelectable": selectable}
 
 
 class ValidationError_(ValueError):

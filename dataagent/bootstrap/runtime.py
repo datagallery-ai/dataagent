@@ -4,8 +4,9 @@ PreparedRuntime groups effective settings, filesystem paths, extension locations
 report. Each has one purpose; model display and host policy values derive from settings.
 """
 
+import os
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -41,6 +42,7 @@ class PreparedRuntime:
     report: "StartupReport"
     extensions: ExtensionLocations = field(default_factory=ExtensionLocations)
     model_environment: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
+    model_name_sources: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
     a2a_auth_token: str | None = field(default=None, repr=False, compare=False)
 
     plugin_entry: PluginEntry | None = None
@@ -51,6 +53,29 @@ class PreparedRuntime:
     @property
     def model_name(self) -> str:
         return self.settings.models[self.settings.dataagent.model].name
+
+    @property
+    def session_model_selectable(self) -> bool:
+        return not self.settings.dataagent.entry or (
+            self.plugin_entry is not None and self.plugin_entry.kind == "manifest"
+        )
+
+    @property
+    def model_display_alias(self) -> str:
+        # The built-in compiled NL2SQL entry resolves its own explicitly configured model.
+        if not self.session_model_selectable and self.settings.dataagent.entry == "nl2sql":
+            alias = self.settings.plugins.config.get("nl2sql", {}).get("model")
+            if isinstance(alias, str) and alias in self.settings.models:
+                return alias
+        return self.settings.dataagent.model
+
+    def public_model_name(self) -> str:
+        alias = self.model_display_alias
+        source = self.model_name_sources.get(alias, self.settings.models[alias].name)
+        try:
+            return public_model_label(source, self.model_environment)
+        except ValueError:
+            return alias
 
     @property
     def redaction_secrets(self) -> tuple[str, ...]:
@@ -97,3 +122,37 @@ class StartupReport:
     configs: tuple[ConfigSource, ...]
     plugin_origins: tuple[tuple[str, tuple[str, ...]], ...]
     env_file: Path | None = None
+
+
+def select_session_model(runtime, alias):
+    if alias is None:
+        return runtime
+    if alias not in runtime.settings.models:
+        raise ValueError("Selected model alias is not declared by this Agent")
+    if not runtime.session_model_selectable:
+        if alias == runtime.model_display_alias:
+            return runtime
+        raise ValueError("The compiled Agent entry does not support changing the session model")
+    if alias == runtime.settings.dataagent.model:
+        return runtime
+    settings = runtime.settings.model_copy(
+        update={"dataagent": runtime.settings.dataagent.model_copy(update={"model": alias})}
+    )
+    return replace(runtime, settings=settings, refresh_registered=lambda: runtime)
+
+
+def public_model_label(source: str, environment: Mapping[str, str]) -> str:
+    """Only the host chooses which model-name variables may appear in API responses."""
+    allowed = {"LLM_MODEL"} | {
+        name.strip()
+        for name in os.environ.get("DATAAGENT_PUBLIC_MODEL_ENV", "").split(",")
+        if name.strip()
+    }
+
+    def resolve(match):
+        key = match[1]
+        if key not in allowed or not environment.get(key):
+            raise ValueError("Model name environment source is unavailable for display")
+        return environment[key]
+
+    return ENV_REFERENCE.sub(resolve, source)
