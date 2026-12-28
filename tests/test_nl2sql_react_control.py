@@ -10,10 +10,11 @@ import pytest
 from conftest import call
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from plugin_fixtures import prepare_plugin_runtime as prepare_runtime
 from test_nl2sql_react import CONTRACT, SCHEMA_ISSUE, SelectingModel
 from test_nl2sql_react import local_db as local_db
 
-from dataagent import LaunchOptions, create_agent, prepare_runtime
+from dataagent import LaunchOptions, create_agent
 from dataagent.extensions.loading import PythonLoader
 
 PREFIX = "nl2sql-react__"
@@ -56,9 +57,10 @@ async def run(runtime, responses, *, model_type=SelectingModel, question="Total 
 
 def configure(tmp_path, **control):
     path = tmp_path / "config.yaml"
-    config = json.loads(path.read_text())
-    config["plugins"]["config"]["nl2sql-react"]["control"] = control
-    path.write_text(json.dumps(config))
+    manifest_path = tmp_path / ".fixture-plugins/nl2sql-react/.plugin.yaml"
+    config = json.loads(manifest_path.read_text())
+    config["params"]["control"] = control
+    manifest_path.write_text(json.dumps(config))
     return prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
 
 
@@ -1385,9 +1387,10 @@ async def test_child_observes_prefetched_schema_before_direct_answer(local_db):
 
 async def test_prefetch_directory_exposes_tables_outside_full_metadata_budget(local_db, tmp_path):
     path = tmp_path / "config.yaml"
-    config = json.loads(path.read_text())
-    config["plugins"]["config"]["nl2sql-react"]["dbexplore"] = {"max_tables": 1}
-    path.write_text(json.dumps(config))
+    manifest_path = tmp_path / ".fixture-plugins/nl2sql-react/.plugin.yaml"
+    config = json.loads(manifest_path.read_text())
+    config["params"]["dbexplore"] = {"max_tables": 1}
+    manifest_path.write_text(json.dumps(config))
     runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
 
     class DirectoryModel(SelectingModel):
@@ -1424,11 +1427,12 @@ async def test_prefetch_directory_exposes_tables_outside_full_metadata_budget(lo
 
 async def test_question_prefetch_prioritizes_relevant_table_with_same_budget(local_db, tmp_path):
     path = tmp_path / "config.yaml"
-    config = json.loads(path.read_text())
-    options = config["plugins"]["config"]["nl2sql-react"]
+    manifest_path = tmp_path / ".fixture-plugins/nl2sql-react/.plugin.yaml"
+    config = json.loads(manifest_path.read_text())
+    options = config["params"]
     options["schema_prefetch_strategy"] = "question"
     options["dbexplore"] = {"max_tables": 1}
-    path.write_text(json.dumps(config))
+    manifest_path.write_text(json.dumps(config))
     runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
 
     class RankedModel(SelectingModel):
@@ -1480,9 +1484,10 @@ async def test_opt_in_prefetch_samples_show_real_formats_and_clip_untrusted_text
             ],
         )
     path = tmp_path / "config.yaml"
-    config = json.loads(path.read_text())
-    config["plugins"]["config"]["nl2sql-react"]["schema_sample_rows"] = 1
-    path.write_text(json.dumps(config))
+    manifest_path = tmp_path / ".fixture-plugins/nl2sql-react/.plugin.yaml"
+    config = json.loads(manifest_path.read_text())
+    config["params"]["schema_sample_rows"] = 1
+    manifest_path.write_text(json.dumps(config))
     runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
 
     class SampleModel(SelectingModel):
@@ -1510,9 +1515,10 @@ async def test_opt_in_prefetch_samples_show_real_formats_and_clip_untrusted_text
 
 async def test_native_child_receives_opt_in_literal_grounding(local_db, tmp_path):
     path = tmp_path / "config.yaml"
-    config = json.loads(path.read_text())
-    config["plugins"]["config"]["nl2sql-react"]["schema_value_hints"] = True
-    path.write_text(json.dumps(config))
+    manifest_path = tmp_path / ".fixture-plugins/nl2sql-react/.plugin.yaml"
+    config = json.loads(manifest_path.read_text())
+    config["params"]["schema_value_hints"] = True
+    manifest_path.write_text(json.dumps(config))
     runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
 
     class GroundedModel(SelectingModel):
@@ -1567,12 +1573,13 @@ async def test_native_child_receives_configured_cross_database_examples(local_db
         )
     )
     path = tmp_path / "config.yaml"
-    config = json.loads(path.read_text())
-    config["plugins"]["config"]["nl2sql-react"]["examples"] = {
+    manifest_path = tmp_path / ".fixture-plugins/nl2sql-react/.plugin.yaml"
+    config = json.loads(manifest_path.read_text())
+    config["params"]["examples"] = {
         "path": str(corpus),
         "sha256": hashlib.sha256(corpus.read_bytes()).hexdigest(),
     }
-    path.write_text(json.dumps(config))
+    manifest_path.write_text(json.dumps(config))
     runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
 
     class ExampleModel(SelectingModel):

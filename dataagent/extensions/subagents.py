@@ -7,13 +7,16 @@ native ``CompiledSubAgent``; a factory may also return a description supplement.
 """
 
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
+from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware.types import ToolCallRequest
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
+from langgraph.types import Command
 
 from dataagent.config.declarations import PluginSpec, SubAgentSpec
 from dataagent.config.plugins import load_declared_subagents
@@ -39,6 +42,58 @@ def collect_subagents(
         child_specs.append((root, spec.id, child))
 
 
+_TASK_INPUT_KEY = "__dataagent_task_input"
+
+
+@dataclass(frozen=True)
+class _TaskInput:
+    target: str
+    tool_call_id: str
+    values: dict[str, Any] = field(repr=False)
+
+
+class TaskInputMiddleware(AgentMiddleware):
+    """Bind hook input to the final task call, inside any HITL execution boundary."""
+
+    def __init__(self, targets: set[str]):
+        self.targets = frozenset(targets)
+
+    def _bind(self, request: ToolCallRequest) -> ToolCallRequest:
+        if _TASK_INPUT_KEY not in request.state:
+            return request
+        call = request.tool_call
+        value = request.state[_TASK_INPUT_KEY]
+        state = dict(request.state)
+        if not (
+            isinstance(value, _TaskInput)
+            and call["name"] == "task"
+            and value.target in self.targets
+            and value.target == call["args"].get("subagent_type")
+            and value.tool_call_id == call["id"] == request.runtime.tool_call_id
+        ):
+            del state[_TASK_INPUT_KEY]
+        return request.override(state=state, runtime=replace(request.runtime, state=state))
+
+    @staticmethod
+    def _clean(result):
+        # A compiled workflow may return its whole input state in the task Command.
+        if (
+            isinstance(result, Command)
+            and isinstance(result.update, dict)
+            and _TASK_INPUT_KEY in result.update
+        ):
+            update = dict(result.update)
+            del update[_TASK_INPUT_KEY]
+            return replace(result, update=update)
+        return result
+
+    def wrap_tool_call(self, request, handler):
+        return self._clean(handler(self._bind(request)))
+
+    async def awrap_tool_call(self, request, handler):
+        return self._clean(await handler(self._bind(request)))
+
+
 @dataclass(frozen=True)
 class SubagentServices:
     """Host services available to compiled-subagent factories.
@@ -49,7 +104,7 @@ class SubagentServices:
     configured); factories consume it without owning its lifecycle.
     ``outputs_dir`` is the current session's output directory (None outside a
     session), where factories may write result files the parent agent can read.
-    ``run_hooks`` are this plugin's ``plugins.config.<id>.run_hooks``, compiled in
+    ``run_hooks`` are this plugin's ``.plugin.yaml params.run_hooks``, compiled in
     declaration order; the factory applies them at its workflow boundary.
     """
 
@@ -57,6 +112,23 @@ class SubagentServices:
     semantic_client: SemanticServiceClient | None = None
     outputs_dir: Path | None = None
     run_hooks: tuple[RunHook, ...] = ()
+
+    @staticmethod
+    def with_task_input(request: ToolCallRequest, values: dict[str, Any]) -> ToolCallRequest:
+        """Stage structured input on a copy of a before_tool request, outside model arguments."""
+        call = request.tool_call
+        if call["name"] != "task" or not call.get("id"):
+            raise ValueError("Structured input requires a task call with an ID")
+        value = _TaskInput(call["args"]["subagent_type"], call["id"], deepcopy(values))
+        return request.override(state={**request.state, _TASK_INPUT_KEY: value})
+
+    @staticmethod
+    def read_task_input(state: dict[str, Any], target: str) -> dict[str, Any]:
+        """Return an isolated copy for the addressed workflow. Message JSON is never input."""
+        value = state.get(_TASK_INPUT_KEY)
+        if isinstance(value, _TaskInput) and value.target == target:
+            return deepcopy(value.values)
+        return {}
 
 
 def _unresolvable_model(alias: str) -> BaseChatModel:

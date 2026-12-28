@@ -34,6 +34,21 @@ DEFAULT_NL2SQL_NUM_WORKERS: int = 1
 DEFAULT_NL2SQL_PARSE_RETRIES: int = 3
 """NL2SQL Generator 生成结果截断或解析失败后的额外重试次数。"""
 
+BIRD_AVAILABLE_CHECKERS = (
+    "syntax",
+    "join",
+    "order_by_limit",
+    "time",
+    "select",
+    "max_min",
+    "order_by_null",
+    "result",
+)
+"""BIRD 配置可选的校验器名称；不依赖节点初始化。"""
+
+BIRD_DEFAULT_CHECKERS = ("syntax", "result")
+"""未显式指定时使用的 BIRD 校验器。"""
+
 DEFAULT_NL2SQL_REF_RETRIES: int = 2
 """NL2SQL Reflector 反思循环默认重试次数。"""
 

@@ -64,7 +64,7 @@ def test_schema_only_answer_requires_successful_schema(tmp_path):
         "columns": {"antibodies": {"antibodies.id": "标识"}},
         "joins": [],
     }
-    messages = exchange("data-qa__get_ontology_description_tool", schema) + [answer]
+    messages = exchange("data-qa-bio__get_ontology_description_tool", schema) + [answer]
     requirement = replay.rule_for(fixtures, "TC20").get("evidence_requirement", "sql")
 
     def check(items):
@@ -81,7 +81,8 @@ def test_schema_only_answer_requires_successful_schema(tmp_path):
     for invalid in (
         [answer],
         [messages[1], answer],
-        exchange("data-qa__get_ontology_description_tool", {**schema, "columns": {}}) + [answer],
+        exchange("data-qa-bio__get_ontology_description_tool", {**schema, "columns": {}})
+        + [answer],
         [messages[0], messages[1].model_copy(update={"status": "error"}), answer],
     ):
         assert check(invalid)["status"] == "failed"
@@ -94,7 +95,9 @@ def test_write_feedback_report_uses_plugin_name(tmp_path, monkeypatch):
     monkeypatch.setattr(
         replay, "capture_write_effects", lambda *args: {"kind": "none", "matched": False}
     )
-    messages = exchange("data-qa__request_human_feedback", "确认", args={"question": "确认创建？"})
+    messages = exchange(
+        "data-qa-bio__request_human_feedback", "确认", args={"question": "确认创建？"}
+    )
     result = replay.evaluate_write_case(
         fixtures, "TC-W01", {"messages": messages}, db, "original", "", [], ["deliberate failure"]
     )

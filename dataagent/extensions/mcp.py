@@ -8,15 +8,14 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from dataagent.bootstrap import PreparedRuntime
 from dataagent.diagnostics.render import safe_error
-from dataagent.extensions.loading import select_plugins
 
 
 async def load_mcp_tools(runtime: PreparedRuntime) -> list[BaseTool]:
     """Load schemas once; returned native tools reconnect per invocation, without retries."""
     if not runtime.extensions.mcp_servers:
         return []
-    # Validate selected manifests before starting any external process.
-    select_plugins(runtime.settings.plugins, runtime.extensions.plugin_roots)
+    # prepare_runtime/refresh_extensions already validated the selected snapshot.
+    # Do not reread manifests here: both MCP connections and plugins belong to it.
     connections = {}
     for name, config in runtime.extensions.mcp_servers.items():
         connection = dict(config)

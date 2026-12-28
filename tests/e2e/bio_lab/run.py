@@ -52,7 +52,7 @@ def select_cases(fixtures, group, numbers=None):
 
 def config_for(db, semantic_url=None):
     config = {
-        "schema_version": 4,
+        "schema_version": 5,
         "models": {
             "primary": {
                 "provider": "openai",
@@ -63,30 +63,44 @@ def config_for(db, semantic_url=None):
             }
         },
         "dataagent": {"model": "primary"},
-        "plugins": {
-            "enabled": ["nl2sql", "data-qa"],
-            "config": {
-                "data-qa": {"database": "bio_lab"},
-                "nl2sql": {
-                    "model": "primary",
-                    "database": {
-                        "db_id": "bio_lab",
-                        "dialect": "sqlite",
-                        "path": str(db),
-                    },
-                    "perceptor": {
-                        "schema_mode": "full_schema",
-                        "user_sql_rules": str(FIXTURES / "sql_rules_bio_lab.md"),
-                    },
-                    "generator": {"strategies": ["prompt"], "num_samples": 1},
-                    "validator": {"db_explain": True},
-                    "reflector": {},
-                    "executor": {"limit": -1, "preview_limit": 100},
-                    "selector": {},
-                },
+        "plugins": {"enabled": ["nl2sql-bio", "data-qa-bio"], "paths": []},
+    }
+    # Each case edits complete, independent plugin manifests, not product overrides.
+    import yaml
+
+    from examples.copy_plugin import copy_plugin
+
+    params = {
+        "data-qa": {"database": "bio_lab"},
+        "nl2sql": {
+            "model": "primary",
+            "database": {
+                "db_id": "bio_lab",
+                "dialect": "sqlite",
+                "path": str(db),
             },
+            "perceptor": {
+                "schema_mode": "full_schema",
+                "user_sql_rules": str(FIXTURES / "sql_rules_bio_lab.md"),
+            },
+            "generator": {"strategies": ["prompt"], "num_samples": 1},
+            "validator": {"db_explain": True},
+            "reflector": {},
+            "executor": {"limit": -1, "preview_limit": 100},
+            "selector": {},
         },
     }
+    repository = Path(__file__).resolve().parents[3]
+    for plugin_id, values in params.items():
+        source = repository / "dataagent/plugins" / plugin_id
+        target = db.parent / "plugins" / (plugin_id + "-bio")
+        target.mkdir(parents=True, exist_ok=True)
+        manifest = yaml.safe_load((source / ".plugin.yaml").read_text())
+        manifest["id"] = target.name
+        manifest["params"] = values
+        (target / ".plugin.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
+        copy_plugin(source, target)
+        config["plugins"]["paths"].append(str(target.resolve()))
     if semantic_url:
         config["semantic"] = {"base_url": semantic_url, "timeout_seconds": 180}
     return config
@@ -131,7 +145,7 @@ def collect_evidence(messages, db, *, replay_sql=True, evidence_requirement="sql
                     calls[call["id"]] = call
                 elif (
                     evidence_requirement == "schema"
-                    and call.get("name") == "data-qa__get_ontology_description_tool"
+                    and call.get("name") == "data-qa-bio__get_ontology_description_tool"
                 ):
                     calls[call["id"]] = call
             if not getattr(message, "tool_calls", []):
@@ -146,7 +160,7 @@ def collect_evidence(messages, db, *, replay_sql=True, evidence_requirement="sql
         try:
             payload = json.loads(item["reply"])
             item["payload"] = payload
-            if item["call"]["name"] == "data-qa__get_ontology_description_tool":
+            if item["call"]["name"] == "data-qa-bio__get_ontology_description_tool":
                 item["kind"] = "schema"
                 if (
                     getattr(message, "status", None) == "error"
@@ -360,7 +374,7 @@ def evaluate_write_case(
     changed = hashlib.sha256(db.read_bytes()).hexdigest() != original_hash
     calls = [call for msg in state.get("messages", []) for call in getattr(msg, "tool_calls", [])]
     feedback_calls = [
-        call for call in calls if call.get("name") == "data-qa__request_human_feedback"
+        call for call in calls if call.get("name") == "data-qa-bio__request_human_feedback"
     ]
     interrupts = state.get("__interrupt__", ())
     result = {

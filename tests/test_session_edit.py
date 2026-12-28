@@ -95,6 +95,8 @@ async def test_edit_refuses_to_reuse_persistent_task_context(runtime):
     # the admission boundary without running the real business-context hooks.
     from dataclasses import replace
 
+    from plugin_fixtures import bind_test_plugins
+
     from dataagent.bootstrap.discovery import ExtensionLocations
 
     plugins = runtime.paths.home / "plugins"
@@ -108,7 +110,7 @@ async def test_edit_refuses_to_reuse_persistent_task_context(runtime):
         runtime, settings=settings, extensions=ExtensionLocations(plugin_roots=(de_agent,))
     )
     model = ScriptedModel(responses=[AIMessage(content="old")])
-    async with client_for(candidate, model) as (client, _):
+    async with client_for(bind_test_plugins(candidate), model) as (client, _):
         first = query("original")
         response = await client.post("/api/v1/runs", json=first)
         assert terminal(sse(response)) == ["RUN_FINISHED"], response.text

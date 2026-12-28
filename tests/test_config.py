@@ -15,7 +15,7 @@ from dataagent.bootstrap.config_files import (
 from dataagent.bootstrap.paths import RuntimePaths, WorkspaceInput
 from dataagent.config.strict_yaml import read_yaml as read_json
 
-NL2SQL_ENTRY = Path(__file__).resolve().parents[1] / "examples/nl2sql-entry.yaml"
+NL2SQL_ENTRY = Path(__file__).resolve().parents[1] / "examples/nl2sql-entry/config.yaml"
 
 
 def test_config_file_rejects_unsupported_version(tmp_path):
@@ -41,11 +41,11 @@ def test_config_file_rejects_unsupported_version(tmp_path):
         prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
     message = str(caught.value)
     assert str(path) in message
-    assert "schema_version: Input should be 4" in message
+    assert "schema_version: Input should be 5" in message
     assert "SECRET_VALUE" not in message
 
 
-@pytest.mark.parametrize("version", [None, 4])
+@pytest.mark.parametrize("version", [None, 5])
 def test_current_or_omitted_config_version_loads(tmp_path, version):
     path = tmp_path / "config.yaml"
     data = {
@@ -60,7 +60,7 @@ def test_current_or_omitted_config_version_loads(tmp_path, version):
     if version is not None:
         data["schema_version"] = version
     path.write_text(json.dumps(data))
-    assert prepare_runtime(LaunchOptions(cwd=tmp_path, config=path)).settings.schema_version == 4
+    assert prepare_runtime(LaunchOptions(cwd=tmp_path, config=path)).settings.schema_version == 5
 
 
 def test_nl2sql_entry_example_loads(tmp_path, monkeypatch):
@@ -69,10 +69,11 @@ def test_nl2sql_entry_example_loads(tmp_path, monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "example-test-secret")
     monkeypatch.setenv("SEMANTIC_BASE_URL", "http://semantic.invalid")
     monkeypatch.setenv("NL2SQL_DATABASE_PATH", str(tmp_path / "app.db"))
-    settings = prepare_runtime(LaunchOptions(cwd=tmp_path, config=NL2SQL_ENTRY)).settings
+    runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=NL2SQL_ENTRY))
+    settings = runtime.settings
     assert settings.dataagent.entry == "nl2sql"
-    assert settings.plugins.enabled == ("nl2sql",)
-    nl2sql = settings.plugins.config["nl2sql"]
+    assert settings.plugins.enabled == ("nl2sql-entry",)
+    nl2sql = runtime.plugin_params()["nl2sql-entry"]
     assert nl2sql["model"] == "primary"
     assert nl2sql["database"]["path"] == str(tmp_path / "app.db")
     assert nl2sql["database"]["dialect"] == "sqlite"
@@ -104,7 +105,7 @@ def test_config_environment_precedence_and_path_anchor(tmp_path, monkeypatch):
     config.write_text(
         json.dumps(
             {
-                "schema_version": 4,
+                "schema_version": 5,
                 "models": {
                     "primary": {
                         "name": "$env{LLM_MODEL}",
@@ -172,7 +173,7 @@ def test_import_comes_from_root_python_project():
 )
 def test_removed_hook_protocol_is_rejected_without_version_guessing(tmp_path, hook):
     path = tmp_path / "removed-hooks.yaml"
-    path.write_text(json.dumps({"schema_version": 4, "dataagent": {"hooks": [hook]}}))
+    path.write_text(json.dumps({"schema_version": 5, "dataagent": {"hooks": [hook]}}))
     with pytest.raises(ValueError) as error:
         prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
     assert str(path) in str(error.value)

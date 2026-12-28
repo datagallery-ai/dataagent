@@ -18,3 +18,5 @@ tools:
     entrypoint: tools/semantic.py:search_semantic_entities
   search_semantic_dsl:
     entrypoint: tools/semantic.py:search_semantic_dsl
+params:
+  database: $env{SEMANTIC_DATABASE}

@@ -17,7 +17,7 @@
 # 拉长响应、放大 token 消耗，还可能把 ``<think>`` 片段混进 JSON 正文。
 # 所以这些调用默认关闭思考。
 #
-# 开关**按工具配置**控制（``plugins.config.de-agent`` 中对应工具配置的 ``enable_thinking``），
+# 开关**按工具配置**控制（``de-agent/.plugin.yaml params`` 中对应工具配置的 ``enable_thinking``），
 # 不做全局控制 —— 改一个工具的配置不会影响其它链路，更不会影响主 Agent
 # 的 planner 思考模式。
 #

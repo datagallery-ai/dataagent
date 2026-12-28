@@ -394,7 +394,7 @@ def test_unsupported_config_version_exits_with_error(tmp_path):
     code, text = _run_serve(tmp_path, "--config", str(path))
     assert code == 1
     assert "old.yaml" in text
-    assert "schema_version: Input should be 4" in text
+    assert "schema_version: Input should be 5" in text
 
 
 def test_loaded_config_without_model_env_stays_unready(tmp_path, monkeypatch, caplog):

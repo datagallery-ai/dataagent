@@ -16,7 +16,7 @@ de_agent should call this tool AFTER it has run the 8-category quality
 self-check on the generated SQL, not as a hook on the NL2SQL pipeline tool.
 
 This internal helper is called by the native DataOps tools and delivery checks.
-It receives AgentContext directly and reads plugins.config.de-agent.dataops.
+It receives AgentContext directly and reads de-agent/.plugin.yaml params.dataops.
 Missing integration transport returns an explicit skipped result.
 
 Environment routing
@@ -222,7 +222,7 @@ def _get_user_account(context: AgentContext | None) -> str:
 
     Priority:
     1. DATAOPS_EXEC_USER environment variable (set by MCP server)
-    2. plugins.config.de-agent.dataops.exec_user
+    2. de-agent/.plugin.yaml params.dataops.exec_user
     3. "anonymous" (default fallback)
     """
     # First check environment variable (set by the MCP server)

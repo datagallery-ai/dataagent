@@ -37,13 +37,17 @@ semantic:
 plugins:
   enabled:
   - de-agent
-  config:
-    de-agent:
-      allowed_databases: []
-      model: primary
 ```
 
-无需另外启用 `nl2sql`，无需 `setup()`。宿主管理 semantic client 和模型；插件通过 `runtime.context` 访问。切换模型别名时，同时覆盖 `plugins.config.nl2sql.model` 和 `plugins.config.de-agent.model`。
+`de-agent/.plugin.yaml` — `params` fragment / 参数片段：
+
+```yaml
+params:
+  allowed_databases: []
+  model: primary
+```
+
+无需另外启用 `nl2sql`，无需 `setup()`。宿主管理 semantic client 和模型；插件通过 `runtime.context` 访问。切换模型别名时，分别修改 `nl2sql/.plugin.yaml params.model` 和 `de-agent/.plugin.yaml params.model`。
 
 ## 执行过程
 
@@ -60,7 +64,7 @@ flowchart LR
   E --> B[prepare_input 按所选来源表筛选 / 注入 DDL 与规则]
   D --> B
   B --> N
-  N --> R[after_run 保存 INSERT 文件]
+  N --> R[after_tool 保存 INSERT 文件]
   R --> V[程序 SQL 检查与有界修复]
 ```
 
@@ -71,7 +75,7 @@ flowchart LR
 主 Agent 不持有 schema/UDF/Join 检索工具；召回子 Agent 使用四个元数据工具和原生 `ls/read_file`。
 预加载放在 task 边界，是为了在默认隔离模式下仍使用原始用户问题，而不是把主 Agent 改写的委派当作粗召回 query。
 
-`before_run` 从当前会话读取已有证据；必须先召回来源 schema、写入有效 `create_*.sql`。
+自身 `before_tool` Hook 从当前会话读取已有证据；必须先召回来源 schema、写入有效 `create_*.sql`。
 主 Agent 调用原生 `task(subagent_type="nl2sql")` 时，`description` 使用以下 JSON 字符串：
 
 ```json
@@ -82,7 +86,7 @@ flowchart LR
 `source_table` 必填，只含本次选定的来源表。Hook 按它筛选 Schema、候选表及两端均在列表内的 Join，
 再将纯文本 `question` 交给 NL2SQL。缺少任何所选表 Schema 时，返回具体表名要求补查，不回退到全部证据。
 有多份 DDL 时，`question` 必须包含唯一目标的完整 `db.table`。
-`after_run` 校验返回的是一条 INSERT、目标与 DDL 一致，再保存文件。生成失败不会伪装成成功或空 CSV。`before_tool` 拒绝通过 write_file 首次创建 insert_*.sql，
+自身 `after_tool` Hook 校验返回的是一条 INSERT、目标与 DDL 一致，再保存文件。生成失败不会伪装成成功或空 CSV。`before_tool` 拒绝通过 write_file 首次创建 insert_*.sql，
 以原生错误 ToolMessage 提示调用 NL2SQL；已有 INSERT 允许后续修订。
 
 NL2SQL 上下文包含三个字段：`schema_str`（本次所选表的完整 schema，同表取最后一次）、
@@ -108,7 +112,7 @@ NL2SQL 上下文包含三个字段：`schema_str`（本次所选表的完整 sch
 - 静态检查继承原 Suite 的 Hive/平台规范；`check_and_repair_sql` 负责程序检查和有界模型修复；DataOps 验证受配置开关控制。
 - 元数据错误返回可恢复的原生工具错误；不能将超时等同于“表不存在”。
 
-默认 NL2SQL 链只生成 SQL，不代表插件所有工具都不会执行 SQL。DataOps 工具与 checker 的 DataOps 阶段默认启用；只验证文件生成和静态检查时，在产品配置中设置 `plugins.config.de-agent.dataops.enabled: false`，并可显式设置 `sql_checkers.dataops_validation_enabled: false`。完整使用步骤见[de-agent 数据工程案例](../../../docs/zh/data-analysis/3.4-de-agent-tutorial.md)。
+默认 NL2SQL 链只生成 SQL，不代表插件所有工具都不会执行 SQL。DataOps 工具与 checker 的 DataOps 阶段默认启用；只验证文件生成和静态检查时，在产品配置中设置 `de-agent/.plugin.yaml params.dataops.enabled: false`，并可显式设置 `sql_checkers.dataops_validation_enabled: false`。完整使用步骤见[de-agent 数据工程案例](../../../docs/zh/data-analysis/3.4-de-agent-tutorial.md)。
 
 ## 验证
 
@@ -132,14 +136,14 @@ uv run pytest tests/test_de_agent_live.py -q
 - !677、!681：IR 模板升级到 1.2.0，增加关联键/统计主体、透传/序列与小时分区语义检查；用户明确拒绝的数据源在本会话后续检索中被过滤，schema 对照仍允许并附拒绝注记。口径复核通过原生 HITL policy 执行，不依赖旧 Flex auto resolver。
 - !648、!649：metadata-recall 默认温度 0.4，使用独立模型副本；新增会话 outputs 内的 `rename_file`，拒绝路径越界及覆盖。
 
-IR 按任务类型配置：`plugins.config.de-agent.data_task_ir.semantic_check_policy` 为 `warn`（默认）或 `enforce`；`enable_ir_caliber_review: true` 开启生成 SQL 前的一次口径复核。交付守卫沿用旧版启用条件：本插件 `.plugin.yaml` 的 `hitl.enabled` 和 `hitl.hitl_auto_resolve` 同时为 `true` 时自动启用，不再提供 `delivery.require_sql_pair` 开关。守卫在模型准备结束时核对每个 `create_*` / `alter_*` 的配套写入脚本（支持 `insert_*` / `modified_insert_*`），排除空文件、仅注释/分号的 SQL，并核对用户已确认源表是否用于交付 SQL。两类问题共用每会话输出工作区最多两次拦截计数，追问或重建上下文不重置，达到上限后放行；人工 HITL 或关闭 HITL 时跳过交付守卫。`delivery.task_wall_budget_seconds`、`max_model_calls` 非零时单独开启预算收口提醒，不受上述 HITL 条件影响。
+IR 按任务类型配置：`de-agent/.plugin.yaml params.data_task_ir.semantic_check_policy` 为 `warn`（默认）或 `enforce`；`enable_ir_caliber_review: true` 开启生成 SQL 前的一次口径复核。交付守卫沿用旧版启用条件：本插件 `.plugin.yaml` 的 `hitl.enabled` 和 `hitl.hitl_auto_resolve` 同时为 `true` 时自动启用，不再提供 `delivery.require_sql_pair` 开关。守卫在模型准备结束时核对每个 `create_*` / `alter_*` 的配套写入脚本（支持 `insert_*` / `modified_insert_*`），排除空文件、仅注释/分号的 SQL，并核对用户已确认源表是否用于交付 SQL。两类问题共用每会话输出工作区最多两次拦截计数，追问或重建上下文不重置，达到上限后放行；人工 HITL 或关闭 HITL 时跳过交付守卫。`delivery.task_wall_budget_seconds`、`max_model_calls` 非零时单独开启预算收口提醒，不受上述 HITL 条件影响。
 
 metadata-recall 的模型槽位和温度在 `subagents/metadata-recall.yaml` 的 `model`、`temperature` 中声明；普通子 Agent 也支持这两个可选字段。它们不改变根 Agent 或其他子 Agent 的模型。修改内置声明后，现有持久化 runtime 需要刷新扩展才能接入新资源。
 
 
 ## DataTaskIR 配置迁移
 
-以下对照旧版 `runtime/dataagent/dataagent/core/flex/examples/deagent_config.yaml` 的 `DATA_TASK_IR`。业务参数默认值列在 `.plugin.yaml` 的 `params.data_task_ir`，实例覆盖写在 `plugins.config.de-agent.data_task_ir`；HITL 策略参数写在插件 `.plugin.yaml` 的 `hitl.policies`，不能混入业务参数。
+以下对照旧版 `runtime/dataagent/dataagent/core/flex/examples/deagent_config.yaml` 的 `DATA_TASK_IR`。业务参数默认值列在 `.plugin.yaml` 的 `params.data_task_ir`，实例覆盖写在 `de-agent/.plugin.yaml params.data_task_ir`；HITL 策略参数写在插件 `.plugin.yaml` 的 `hitl.policies`，不能混入业务参数。
 
 | 旧版参数 | 新版位置、默认值与差异 |
 | --- | --- |
@@ -191,23 +195,27 @@ hitl:
 
 ## DataOps 工具独立配置
 
-连接、环境、认证与执行基础参数继续位于 `plugins.config.de-agent.dataops`，由探查、试算和数据校验共用。业务参数恢复按工具独立配置：
+连接、环境、认证与执行基础参数继续位于 `de-agent/.plugin.yaml params.dataops`，由探查、试算和数据校验共用。业务参数恢复按工具独立配置：
 
 ```yaml
-plugins:
-  config:
-    de-agent:
-      trial_compute_table:
-        model: primary
-        enable_thinking: false
-        quality_check:
-          sample_size: 1000
-      dataops_validate_data:
-        model: primary
-        enable_thinking: false
-        quality_check:
-          sample_size: 10000
-          self_correct_max_rounds: 3
+plugins: {}
+```
+
+`de-agent/.plugin.yaml` — `params` fragment / 参数片段：
+
+```yaml
+params:
+  trial_compute_table:
+    model: primary
+    enable_thinking: false
+    quality_check:
+      sample_size: 1000
+  dataops_validate_data:
+    model: primary
+    enable_thinking: false
+    quality_check:
+      sample_size: 10000
+      self_correct_max_rounds: 3
 ```
 
 完整默认参数（包括字段规则、六项阈值、流程采样、自修正配置）分别列于 `.plugin.yaml` 的两个同名段。实例配置分别覆盖，代码默认值和原有容错保持。数据校验内部调用试算以及每一轮修正复检始终使用 `dataops_validate_data` 配置，不读取独立试算工具的业务参数。

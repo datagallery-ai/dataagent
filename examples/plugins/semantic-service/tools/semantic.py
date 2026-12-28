@@ -18,7 +18,7 @@ def _semantic_tool(function):
 def _database(runtime: ToolRuntime[AgentContext]) -> str:
     value = runtime.context.get_plugin_config("semantic-service").get("database")
     if not isinstance(value, str) or not value.strip():
-        raise ToolException("Configure a nonblank plugins.config.semantic-service.database.")
+        raise ToolException("Configure a nonblank semantic-service/.plugin.yaml params.database.")
     return value.strip()
 
 

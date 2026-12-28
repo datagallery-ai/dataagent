@@ -81,7 +81,7 @@ test("a new Home gets the full template and can load its model", () => {
   try {
     writeServerListen({ DATAAGENT_HOME: home }, { host: "127.0.0.1", port: "8801" });
     const doc = parse(readFileSync(join(home, "config.yaml"), "utf8"));
-    assert.equal(doc.schema_version, 4);
+    assert.equal(doc.schema_version, 5);
     assert.equal(doc.models.primary.provider, "openai");
     assert.equal(doc.models.primary.name, "$env{LLM_MODEL}");
     assert.equal(doc.models.primary.base_url, "$env{LLM_BASE_URL}");
@@ -105,7 +105,7 @@ test("an existing config only updates the listen fields", () => {
   const home = tempHome();
   const file = join(home, "config.yaml");
   const original = {
-    schema_version: 4,
+    schema_version: 5,
     models: {
       primary: { name: "kept-model", base_url: "https://kept.example/v1", api_key: "kept-secret" },
     },
@@ -120,7 +120,7 @@ test("an existing config only updates the listen fields", () => {
     assert.deepEqual(doc.models, original.models);
     assert.deepEqual(doc.plugins, original.plugins);
     assert.deepEqual(doc.dataagent, original.dataagent);
-    assert.equal(doc.schema_version, 4);
+    assert.equal(doc.schema_version, 5);
     assert.deepEqual(doc.server, { host: "127.0.0.1", port: 8810 });
   } finally {
     rmSync(home, { recursive: true, force: true });

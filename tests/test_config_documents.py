@@ -1,13 +1,14 @@
 """YAML configuration for product, plugin and SubAgent declarations."""
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from dataagent.bootstrap import LaunchOptions, prepare_runtime
 from dataagent.config.declarations import PluginSpec
-from dataagent.config.settings import PluginSettings
+from dataagent.config.settings import PluginSettings, Settings
 from dataagent.config.strict_yaml import read_yaml
 from dataagent.extensions.loading import select_plugins
 from dataagent.extensions.subagents import collect_subagents
@@ -41,17 +42,35 @@ def test_all_shipped_json_and_document_examples_are_valid():
     import re
 
     product = Path(__file__).resolve().parents[1]
-    for path in [
-        product / "config.example.yaml",
-        product / "examples/config.yaml",
-        product / "examples/nl2sql-entry.yaml",
-        product / "examples/ask-metrics.yaml",
-        product / "dataagent/bootstrap/templates/config.yaml",
-        *list((product / "dataagent/plugins").rglob("*.yaml")),
-        *list((product / "examples/plugins").rglob("*.yaml")),
-    ]:
+    shipped = (
+        subprocess.check_output(
+            [
+                "git",
+                "ls-files",
+                "-z",
+                "config.example.yaml",
+                "dataagent/bootstrap/templates/config.yaml",
+                "dataagent/plugins",
+                "examples",
+            ],
+            cwd=product,
+        )
+        .decode()
+        .split("\0")
+    )
+    for name in shipped:
+        if not name.endswith((".yaml", ".yml")):
+            continue
+        path = product / name
         if path.name != "templates.yaml":  # Business IR templates have their own loader.
-            assert isinstance(read_yaml(path), dict)
+            document = read_yaml(path)
+            assert isinstance(document, dict)
+            # Parse every shipped scenario, including hidden plugin manifests;
+            # syntax-only validation would miss removed fields and versions.
+            if path.name == ".plugin.yaml":
+                PluginSpec.model_validate(document)
+            elif "models" in document:
+                Settings.model_validate(document)
     for path in [
         product / "README.md",
         *list((product / "docs").glob("*.md")),

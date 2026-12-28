@@ -10,22 +10,26 @@
 
 ```yaml
 plugins:
-  enabled: [nl2sql-react]
-  config:
-    nl2sql-react:
-      database:
-        engine: sqlite
-        dialect: sqlite
-        db_id: california_schools
-        path: /absolute/path/california_schools.sqlite
-        # descriptions_dir: /absolute/path/database_description
+  enabled:
+  - nl2sql-react
+```
+
+`nl2sql-react/.plugin.yaml` — `params` fragment / 参数片段：
+
+```yaml
+params:
+  database:
+    engine: sqlite
+    dialect: sqlite
+    db_id: california_schools
+    path: /absolute/path/california_schools.sqlite
 ```
 
 `path`、可选 `descriptions_dir` 接受绝对路径或 `~/...`；相对路径会被拒绝。
 当前工具和探索入口仅支持 SQLite。若启用其他插件，请保留其 enabled 项及配置。
-完整示例见 [config.example.yaml](../../../examples/nl2sql-react/config.example.yaml)。
+完整示例见 [config.yaml](../../../examples/nl2sql-react/config.yaml)，业务参数见该场景的[插件清单](../../../examples/nl2sql-react/plugins/nl2sql-react-example/.plugin.yaml)。
 
-从 `nl2sql-local` 升级时，在 `plugins.enabled` 和 `plugins.config` 中同时更换插件名。
+从 `nl2sql-local` 升级时，在 `plugins.enabled` 中更换插件名，并在插件自身 `.plugin.yaml` 的 `params` 中配置业务参数。
 直接委派的调用方改用 `subagent_type="nl2sql-react"`，工具名前缀改为 `nl2sql-react__`。
 已有结果字段 `nl2sql_local_results`、`nl2sql_local_selected_query_id` 和 `outputs/nl2sql-local/` 路径继续沿用。
 
@@ -67,7 +71,7 @@ plugins:
 
 ## 可选功能
 
-`plugins.config.nl2sql-react` 支持 `review_sql`、`review_mode`（critique/independent）、
+`nl2sql-react/.plugin.yaml params` 支持 `review_sql`、`review_mode`（critique/independent）、
 `sql_lint`、`projection_check`、`schema_prefetch`、`schema_prefetch_strategy`、
 `schema_sample_rows`、`schema_value_hints`、经哈希校验的 `examples` 等开关。
 设置 `user_sql_rules: sql_rules_bird` 可加载 [BIRD 补充规则](prompts/sql_rules_bird.md)。

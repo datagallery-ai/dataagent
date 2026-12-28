@@ -127,7 +127,7 @@ def _describe_attempt_budget(
         f"- 总预算：每条 SQL 最多 {max_attempts} 次"
         f"（全仓库统一上限 utils.dataops_constants.DEFAULT_DATAOPS_VALIDATION_ATTEMPTS"
         f"={DEFAULT_MAX_DATAOPS_VALIDATION_ATTEMPTS}；"
-        f"plugins.config.de-agent.sql_checkers.dataops_max_attempts 只能在 "
+        f"de-agent/.plugin.yaml params.sql_checkers.dataops_max_attempts 只能在 "
         f"1-{DEFAULT_MAX_DATAOPS_VALIDATION_ATTEMPTS} 之间调低，不能调高）。\n"
         f"- 已使用次数：DDL {used_ddl}/{max_attempts} 次，DML {used_dml}/{max_attempts} 次。\n"
         f"- 触发点：{file_label} 的第 {rejected_attempt} 次提交被拒（该文件已用满 "

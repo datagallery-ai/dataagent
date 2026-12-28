@@ -23,7 +23,6 @@ from dataagent.config.declarations import (
     OPAQUE_ID_PATTERN,
     HookSpec,
     StrictModel,
-    json_containers,
     normalize_hooks,
 )
 
@@ -111,14 +110,6 @@ class ModelSettings(StrictModel):
 class PluginSettings(StrictModel):
     enabled: tuple[str, ...] = ()
     paths: tuple[Path, ...] = ()
-    # Per-plugin business parameters keyed by plugin ID; the plugin validates its own section.
-    config: dict[str, dict[str, JsonValue]] = Field(default_factory=dict)
-
-    @field_validator("config", mode="before")
-    @classmethod
-    def plain_params(cls, value):
-        """Accept frozen configuration-layer containers (tuples) as JSON values."""
-        return json_containers(value)
 
     @model_validator(mode="after")
     def unique_enabled(self):
@@ -236,7 +227,7 @@ class SemanticSettings(StrictModel):
 
 
 class Settings(StrictModel):
-    schema_version: Literal[4] = 4
+    schema_version: Literal[5] = 5
     dataagent: AgentSettings = Field(default_factory=AgentSettings)
     models: Mapping[str, ModelSettings]
     plugins: PluginSettings = Field(default_factory=PluginSettings)

@@ -1,0 +1,15 @@
+schema_version: 5
+dataagent:
+  model: primary
+  entry: nl2sql
+models:
+  primary:
+    provider: openai
+    name: $env{LLM_MODEL}
+    base_url: $env{LLM_BASE_URL}
+    api_key: $env{LLM_API_KEY}
+plugins:
+  enabled:
+  - nl2sql-tutorial
+  paths:
+  - plugins/nl2sql-tutorial

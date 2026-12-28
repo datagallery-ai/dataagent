@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
+from plugin_fixtures import prepare_plugin_runtime
 
 from dataagent.extensions.loading import PythonLoader
 from dataagent.extensions.tools import collect_tools
@@ -521,7 +522,7 @@ async def test_missing_integration_service_does_not_report_trial_passed(tmp_path
 
 
 async def test_tool_passes_real_model_context_unchanged(tmp_path, monkeypatch):
-    from dataagent import LaunchOptions, prepare_runtime
+    from dataagent import LaunchOptions
     from dataagent.assembly.context import AgentContext
 
     config_path = tmp_path / "config.yaml"
@@ -535,16 +536,14 @@ async def test_tool_passes_real_model_context_unchanged(tmp_path, monkeypatch):
                         "api_key": "unused",
                     }
                 },
-                "plugins": {
-                    "enabled": ["de-agent"],
-                    "config": {
-                        "de-agent": {"dataops": {"environment": "prod", "exec_user": "alice"}}
-                    },
-                },
+                "plugins": {"enabled": ["de-agent"]},
             }
         )
     )
-    host = prepare_runtime(LaunchOptions(cwd=tmp_path, config=config_path))
+    host = prepare_plugin_runtime(
+        LaunchOptions(cwd=tmp_path, config=config_path),
+        plugin_params={"de-agent": {"dataops": {"environment": "prod", "exec_user": "alice"}}},
+    )
     context = AgentContext(host, session=host.paths.for_session("native-dataops"))
     function, module = load("tools/dataops.py:dataops_probe_table")
     seen = []

@@ -1,4 +1,4 @@
-schema_version: 4
+schema_version: 5
 dataagent:
   model: primary
   entry: nl2sql
@@ -10,18 +10,10 @@ models:
     api_key: $env{LLM_API_KEY}
 plugins:
   enabled:
-  - nl2sql
-  config:
-    nl2sql:
-      model: primary
-      model_call_budget: 64
-      database:
-        db_id: mydb
-        dialect: sqlite
-        engine: sqlite
-        path: $env{NL2SQL_DATABASE_PATH}
+  - nl2sql-entry
+  paths:
+  - plugins/nl2sql-entry
 semantic:
   base_url: $env{SEMANTIC_BASE_URL}
-
 server:
   run_timeout_seconds: 180

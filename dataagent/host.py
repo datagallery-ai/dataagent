@@ -266,7 +266,7 @@ def build_extension_catalog(runtime, *, mcp_tools=None) -> ExtensionCatalog:
     session graph cache or one session's extension selection.
     """
     from dataagent.assembly.graph import load_extensions
-    from dataagent.config.plugins import contained_path, resolve_plugins
+    from dataagent.config.plugins import contained_path
     from dataagent.diagnostics.render import safe_error
     from dataagent.extensions.skills import scan_skill_directory
     from dataagent.extensions.tools import is_directly_invocable as direct_invoke
@@ -278,7 +278,7 @@ def build_extension_catalog(runtime, *, mcp_tools=None) -> ExtensionCatalog:
         defer_factories=True,
     )
     tools = {tool.name: tool for tool in compiled["tools"]}
-    selected = resolve_plugins(runtime.settings.plugins, runtime.extensions.plugin_roots)
+    selected = runtime.selected_plugins()
     origins = _plugin_origins(runtime)
     plugins: list[dict[str, Any]] = []
     diagnostics: list[dict[str, str]] = []
@@ -388,6 +388,13 @@ async def summarize_session_title(runtime, question: str, *, model=None) -> str:
     )
     title = answer.content if isinstance(answer.content, str) else ""
     return " ".join(title.split()).strip('"“”')[:80]
+
+
+def select_session_plugins(runtime, enabled):
+    """Prepare a session's installed plugins without changing the host."""
+    from dataagent.bootstrap.startup import select_session_plugins as select
+
+    return select(runtime, enabled)
 
 
 def select_session_model(runtime, alias):

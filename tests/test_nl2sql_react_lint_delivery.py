@@ -6,10 +6,11 @@ from pathlib import Path
 import pytest
 from conftest import call
 from langchain_core.messages import AIMessage
+from plugin_fixtures import prepare_plugin_runtime as prepare_runtime
 from test_nl2sql_react import local_db as local_db  # noqa: F401
 from test_nl2sql_react_control import ANSWER, PREFIX, run, sql
 
-from dataagent import LaunchOptions, prepare_runtime
+from dataagent import LaunchOptions
 from dataagent.extensions.loading import PythonLoader
 
 PLUGIN = Path(__file__).resolve().parents[1] / "dataagent/plugins/nl2sql-react"
@@ -125,9 +126,10 @@ async def test_lint_record_shows_disabled_and_probe_exclusions(local_db, tmp_pat
 
 def configured(tmp_path, **options):
     path = tmp_path / "config.yaml"
-    config = json.loads(path.read_text())
-    config["plugins"]["config"]["nl2sql-react"].update(options)
-    path.write_text(json.dumps(config))
+    manifest_path = tmp_path / ".fixture-plugins/nl2sql-react/.plugin.yaml"
+    config = json.loads(manifest_path.read_text())
+    config["params"].update(options)
+    manifest_path.write_text(json.dumps(config))
     return prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
 
 

@@ -126,7 +126,6 @@ def test_ordinary_registration_shares_serve_home_extensions(tmp_path, entry):
         REGISTERED + "plugins: {paths: ['$env{OTHER_HOME}/plugins/echo']}",
         YAML
         + "dataagent: {entry: worker, hooks: [{event: before_agent, entrypoint: 'hook.py:run'}]}",
-        REGISTERED + "plugins: {config: {example: {run_hooks: {before_run: []}}}}",
     ],
 )
 def test_registration_requires_preinstalled_extensions(tmp_path, content):
@@ -299,9 +298,9 @@ def test_installed_plugins_survive_refresh_without_home_skills(tmp_path):
     manifest.write_text("id: echo\nparams: {version: 1}")
     content = REGISTERED + "plugins: {enabled: [echo]}"
     runtime = prepare(content, tmp_path)
-    assert runtime.settings.plugins.config["echo"]["version"] == 1
+    assert runtime.plugin_params()["echo"]["version"] == 1
     manifest.write_text("id: echo\nparams: {version: 2}")
-    assert refresh_extensions(runtime).settings.plugins.config["echo"]["version"] == 2
+    assert refresh_extensions(runtime).plugin_params()["echo"]["version"] == 2
 
 
 def test_plugin_entry_owner_checked_when_extensions_refresh(tmp_path):
@@ -429,3 +428,70 @@ def test_concurrent_plugin_loads_keep_sibling_imports_local(tmp_path, monkeypatc
         assert gate.first_entered.wait(5)
         right = pool.submit(PythonLoader().load, second, "entry.py:label")
         assert (left.result(timeout=5), right.result(timeout=5)) == ("first", "second")
+
+
+@pytest.mark.parametrize(
+    "suffix, error",
+    [
+        ("schema_version: 4", "schema_version 4 is no longer supported"),
+        ("plugins: {config: {}}", "plugins.config was removed"),
+        ("plugins: {config: {echo: {version: 1}}}", "plugins.config was removed"),
+    ],
+)
+def test_registration_rejects_legacy_configuration_with_migration_error(tmp_path, suffix, error):
+    with pytest.raises(InstanceConfigError, match=error):
+        prepare(REGISTERED + suffix, tmp_path)
+
+
+def test_compiled_workflow_selects_its_own_model_independently_of_root(tmp_path):
+    import json
+    from pathlib import Path
+
+    from conftest import ScriptedModel
+
+    from dataagent import SubagentServices
+    from dataagent.bootstrap.authoring import resolve_authoring_models
+    from dataagent.bootstrap.runtime import select_session_model
+    from dataagent.extensions.loading import PythonLoader
+    from examples.copy_plugin import copy_plugin
+
+    source = Path(__file__).resolve().parents[1] / "dataagent/plugins/nl2sql"
+    root = tmp_path / "plugins/nl2sql-entry"
+    root.mkdir(parents=True)
+    (root / ".plugin.yaml").write_text(
+        (source / ".plugin.yaml")
+        .read_text()
+        .replace("id: nl2sql", "id: nl2sql-entry")
+        .replace("model: primary", "model: sql")
+    )
+    copy_plugin(source, root)
+    msg = json.dumps(
+        {
+            "agentId": "tester",
+            "schema_version": 5,
+            "models": {
+                k: {"name": k, "base_url": "http://unused", "api_key": "dummy"}
+                for k in ["primary", "sql"]
+            },
+            "dataagent": {"entry": "nl2sql"},
+            "plugins": {"enabled": ["nl2sql-entry"]},
+        }
+    )
+    opts = dict(user_id="tester", env_file=None)
+    metadata = resolve_authoring_models(msg, home=tmp_path, **opts)
+    assert metadata["selected"] == "primary"
+    assert metadata["compiledEntry"] == "nl2sql"
+    assert metadata["modelSelectable"] is False
+    runtime = parse_instance_config(msg).prepare("tester", host_home=tmp_path, **opts)
+    build = PythonLoader().load(root, "subagents/nl2sql.py:build_subagent")
+    requested = []
+
+    def get_model(name):
+        requested.append(name)
+        return ScriptedModel(responses=[])
+
+    build(runtime.plugin_params()["nl2sql-entry"], SubagentServices(get_model=get_model))
+    assert requested == ["sql"]
+    assert runtime.public_model_name() == "primary"
+    with pytest.raises(ValueError, match="does not support changing the session model"):
+        select_session_model(runtime, "sql")

@@ -113,7 +113,10 @@ async def test_background_feedback_checks_origin_before_resuming(runtime, common
     from test_api import client_for, query, sse
     from test_api_hitl import enable_hitl, pending_event
 
+    from dataagent.bootstrap.startup import refresh_extensions
+
     enable_hitl(common_plugin)
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(
         responses=[
             call(

@@ -23,7 +23,7 @@ def _render_manifest_prompt(
     if _MANIFEST_PROMPT_PARAM.search(prompt) is None:
         return prompt, False
 
-    params = runtime.settings.plugins.config.get(plugin_id, {})
+    params = runtime.plugin_params().get(plugin_id, {})
     secrets = runtime.redaction_secrets
     used_absolute_path = False
 

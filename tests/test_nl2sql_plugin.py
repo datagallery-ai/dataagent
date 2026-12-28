@@ -33,9 +33,10 @@ import pytest
 from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from mcp.client import streamable_http
+from plugin_fixtures import prepare_plugin_runtime
 
 from dataagent import DataAgentError, build_sql_service
-from dataagent.bootstrap import LaunchOptions, prepare_runtime
+from dataagent.bootstrap import LaunchOptions
 from dataagent.client import create_agent
 from dataagent.config.settings import Settings
 from dataagent.core.graph import create_deep_agent
@@ -557,14 +558,14 @@ async def test_compiled_entry_runs_nl2sql_and_writes_the_session_file(tmp_path, 
                     "entry": "nl2sql",
                     "output_root": str(tmp_path / "reports") if custom_output else None,
                 },
-                "plugins": {
-                    "enabled": ["nl2sql"],
-                    "config": {"nl2sql": _plugin_params(db_path, schema_path)},
-                },
+                "plugins": {"enabled": ["nl2sql"]},
             }
         )
     )
-    runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=config))
+    runtime = prepare_plugin_runtime(
+        LaunchOptions(cwd=tmp_path, config=config),
+        plugin_params={"nl2sql": _plugin_params(db_path, schema_path)},
+    )
     result = await create_agent(
         runtime, model=ScriptedModel(responses=list(_PLUGIN_RESPONSES))
     ).ainvoke(
@@ -610,14 +611,14 @@ async def test_compiled_nl2sql_propagates_loop_detection(
                     }
                 },
                 "dataagent": {"entry": "nl2sql" if entry else None},
-                "plugins": {
-                    "enabled": ["nl2sql"],
-                    "config": {"nl2sql": _plugin_params(db_path, schema_path)},
-                },
+                "plugins": {"enabled": ["nl2sql"]},
             }
         )
     )
-    runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=config))
+    runtime = prepare_plugin_runtime(
+        LaunchOptions(cwd=tmp_path, config=config),
+        plugin_params={"nl2sql": _plugin_params(db_path, schema_path)},
+    )
     statements = []
     connect = sqlite3.connect
 
@@ -899,12 +900,12 @@ def _compile(params, plugin_model, *, semantic_client=None, outputs_dir=None):
                     "api_key": "test-secret",
                 }
             },
-            "plugins": {"enabled": ["nl2sql"], "config": {"nl2sql": params}},
+            "plugins": {"enabled": ["nl2sql"]},
         }
     )
     return compile_extensions(
         select_plugins(settings.plugins, [PLUGIN_ROOT]),
-        plugin_params=dict(settings.plugins.config),
+        plugin_params={"nl2sql": params},
         model_resolver=lambda alias: plugin_model,
         semantic_client=semantic_client,
         outputs_dir=outputs_dir,
@@ -1502,11 +1503,13 @@ async def test_public_nl2sql_span_records_task_errors(
                     }
                 },
                 "dataagent": {"loop_detection": {"enabled": loop_detection}},
-                "plugins": {"enabled": ["nl2sql"], "config": {"nl2sql": params}},
+                "plugins": {"enabled": ["nl2sql"]},
             }
         )
     )
-    runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=config))
+    runtime = prepare_plugin_runtime(
+        LaunchOptions(cwd=tmp_path, config=config), plugin_params={"nl2sql": params}
+    )
     async with create_agent(runtime, model=ScriptedModel(responses=responses)) as agent:
         configured = list(agent.graph.config.get("callbacks") or [])
         tracer = next(item for item in configured if isinstance(item, LocalLangChainTracer))

@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
-from dataagent import safe_error
+from dataagent import load_mcp_tools, safe_error
 from dataagent.host import (
     AGENT_ID_PATTERN,
     ExtensionCatalog,
@@ -26,6 +26,7 @@ from dataagent.host import (
     extension_revision,
     is_directly_invocable,
     read_skill_document,
+    refresh_extensions,
 )
 from dataagent.server.envelopes import error, success
 from dataagent.server.instances import implicit_agent_id, read_agents
@@ -69,11 +70,24 @@ class _ExtensionState:
             runtime, mcp_tools, revision = self._snapshot()
             if self._fresh(runtime, mcp_tools, revision):
                 return self.catalog
-            catalog = await asyncio.to_thread(build_extension_catalog, runtime, mcp_tools=mcp_tools)
+            # A catalog read may precede the first run after a plugin edit. Compile
+            # a private candidate; leave session graph publication to SessionAgents.
+            candidate, tools = runtime, mcp_tools
+            if revision != self.agents.revision:
+                candidate = await asyncio.to_thread(refresh_extensions, runtime)
+                if candidate.extensions.mcp_servers != runtime.extensions.mcp_servers:
+                    tools = await load_mcp_tools(candidate)
+            catalog = await asyncio.to_thread(build_extension_catalog, candidate, mcp_tools=tools)
+            if (
+                runtime is not self.agents.runtime
+                or revision != extension_revision(runtime)
+                or catalog.revision != extension_revision(candidate)
+            ):
+                raise ValueError("Extensions changed during discovery")
             self.catalog = catalog
             self._runtime = runtime
             self._mcp_tools = mcp_tools
-            self._revision = catalog.revision
+            self._revision = revision
             return catalog
 
 
@@ -99,7 +113,14 @@ async def _catalog_for(
     async with read_agents(app, _agent_id) as agents:
         if agents is None:
             return None, _unavailable()
-        catalog = await extension_state(agents).get()
+        try:
+            catalog = await extension_state(agents).get()
+        except (ValueError, OSError, ImportError, AttributeError, TypeError):
+            return None, error(
+                "EXTENSION_RELOAD_FAILED",
+                "Extension catalog unavailable. Check the installed files and retry.",
+                503,
+            )
         return catalog, None
 
 

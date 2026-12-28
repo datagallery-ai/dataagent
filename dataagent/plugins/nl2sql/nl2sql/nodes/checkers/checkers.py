@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from langchain_core.messages import AIMessage
 
+from nl2sql.constants import BIRD_DEFAULT_CHECKERS
 from nl2sql.errors import DataAgentError
 
 from .base import DEFAULT_REPAIR_ATTEMPTS, RepairError
@@ -41,7 +42,7 @@ _CHECKERS = {
     "result": ResultChecker,
 }
 AVAILABLE_CHECKERS = tuple(_CHECKERS)
-DEFAULT_CHECKERS = ("syntax", "result")
+DEFAULT_CHECKERS = BIRD_DEFAULT_CHECKERS
 
 
 def classify_result(output: ExecutionResult) -> str:

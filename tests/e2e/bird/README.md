@@ -1,6 +1,6 @@
 # BIRD 端到端评测
 
-[run_eval.py](run_eval.py) 按题绑定 SQLite 和语义服务数据库，用 [BIRD 工作流 YAML](../../../examples/nl2sql-bird-workflow.yaml) 运行 Perceptor → Generator → Bird Validator → Selector，再将最终 SQL 与该题标准 SQL 的执行结果比较。
+[run_eval.py](run_eval.py) 按题绑定 SQLite 和语义服务数据库，用 [BIRD 工作流 YAML](../../../examples/nl2sql-bird-workflow/config.yaml) 运行 Perceptor → Generator → Bird Validator → Selector，再将最终 SQL 与该题标准 SQL 的执行结果比较。
 
 ## 准备数据与环境
 
@@ -53,13 +53,13 @@ BIRD_OUTPUT=/absolute/path/to/bird-runs
 uv run python tests/e2e/bird/run_eval.py \
   --dataset "$BIRD_DATA/dev.json" --databases "$BIRD_DATA/databases" \
   --database-map "$BIRD_DATA/database-map.json" --env-file "$BIRD_ENV" \
-  --config examples/nl2sql-bird-workflow.yaml \
+  --config examples/nl2sql-bird-workflow/config.yaml \
   --run-dir "$BIRD_OUTPUT/preflight-01" --preflight-only
 
 uv run python tests/e2e/bird/run_eval.py \
   --dataset "$BIRD_DATA/dev.json" --databases "$BIRD_DATA/databases" \
   --database-map "$BIRD_DATA/database-map.json" --env-file "$BIRD_ENV" \
-  --config examples/nl2sql-bird-workflow.yaml \
+  --config examples/nl2sql-bird-workflow/config.yaml \
   --run-dir "$BIRD_OUTPUT/main-01" --case-workers 2
 ```
 

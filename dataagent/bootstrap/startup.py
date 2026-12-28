@@ -14,14 +14,18 @@ from dataagent.bootstrap.config_files import (
     ConfigSource,
     ConfigurationFieldError,
     ConfigurationLoadError,
-    Layer,
-    _load_layer,
+    check_plugin_id,
     expand_env,
-    freeze,
     load_layers,
     merge,
+    validate_against,
 )
-from dataagent.bootstrap.discovery import locate_extensions
+from dataagent.bootstrap.discovery import (
+    bind_run_hooks,
+    discover_plugin_roots,
+    locate_extensions,
+    plugin_origins,
+)
 from dataagent.bootstrap.environment import load_env, selected_env_path
 from dataagent.bootstrap.mcp import load_mcp_config
 from dataagent.bootstrap.options import LaunchOptions
@@ -37,9 +41,10 @@ from dataagent.bootstrap.paths import (
     session_root,
 )
 from dataagent.bootstrap.runtime import PreparedRuntime, StartupReport
-from dataagent.config.plugins import contained_path, resolve_plugins
+from dataagent.config.declarations import PluginSpec
+from dataagent.config.plugins import resolve_plugins
 from dataagent.config.settings import ServerSettings
-from dataagent.config.strict_yaml import check_yaml_path, read_yaml
+from dataagent.config.strict_yaml import read_yaml
 
 
 class SandboxPolicyError(ConfigurationLoadError):
@@ -84,6 +89,7 @@ def _prepare_layers(
     cli_config,
     *,
     registered=False,
+    manifest_transform=None,
 ):
     settings = merge(layers)
 
@@ -142,6 +148,7 @@ def _prepare_layers(
         dotenv,
         include_home=include_home,
         registered=registered,
+        manifest_transform=manifest_transform,
     )
 
     # Step4. Keep applied configuration sources visible in the returned PreparedRuntime.
@@ -177,6 +184,7 @@ def _prepare_layers(
     )
     runtime = PreparedRuntime(
         settings=settings,
+        plugins=tuple(selected),
         paths=paths,
         report=report,
         extensions=extensions,
@@ -209,6 +217,7 @@ def refresh_extensions(runtime: PreparedRuntime) -> PreparedRuntime:
             extensions=fresh.extensions,
             report=fresh.report,
             plugin_entry=entry,
+            plugins=fresh.plugins,
         )
     home = runtime.paths.home
     cli_config = next((item.path for item in runtime.report.configs if item.scope == "cli"), None)
@@ -226,7 +235,7 @@ def refresh_extensions(runtime: PreparedRuntime) -> PreparedRuntime:
             ),
         }
     )
-    settings, extensions, origins, plugin_sources, _ = _configure_extensions(
+    settings, extensions, origins, plugin_sources, plugins = _configure_extensions(
         runtime.paths,
         layers,
         settings,
@@ -247,7 +256,13 @@ def refresh_extensions(runtime: PreparedRuntime) -> PreparedRuntime:
             ),
         ),
     )
-    return replace(runtime, settings=settings, extensions=extensions, report=report)
+    return replace(
+        runtime,
+        settings=settings,
+        extensions=extensions,
+        report=report,
+        plugins=plugins,
+    )
 
 
 def server_listen(options: LaunchOptions | None = None) -> tuple[str, int]:
@@ -285,23 +300,31 @@ def _explicit_file(value, cwd: Path) -> Path | None:
 
 
 def _configure_extensions(
-    paths, layers, settings, environment, dotenv, *, include_home, registered=False
+    paths,
+    layers,
+    settings,
+    environment,
+    dotenv,
+    *,
+    include_home,
+    registered=False,
+    manifest_transform=None,
 ):
     try:
         settings, locations, origins, sources, selected = _configure_plugins(
-            paths, layers, settings, environment, dotenv, include_home=include_home
+            paths,
+            layers,
+            settings,
+            environment,
+            dotenv,
+            include_home=include_home,
+            manifest_transform=manifest_transform,
         )
     except (ValueError, OSError):
         if registered:
             raise ConfigurationFieldError("Invalid preinstalled plugin", "plugins") from None
         raise
-    mcp_roots = tuple(
-        dict.fromkeys(
-            root.resolve()
-            for root in (*locations.plugin_roots, *settings.plugins.paths)
-            if root.name in settings.plugins.enabled
-        )
-    )
+    mcp_roots = tuple(root for root, _ in selected)
     locations = replace(
         locations,
         mcp_servers=load_mcp_config(
@@ -311,49 +334,84 @@ def _configure_extensions(
     return settings, locations, origins, sources, selected
 
 
-def _configure_plugins(paths, layers, settings, environment, dotenv, *, include_home):
-    candidates, _ = locate_extensions(paths, layers, settings, include_home=include_home)
-    selected = resolve_plugins(settings.plugins, candidates.plugin_roots)
-    defaults = []
-    for root, spec in selected:
-        if spec.params:
-            source = contained_path(root, ".plugin.yaml")
-            params = expand_env(
-                spec.params,
-                environment,
-                source=source,
-                home=paths.home,
-                location=("params",),
-                dotenv=dotenv,
-            )
-            defaults.append(
-                Layer(
-                    scope="plugin",
-                    path=source,
-                    data=freeze({"plugins": {"config": {spec.id: params}}}),
-                    env=environment,
-                    home=paths.home,
-                    base_dir=root,
-                    dotenv=dotenv,
-                )
-            )
-        if spec.defaults_file is not None:
-            check_yaml_path(Path(spec.defaults_file))
-            layer = _load_layer(
-                "plugin",
-                contained_path(root, spec.defaults_file),
-                env=environment,
-                home=paths.home,
-                dotenv=dotenv,
-            )
-            defaults.append(replace(layer, base_dir=root))
-    combined = (*defaults, *layers)
-    effective = merge(combined)
-    # Refresh only replaces plugin settings; host models, input paths and policy stay fixed.
-    plugins = effective.plugins.model_copy(
-        update={"enabled": tuple(spec.id for _, spec in selected)}
+def _configure_plugins(
+    paths, layers, settings, environment, dotenv, *, include_home, manifest_transform=None
+):
+    roots, _ = discover_plugin_roots(paths)
+    settings, selected = _resolve_selection(
+        paths, settings, roots, environment, dotenv, manifest_transform=manifest_transform
     )
-    settings = settings.model_copy(update={"plugins": plugins})
-    locations, origins = locate_extensions(paths, combined, settings, include_home=include_home)
-    sources = tuple(ConfigSource("plugin", layer.path, True) for layer in defaults)
+    locations, origins = locate_extensions(paths, layers, settings, include_home=include_home)
+    locations = replace(locations, run_hooks=bind_run_hooks(selected))
+    sources = tuple(ConfigSource("plugin", root / ".plugin.yaml", True) for root, _ in selected)
     return settings, locations, origins, sources, selected
+
+
+def _resolve_selection(
+    paths, settings, roots, environment, dotenv, *, manifest_transform=None, prepared=()
+):
+    snapshots = dict(prepared)
+
+    def load_manifest(source):
+        if source.parent in snapshots:
+            return snapshots[source.parent].model_copy(deep=True)
+        raw = read_yaml(source)
+        check_plugin_id(raw)
+        if manifest_transform is not None:
+            raw = manifest_transform(source.parent.name, raw)
+        raw = expand_env(raw, environment, source=source, home=paths.home, dotenv=dotenv)
+        return validate_against(PluginSpec, raw, source)
+
+    selected = resolve_plugins(settings.plugins, roots, load_manifest=load_manifest)
+    settings = settings.model_copy(
+        update={
+            "plugins": settings.plugins.model_copy(
+                update={"enabled": tuple(spec.id for _, spec in selected)}
+            )
+        }
+    )
+    return settings, tuple(selected)
+
+
+def select_session_plugins(runtime: PreparedRuntime, enabled) -> PreparedRuntime:
+    """Resolve optional plugins on demand, preserving the instance's bound manifests."""
+    enabled = tuple(dict.fromkeys(enabled))
+    if enabled == runtime.settings.plugins.enabled:
+        return runtime
+    settings = runtime.settings.model_copy(
+        update={"plugins": runtime.settings.plugins.model_copy(update={"enabled": enabled})}
+    )
+    home = runtime.paths.home
+    env_file = runtime.report.env_file
+    dotenv = selected_env_path(home, env_file)
+    roots, categories = discover_plugin_roots(runtime.paths)
+    try:
+        environment = load_env((dotenv,), env_file).values
+        settings, selected = _resolve_selection(
+            runtime.paths, settings, roots, environment, dotenv, prepared=runtime.plugins
+        )
+        hooks = bind_run_hooks(selected)
+        servers = {}
+        if runtime.plugin_entry is None or runtime.plugin_entry.kind != "manifest":
+            servers = load_mcp_config(
+                home,
+                [root for root, _ in selected],
+                environment,
+                dotenv=dotenv,
+                include_home=runtime.extensions.include_home,
+            )
+    except (ValueError, OSError):
+        # Installed manifests may contain credentials and host-only paths.
+        raise ValueError("Invalid session plugin selection or dependency") from None
+    extensions = replace(
+        runtime.extensions, plugin_roots=tuple(roots), run_hooks=hooks, mcp_servers=servers
+    )
+    configs = tuple(ConfigSource("plugin", root / ".plugin.yaml", True) for root, _ in selected)
+    report = replace(
+        runtime.report,
+        plugin_origins=plugin_origins(settings, roots, categories),
+        configs=(*configs, *(c for c in runtime.report.configs if c.scope != "plugin")),
+    )
+    return replace(
+        runtime, settings=settings, plugins=selected, extensions=extensions, report=report
+    )

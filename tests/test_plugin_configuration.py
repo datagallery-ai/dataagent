@@ -11,10 +11,8 @@ from langgraph.types import Command
 
 from dataagent import LaunchOptions, prepare_runtime
 from dataagent.assembly.context import AgentContext
-from dataagent.bootstrap.discovery import extension_revision
 from dataagent.bootstrap.startup import refresh_extensions
 from dataagent.config.declarations import HookSpec
-from dataagent.config.strict_yaml import read_yaml
 from dataagent.extensions.hooks import compile_hook
 from dataagent.extensions.run_hooks import RunHook
 
@@ -24,8 +22,7 @@ def _plugin(home, name, *, requires=(), config=None):
     path.mkdir(parents=True, exist_ok=True)
     manifest = {"id": name, "requires": list(requires)}
     if config is not None:
-        manifest["defaults_file"] = "defaults.yaml"
-        (path / "defaults.yaml").write_text(json.dumps({"plugins": {"config": config}}))
+        manifest["params"] = config.get(name, {})
     (path / ".plugin.yaml").write_text(json.dumps(manifest))
     return path
 
@@ -42,72 +39,11 @@ def _runtime(tmp_path, enabled, config=None):
                         "api_key": "unused",
                     }
                 },
-                "plugins": {"enabled": enabled, "config": config or {}},
+                "plugins": {"enabled": enabled},
             }
         )
     )
     return prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
-
-
-def test_dependencies_merge_defaults_and_keep_hook_sources(tmp_path):
-    """A diamond loads once, dependencies precede dependents, and user values win."""
-    home = tmp_path / "home"
-    a = _plugin(home, "a", config={"a": {"x": 1, "nested": {"left": 1}, "nodes": [1, 2]}})
-    _plugin(home, "b", requires=["a"], config={"a": {"x": 2, "nested": {"right": 2}}})
-    _plugin(home, "c", requires=["a"])
-    d = _plugin(
-        home,
-        "d",
-        requires=["b", "c"],
-        config={
-            "a": {
-                "run_hooks": {
-                    "before_run": [{"entrypoint": "hooks.py:apply"}],
-                }
-            }
-        },
-    )
-    runtime = _runtime(tmp_path, ["d"], {"a": {"x": 3, "nodes": [4]}})
-    assert runtime.settings.plugins.enabled == ("a", "b", "c", "d")
-    value = runtime.settings.plugins.config.get("a")
-    assert value.get("x") == 3
-    assert value.get("nested") == {"left": 1, "right": 2}
-    assert value.get("nodes") == [4]
-    assert runtime.extensions.run_hooks.get("a")[0].base_dir == d.resolve()
-    assert any(item.path == a / "defaults.yaml" for item in runtime.report.configs)
-
-
-def test_dependency_errors_and_paths_are_checked(tmp_path):
-    """Missing dependencies, cycles and escaping config paths fail before Python imports."""
-    home = tmp_path / "home"
-    a = _plugin(home, "a", requires=["b"])
-    with pytest.raises(ValueError, match="not found"):
-        _runtime(tmp_path, ["a"])
-    _plugin(home, "b", requires=["a"])
-    with pytest.raises(ValueError, match="a -> b -> a"):
-        _runtime(tmp_path, ["a"])
-    (a.parent / "outside.yaml").write_text("{}")
-    (a / ".plugin.yaml").write_text(json.dumps({"id": "a", "defaults_file": "../outside.yaml"}))
-    with pytest.raises(ValueError, match="escapes"):
-        _runtime(tmp_path, ["a"])
-
-
-def test_refresh_rebuilds_defaults_and_tracks_external_hook_source(tmp_path):
-    """Refresh does not accumulate Hooks twice and watches user-declared handler files."""
-    p = _plugin(tmp_path / "home", "a", config={"a": {"x": 1}})
-    hook = tmp_path / "hook.py"
-    hook.write_text("def handle(state, runtime, *, params):\n    return None\n")
-    runtime = _runtime(
-        tmp_path, ["a"], {"a": {"run_hooks": {"before_run": [{"entrypoint": "hook.py:handle"}]}}}
-    )
-    old = extension_revision(runtime)
-    hook.write_text(hook.read_text() + "# changed\n")
-    assert extension_revision(runtime) != old
-    (p / "defaults.yaml").write_text(json.dumps({"plugins": {"config": {"a": {"x": 2}}}}))
-    updated = refresh_extensions(runtime)
-    assert updated.settings.plugins.config.get("a").get("x") == 2
-    assert len(updated.extensions.run_hooks.get("a")) == 1
-    assert runtime.settings.plugins.config.get("a").get("x") == 1
 
 
 def test_context_exposes_copied_config_and_bound_session(tmp_path):
@@ -236,31 +172,6 @@ async def test_nl2sql_perceptor_preserves_explicit_context_including_empty_value
     assert result.get("sql_rules") == "from hook"
 
 
-def test_plugin_defaults_cannot_change_host_settings(tmp_path):
-    """Config fragments cannot recursively enable plugins or override model credentials."""
-    root = _plugin(tmp_path / "home", "a", config={})
-    (root / "defaults.yaml").write_text(json.dumps({"plugins": {"enabled": ["b"]}}))
-    with pytest.raises(ValueError, match="only contribute plugins.config"):
-        _runtime(tmp_path, ["a"])
-
-
-def test_run_hooks_without_a_compiled_subagent_fail_instead_of_being_ignored(tmp_path):
-    from conftest import ScriptedModel
-
-    from dataagent.lowlevel import build_graph
-
-    _plugin(tmp_path / "home", "a")
-    hook = tmp_path / "hook.py"
-    hook.write_text("def handle(value, runtime, *, params):\n    return None\n")
-    runtime = _runtime(
-        tmp_path, ["a"], {"a": {"run_hooks": {"before_run": [{"entrypoint": "hook.py:handle"}]}}}
-    )
-    with pytest.raises(
-        ValueError, match=r"plugins\.config\.a\.run_hooks needs a compiled SubAgent"
-    ):
-        build_graph(runtime, model=ScriptedModel(responses=[]))
-
-
 def test_subagent_services_expose_only_factory_inputs():
     from dataclasses import fields
 
@@ -281,36 +192,6 @@ def _inline_params(plugin, params):
     path.write_text(json.dumps(manifest))
 
 
-def test_inline_params_merge_overrides_and_refresh(tmp_path, monkeypatch):
-    plugin = _plugin(tmp_path / "home", "a", config={"a": {"quality": {"sample_size": 20}}})
-    monkeypatch.setenv("TOOL_TEST_ENDPOINT", "startup")
-    _inline_params(
-        plugin,
-        {
-            "quality": {"sample_size": 10, "exclude_fields": ["id"]},
-            "endpoint": "$env{TOOL_TEST_ENDPOINT}",
-        },
-    )
-    runtime = _runtime(tmp_path, ["a"], {"a": {"quality": {"exclude_fields": []}}})
-    context = AgentContext(runtime)
-    assert context.get_plugin_config("a") == {
-        "quality": {"sample_size": 20, "exclude_fields": []},
-        "endpoint": "startup",
-    }
-    assert any(item.path == plugin / ".plugin.yaml" for item in runtime.report.configs)
-    # Invocation uses the prepared configuration; refresh rereads the manifest and environment.
-    revision = extension_revision(runtime)
-    _inline_params(plugin, {"quality": {"enabled": True}, "endpoint": "$env{TOOL_TEST_ENDPOINT}"})
-    monkeypatch.setenv("TOOL_TEST_ENDPOINT", "refreshed")
-    assert extension_revision(runtime) != revision
-    refreshed = refresh_extensions(runtime)
-    assert AgentContext(refreshed).get_plugin_config("a") == {
-        "quality": {"sample_size": 20, "exclude_fields": [], "enabled": True},
-        "endpoint": "refreshed",
-    }
-    assert context.get_plugin_config("a")["endpoint"] == "startup"
-
-
 def test_inline_params_bind_run_hooks_to_plugin_root(tmp_path):
     plugin = _plugin(tmp_path / "home", "a")
     _inline_params(
@@ -326,59 +207,6 @@ def test_inline_params_bind_run_hooks_to_plugin_root(tmp_path):
     assert binding.spec.event == "before_run"
     refreshed = refresh_extensions(runtime)
     assert len(refreshed.extensions.run_hooks["a"]) == 1
-
-
-def test_de_agent_manifest_params_reach_runtime(tmp_path):
-    root = Path(__file__).resolve().parents[1] / "dataagent/plugins/de-agent"
-    manifest = read_yaml(root / ".plugin.yaml")
-    public = read_yaml(root / "config.yaml")["plugins"]["config"]["de-agent"]
-    assert set(manifest["params"]) == {
-        "word_roots",
-        "data_task_ir",
-        "delivery",
-        "dataops",
-        "trial_compute_table",
-        "dataops_validate_data",
-        "sql_checkers",
-        "history_sql",
-    }
-    assert set(public) == {"model", "allowed_databases"}
-    runtime = _runtime(tmp_path, ["de-agent"])
-    context = AgentContext(runtime)
-    assert context.get_plugin_config("de-agent") == {**public, **manifest["params"]}
-    assert manifest["hitl"]["hitl_auto_resolve"] is False
-    assert manifest["hitl"]["hitl_task_index_path"] == ""
-    assert manifest["hitl"]["hitl_budget"] == 4
-    assert context.get_plugin_config("de-agent")["history_sql"] == {
-        "enabled": False,
-        "corpus_path": None,
-    }
-    assert context.get_plugin_config("de-agent")["dataops"]["timeout_s"] == 3600
-    assert (
-        context.get_plugin_config("de-agent")["sql_checkers"]["dataops_validation_enabled"] is True
-    )
-    # The existing explicit product override contract remains unchanged.
-    runtime = _runtime(
-        tmp_path,
-        ["de-agent"],
-        {
-            "de-agent": {
-                "dataops": {"timeout_s": 45},
-                "trial_compute_table": {"quality_check": {"sample_size": 1000}},
-                "dataops_validate_data": {"quality_check": {"sample_size": 2000}},
-                "history_sql": {"enabled": True},
-            }
-        },
-    )
-    params = AgentContext(runtime).get_plugin_config("de-agent")
-    assert params["history_sql"] == {"enabled": True, "corpus_path": None}
-    assert params["dataops"]["timeout_s"] == 45
-    assert params["dataops"]["poll_interval_ms"] == 30000
-
-    assert params["trial_compute_table"]["quality_check"]["sample_size"] == 1000
-    assert params["dataops_validate_data"]["quality_check"]["sample_size"] == 2000
-    for name in ("trial_compute_table", "dataops_validate_data"):
-        assert params[name]["quality_check"]["thresholds"]["pk_duplicate_rate_threshold"] == 0
 
 
 @pytest.mark.parametrize(

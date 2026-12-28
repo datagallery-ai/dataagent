@@ -22,7 +22,7 @@ from ..utils.history_sql.downloader import (
 def run(args: argparse.Namespace) -> int:
     try:
         runtime = prepare_runtime(LaunchOptions(config=args.config, env_file=args.env_file))
-        options = runtime.settings.plugins.config.get("de-agent", {}).get("history_sql", {})
+        options = runtime.plugin_params().get("de-agent", {}).get("history_sql", {})
         if args.if_enabled and not enabled(options):
             print(json.dumps({"status": "disabled", "written": 0}))
             return 0

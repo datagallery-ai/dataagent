@@ -3,3 +3,14 @@ id: nl2sql
 system_prompt_file: prompts/routing.md
 subagents:
 - subagents/nl2sql.yaml
+params:
+  model: primary
+  database:
+    dialect: hive
+  nodes: [perceptor, generator, validator, reflector]
+  generator:
+    strategies: [prompt]
+  validator:
+    read_only: false
+    db_explain: false
+    sql_security_enabled: false

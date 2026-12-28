@@ -40,8 +40,8 @@ async def test_sdk_bootstrap_with_generated_config(tmp_path, monkeypatch):
     ) as client:
         model = ScriptedModel(
             responses=[
-                call("data-qa__get_ontology_description_tool", {}),
-                call("data-qa__request_human_feedback", {"question": "继续吗？"}),
+                call("data-qa-bio__get_ontology_description_tool", {}),
+                call("data-qa-bio__request_human_feedback", {"question": "继续吗？"}),
                 AIMessage(content="完成"),
             ]
         )
@@ -60,20 +60,17 @@ async def test_sdk_bootstrap_with_generated_config(tmp_path, monkeypatch):
             schema = next(
                 m
                 for m in state["messages"]
-                if getattr(m, "name", None) == "data-qa__get_ontology_description_tool"
+                if getattr(m, "name", None) == "data-qa-bio__get_ontology_description_tool"
             )
             assert json.loads(schema.content)["tables"]
             assert transcript[0]["consumed"]
-            routing = (
-                (Path(__file__).parents[1] / "dataagent/plugins/data-qa/prompts/routing.md")
-                .read_text()
-                .strip()
-            )
+            routing = (db.parent / "plugins/data-qa-bio/prompts/routing.md").read_text().strip()
             for messages in model.requests:
                 system = "\n".join(m.text for m in messages if m.type == "system")
                 assert system.count(routing) == 1
                 assert (
-                    system.count("必须调用 `data-qa__request_human_feedback` 工具获取用户回复") == 1
+                    system.count("必须调用 `data-qa-bio__request_human_feedback` 工具获取用户回复")
+                    == 1
                 )
         disabled = replay.config_for(db)
         disabled["plugins"]["enabled"] = ["nl2sql"]
@@ -84,8 +81,8 @@ async def test_sdk_bootstrap_with_generated_config(tmp_path, monkeypatch):
             await agent.ainvoke({"messages": [("user", "hello")]})
         assert all(routing not in m.text for m in model.requests[0] if m.type == "system")
         assert not {
-            "data-qa__get_ontology_description_tool",
-            "data-qa__request_human_feedback",
+            "data-qa-bio__get_ontology_description_tool",
+            "data-qa-bio__request_human_feedback",
         }.intersection(model.tool_schemas[-1])
     assert runtime.settings.dataagent.entry is None
 
@@ -111,11 +108,19 @@ async def test_prepare_all_is_self_contained_and_needs_no_model(tmp_path, monkey
         assert not (output / "home/plugins").exists()
         for item in results:
             config = json.loads((output / item["key"] / "config.yaml").read_text())
-            assert config["plugins"]["enabled"] == ["nl2sql", "data-qa"]
-            assert Path(config["plugins"]["config"]["nl2sql"]["database"]["path"]).is_file()
-            assert Path(
-                config["plugins"]["config"]["nl2sql"]["perceptor"]["user_sql_rules"]
-            ).is_file()
+            assert config["plugins"]["enabled"] == ["nl2sql-bio", "data-qa-bio"]
+            import yaml
+
+            params = yaml.safe_load(
+                (
+                    next(
+                        Path(p) for p in config["plugins"]["paths"] if Path(p).name == "nl2sql-bio"
+                    )
+                    / ".plugin.yaml"
+                ).read_text()
+            )["params"]
+            assert Path(params["database"]["path"]).is_file()
+            assert Path(params["perceptor"]["user_sql_rules"]).is_file()
 
 
 async def test_ontology_ignores_malformed_table_entries():

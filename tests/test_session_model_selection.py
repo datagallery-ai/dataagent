@@ -8,6 +8,8 @@ from test_a2a_server import message, rpc, task_of
 from test_api import client_for, query, sse
 from test_api_hitl import enable_hitl, history_event, pending_event
 
+from dataagent.bootstrap.startup import refresh_extensions
+
 
 def choices(runtime):
     primary = runtime.settings.models[runtime.settings.dataagent.model]
@@ -98,6 +100,7 @@ async def test_selected_model_participates_in_idempotency(runtime):
 )
 async def test_hitl_reply_keeps_paused_choices(runtime, common_plugin, reply_choices):
     enable_hitl(common_plugin)
+    runtime = refresh_extensions(runtime)
     runtime = choices(runtime)
     model = ScriptedModel(
         responses=[
@@ -149,6 +152,7 @@ async def test_hitl_reply_keeps_paused_choices(runtime, common_plugin, reply_cho
 async def test_policy_history_survives_turn_without_hitl_and_restart(runtime, common_plugin):
     params = {"question": "Approve test-secret?", "options": ["Yes", "No"]}
     enable_hitl(common_plugin, policies=[{"id": "review", "at": "before_model", "params": params}])
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(responses=[AIMessage(content="Reviewed"), AIMessage(content="Next")])
     url = "/api/v1/sessions/thread-1"
     async with client_for(runtime, model) as (client, _):
@@ -198,6 +202,7 @@ async def test_unavailable_historical_model_does_not_block_reading_checkpoint(ru
 
 async def test_unavailable_historical_model_preserves_hitl_history(runtime, common_plugin):
     enable_hitl(common_plugin)
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(
         responses=[
             call("request_human_feedback", {"question": "Which ID?"}, "ask"),

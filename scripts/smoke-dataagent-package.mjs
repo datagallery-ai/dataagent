@@ -174,7 +174,10 @@ config = yaml.safe_load((home / 'config.yaml').read_text())
 config['models']['primary'] = dict(provider='openai', name='package-model', base_url=${JSON.stringify(`http://127.0.0.1:${providerPort}/v1`)}, api_key='fixture-package-key', max_retries=0)
 config['server'] = dict(host='127.0.0.1', port=${apiPort})
 config['plugins']['enabled'] = ['data-qa']
-config['plugins']['config'] = {'data-qa': {'database': 'fixture'}}
+manifest_path = plugins / 'data-qa' / '.plugin.yaml'
+manifest = yaml.safe_load(manifest_path.read_text())
+manifest.setdefault('params', {})['database'] = 'fixture'
+manifest_path.write_text(yaml.safe_dump(manifest, allow_unicode=True))
 (home / 'config.yaml').write_text(yaml.safe_dump(config, allow_unicode=True))
 `], { cwd: temporary });
     await run(cli, ["--help"], { cwd: temporary });

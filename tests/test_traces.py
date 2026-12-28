@@ -15,6 +15,7 @@ from conftest import ScriptedModel, call
 from google.protobuf.json_format import ParseDict
 from langchain_core.messages import AIMessage
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+from plugin_fixtures import bind_test_plugins
 from test_api import client_for, query, sse, terminal
 
 from dataagent import create_agent
@@ -529,13 +530,15 @@ async def test_parallel_subagents_have_distinct_parent_tools(runtime):
 
 
 async def test_sdk_trace_keeps_automatic_general_purpose_messages(runtime):
-    runtime = replace(
-        runtime,
-        settings=runtime.settings.model_copy(
-            update={
-                "plugins": runtime.settings.plugins.model_copy(update={"enabled": ()}),
-            }
-        ),
+    runtime = bind_test_plugins(
+        replace(
+            runtime,
+            settings=runtime.settings.model_copy(
+                update={
+                    "plugins": runtime.settings.plugins.model_copy(update={"enabled": ()}),
+                }
+            ),
+        )
     )
     model = ScriptedModel(
         responses=[

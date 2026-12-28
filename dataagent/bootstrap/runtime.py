@@ -44,6 +44,14 @@ class PreparedRuntime:
     model_environment: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
     model_name_sources: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
     a2a_auth_token: str | None = field(default=None, repr=False, compare=False)
+    plugins: tuple[tuple[Path, PluginSpec], ...] = field(default=(), repr=False)
+
+    def selected_plugins(self) -> list[tuple[Path, PluginSpec]]:
+        """Copy the prepared declarations without rereading any files."""
+        return [(root, spec.model_copy(deep=True)) for root, spec in self.plugins]
+
+    def plugin_params(self) -> dict[str, dict]:
+        return {spec.id: spec.params for _, spec in self.selected_plugins()}
 
     plugin_entry: PluginEntry | None = None
     refresh_registered: Callable[[], "PreparedRuntime"] | None = field(
@@ -66,11 +74,7 @@ class PreparedRuntime:
 
     @property
     def model_display_alias(self) -> str:
-        # The built-in compiled NL2SQL entry resolves its own explicitly configured model.
-        if not self.session_model_selectable and self.settings.dataagent.entry == "nl2sql":
-            alias = self.settings.plugins.config.get("nl2sql", {}).get("model")
-            if isinstance(alias, str) and alias in self.settings.models:
-                return alias
+        """The root configuration cannot describe models chosen inside a compiled workflow."""
         return self.settings.dataagent.model
 
     def public_model_name(self) -> str:
@@ -116,6 +120,20 @@ class PreparedRuntime:
                 secrets.append(agent.auth_token.get_secret_value())
         if self.a2a_auth_token:
             secrets.append(self.a2a_auth_token)
+
+        def plugin_secrets(value):
+            if isinstance(value, Mapping):
+                for key, item in value.items():
+                    if is_secret_name(key) and isinstance(item, str):
+                        secrets.append(item)
+                    else:
+                        plugin_secrets(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    plugin_secrets(item)
+
+        for _, plugin in self.plugins:
+            plugin_secrets(plugin.model_dump())
         return tuple(dict.fromkeys(value for value in secrets if value))
 
 

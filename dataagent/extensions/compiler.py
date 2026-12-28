@@ -13,7 +13,11 @@ from dataagent.extensions.hooks import compile_hooks
 from dataagent.extensions.loading import PythonLoader, load_plugin_prompt
 from dataagent.extensions.plugin_state import compile_plugin_state
 from dataagent.extensions.skills import collect_loose_skills, compile_skill_sources
-from dataagent.extensions.subagents import collect_subagents, materialize_subagents
+from dataagent.extensions.subagents import (
+    TaskInputMiddleware,
+    collect_subagents,
+    materialize_subagents,
+)
 from dataagent.extensions.tools import collect_tools
 from dataagent.semantic_client import SemanticServiceClient
 
@@ -38,7 +42,7 @@ def compile_extensions(
 ) -> dict[str, Any]:
     """Combine plugins and standalone resources without adding host execution policy.
 
-    ``plugin_params`` (Agent configuration ``plugins.config``), ``model_resolver``,
+    ``plugin_params`` (prepared plugin manifest parameters), ``model_resolver``,
     ``semantic_client`` (the host-owned semantic-service client) and ``outputs_dir``
     (the session output directory) reach compiled-subagent graph factories;
     standard declarations ignore them.
@@ -89,12 +93,18 @@ def compile_extensions(
     compiled_hooks.extend(
         compile_hitl(hitl_sources, tool_names=tool_registry, validate_update=validate_update)
     )
+    targets = {child.name for _, _, child in child_specs if child.kind == "compiled"}
+    if targets and any(
+        hook.event == "before_tool" and hook.matcher in (None, "task")
+        for _, hook in all_hook_entries
+    ):
+        compiled_hooks.append(TaskInputMiddleware(targets))
     if plugin_state is not None:
         compiled_hooks.insert(0, plugin_state)
     with_workflow = {plugin_id for _, plugin_id, child in child_specs if child.kind == "compiled"}
     for plugin_id in sorted(set(run_hook_entries or {}) & plugin_ids - with_workflow):
         raise ValueError(
-            f"plugins.config.{plugin_id}.run_hooks needs a compiled SubAgent in that plugin; "
+            f"{plugin_id}/.plugin.yaml params.run_hooks needs a compiled SubAgent in that plugin; "
             "use dataagent.hooks or the plugin's hooks for Agent Hooks"
         )
     children = materialize_subagents(
@@ -102,7 +112,9 @@ def compile_extensions(
         tool_registry=tool_registry,
         loader=loader,
         skill_sources=compiled_skill_sources,
-        plugin_params=plugin_params,
+        plugin_params=plugin_params
+        if plugin_params is not None
+        else {spec.id: spec.params for _, spec in selected_plugins},
         model_resolver=model_resolver,
         semantic_client=semantic_client,
         context=context,

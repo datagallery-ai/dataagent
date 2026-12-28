@@ -11,7 +11,7 @@ from dataagent import create_agent
 
 async def main(env_file: Path | None) -> None:
     thread_id = "sqlite-parent-tutorial"
-    runtime, session = prepare_case(env_file, config_name="config.parent.yaml", thread_id=thread_id)
+    runtime, session = prepare_case(env_file, config_name="parent/config.yaml", thread_id=thread_id)
     report_file = session.outputs / "regional-sales.md"
     question = QUESTION + (
         " Delegate this database query once to the nl2sql subagent through the task tool. "

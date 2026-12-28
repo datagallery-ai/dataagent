@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 from langchain_core.messages import HumanMessage, ToolMessage
+from plugin_fixtures import prepare_plugin_runtime
 
-from dataagent import LaunchOptions, create_agent, prepare_runtime
+from dataagent import LaunchOptions, create_agent
 from dataagent.assembly.context import AgentContext
 from dataagent.assembly.graph import load_extensions
 from dataagent.extensions.loading import PythonLoader
@@ -37,14 +38,14 @@ def _live_runtime(tmp_path):
                 },
                 "dataagent": {"limits": {"model_calls_per_agent": 25}},
                 "semantic": {"base_url": semantic_url, "timeout_seconds": 30},
-                "plugins": {
-                    "enabled": ["de-agent"],
-                    "config": {"de-agent": {"dataops": {"enabled": False}}},
-                },
+                "plugins": {"enabled": ["de-agent"]},
             }
         )
     )
-    return prepare_runtime(LaunchOptions(cwd=tmp_path, config=config, env_file=Path(env_file)))
+    return prepare_plugin_runtime(
+        LaunchOptions(cwd=tmp_path, config=config, env_file=Path(env_file)),
+        plugin_params={"de-agent": {"dataops": {"enabled": False}}},
+    )
 
 
 @pytest.mark.live

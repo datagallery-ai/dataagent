@@ -79,3 +79,32 @@ calling Agent `/validate`. The resources catalog now marks each plugin's `source
 as `builtin` or `home`, allowing X to reject imports that overwrite built-ins.
 This contract preserves the incoming plugin-import feature without installing the
 DataAgent Python package in X. It does not introduce a Schema endpoint.
+
+## Instance-specific manifests
+
+For an immutable build, POST JSON to `/api/v1/runtime/validate` and
+`/api/v1/runtime/resolve-models`. Use the same payload to register with
+`POST /api/v1/agents` and Content-Type `application/vnd.datagallery.agent-bundle+json`.
+The existing `application/yaml` registration remains available.
+
+```json
+{
+  "yaml": "schema_version: 5\nmodels: {primary: {name: demo, api_key: '$env{LLM_API_KEY}', base_url: '$env{LLM_BASE_URL}'}}\nplugins: {enabled: [report]}\n",
+  "instance_manifests": {
+    "report": "id: report\nsystem_prompt_file: prompts/agent.md\nparams: {language: English}\n"
+  }
+}
+```
+
+Each value is a complete declaration for an enabled plugin or dependency.
+Runtime compares the original YAML structures before environment substitution.
+Only `params` may differ. `params.run_hooks` and the installed executable declarations
+must remain identical. A supplied `params` map replaces the entire map. Runtime
+uses installed code and stores the registration separately from shared plugin files.
+The optional `plugin_manifests` field on validation still asserts exact agreement
+with the installed source, including its original parameters.
+
+Registration and `POST /api/v1/agents/{agentId}/load` reject v4 configurations
+and `plugins.config` with HTTP 422. Migrate workspace sources manually, rebuild
+and create a new instance. Loading a v5 instance verifies its registered
+configuration and any bundled manifests without rewriting the source.

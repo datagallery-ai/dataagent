@@ -100,7 +100,9 @@ config.yaml
 !examples/config.yaml
 .dataagent_v2/
 workspace/
-!dataagent/plugins/de-agent/config.yaml
 
 # Local runtime state
 .local/
+
+!examples/**/config.yaml
+!examples/**/.plugin.yaml

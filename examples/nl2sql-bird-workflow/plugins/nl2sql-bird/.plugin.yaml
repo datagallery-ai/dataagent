@@ -1,0 +1,46 @@
+schema_version: 3
+id: nl2sql-bird
+system_prompt_file: prompts/routing.md
+subagents:
+- subagents/nl2sql.yaml
+params:
+  model: primary
+  model_call_budget: 256
+  result_files: false
+  nodes:
+  - perceptor
+  - generator
+  - bird-validator
+  - selector
+  database:
+    db_id: $env{BIRD_SEMANTIC_DATABASE_NAME}
+    dialect: sqlite
+    engine: sqlite
+    path: $env{BIRD_SQLITE_PATH}
+  perceptor:
+    schema_mode: bird
+    user_sql_rules: sql_rules_bird
+  generator:
+    strategies:
+    - dc
+    - skeleton
+    - icl
+    num_workers: 3
+    num_samples: 1
+    parse_retries: 3
+  bird-validator:
+    checkers:
+    - syntax
+    - join
+    - order_by_limit
+    - time
+    - select
+    - max_min
+    - order_by_null
+    - result
+    repair_attempts: 10
+    preview_limit: 5
+    sql_security_enabled: false
+  selector:
+    shortcut: 1
+    sel_retries: 0

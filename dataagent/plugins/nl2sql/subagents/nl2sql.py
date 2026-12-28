@@ -14,7 +14,7 @@
 
 The host compiles ``subagents/nl2sql.yaml`` (``kind="compiled"``), calls
 ``build_subagent(params, services)`` with the Agent configuration's
-``plugins.config.nl2sql`` mapping and host services (``services.get_model``
+``nl2sql/.plugin.yaml params`` mapping and host services (``services.get_model``
 resolves model aliases; ``services.semantic_client`` is the host-owned
 semantic-service client), and passes the returned Runnable to the core as a
 native sub-agent, with a description supplement naming the bound database.
@@ -270,7 +270,7 @@ def _database_summary(config: NL2SQLConfig, engine: str) -> str:
 
 
 def build_subagent(params: dict[str, Any], services) -> dict[str, Any]:
-    """Build the nl2sql sub-agent from ``plugins.config.nl2sql`` parameters.
+    """Build the nl2sql sub-agent from ``nl2sql/.plugin.yaml params`` parameters.
 
     Returns the Runnable plus a description supplement naming the bound
     database, so the parent agent can answer "which database" without tools.
@@ -340,7 +340,9 @@ def build_subagent(params: dict[str, Any], services) -> dict[str, Any]:
         token = _current_counter.set(_CallCounter(budget))
         try:
             question = _question_from_task(state)
-            inputs = {"question": question}
+            # Only typed, call-scoped middleware input may replace configured context.
+            # HumanMessage content is always a question, even when it contains JSON.
+            inputs = {"question": question, **services.read_task_input(state, "nl2sql")}
             for hook in hooks:
                 if hook.event == "before_run":
                     inputs = await hook.ainvoke(inputs)

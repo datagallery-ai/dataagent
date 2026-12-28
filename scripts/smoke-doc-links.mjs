@@ -1,8 +1,14 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize, relative } from "node:path";
 
 const roots = ["README.md", "README_zh.md", "CONTRIBUTING.md", "docs", "ui/web/README.md", "ui/tui/README.md"].filter(existsSync);
-const files = roots.flatMap((root) => collectDocFiles(root)).sort();
+const primaryFiles = roots.flatMap((root) => collectDocFiles(root));
+// Generated example implementations are ignored local copies; check their
+// tracked sources and instructions, including plugin READMEs and Skill docs.
+const extensionDocs = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "dataagent/plugins", "examples"], { encoding: "utf8" })
+  .split("\0").filter((file) => isDocFile(file) && existsSync(file));
+const files = [...new Set([...primaryFiles, ...extensionDocs])].sort();
 
 const brokenLinks = [];
 const forbiddenPublicLinks = [];
@@ -13,7 +19,7 @@ const markdownLinkPattern = /\[[^\]]*]\(([^)]+)\)/g;
 for (const file of files) {
   const text = readFileSync(file, "utf8");
   scanLinks(file, text);
-  scanSensitiveContent(file, text);
+  if (primaryFiles.includes(file)) scanSensitiveContent(file, text);
   const counterpart = translationCounterpart(file);
   if (counterpart && !existsSync(counterpart)) {
     missingTranslations.push({ file, counterpart });

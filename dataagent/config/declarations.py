@@ -300,8 +300,6 @@ class PluginSpec(StrictModel):
     schema_version: Literal[3] = 3
     id: str = Field(pattern=f"^{NAME_PATTERN}$")
     requires: list[Annotated[str, Field(pattern=f"^{NAME_PATTERN}$")]] = Field(default_factory=list)
-    # Files relative to the plugin root: plugins.config defaults and the prompt.
-    defaults_file: str | None = Field(default=None, min_length=1)
     params: dict[str, JsonValue] = Field(default_factory=dict, repr=False)
     system_prompt_file: str | None = Field(default=None, min_length=1)
     tools: dict[str, ToolSpec] = Field(default_factory=dict)
@@ -314,6 +312,10 @@ class PluginSpec(StrictModel):
     @model_validator(mode="before")
     @classmethod
     def normalize_declared_hooks(cls, value):
+        if isinstance(value, Mapping) and "defaults_file" in value:
+            raise ValueError(
+                "defaults_file was removed; move this plugin's parameters to .plugin.yaml params"
+            )
         if isinstance(value, Mapping) and "hooks" in value:
             return {**value, "hooks": normalize_hooks(value["hooks"])}
         return value

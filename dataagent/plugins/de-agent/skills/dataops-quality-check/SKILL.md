@@ -107,7 +107,7 @@ LIMIT 10000
   **真实行为**,加 LIMIT 会掩盖数据量/性能问题 —— 它保持原样。
 - `sample_size <= 0`(不采样,全量扫描)时**不截断** —— 此时校验读的就是全量数据。
 
-要放开/收紧截断量,调 实例 YAML 的 `plugins.config.de-agent.trial_compute_table.quality_check.sample_size`
+要放开/收紧截断量,调 实例 YAML 的 `de-agent/.plugin.yaml params.trial_compute_table.quality_check.sample_size`
 (截断量自动跟随它,两者必须一致,否则「采样量 > 写入量」会让校验看到的样本不完整)。
 
 ## 校验项
@@ -499,8 +499,8 @@ error 级违规
 
 ## 配置键速查
 
-分别配置在实例 YAML 的 `plugins.config.de-agent.trial_compute_table.quality_check`
-与 `plugins.config.de-agent.dataops_validate_data.quality_check`；完整默认值列在
+分别配置在实例 YAML 的 `de-agent/.plugin.yaml params.trial_compute_table.quality_check`
+与 `de-agent/.plugin.yaml params.dataops_validate_data.quality_check`；完整默认值列在
 `.plugin.yaml` 各自工具段。实例覆盖 > 插件默认值 > 代码兜底；不再读取旧 resource metadata。
 内部试算和修正复检沿用调用方配置；MCP/环境基础参数继续共用 `dataops`。
 
@@ -627,7 +627,7 @@ Markdown 表格渲染器（`render_metrics_table`），所以产出的表格形�
 4. **必须在临时表 DROP 之前校验**。`run_quality_check` 依赖临时表存在;
    试算链路保证了这一顺序(先校验、后 DROP)。
 5. **采样而非全表**。默认 `LIMIT 10000` 行,不代表全量分布;极端倾斜数据请调大
-   实例 YAML 的 `plugins.config.de-agent.trial_compute_table.quality_check.sample_size`。
+   实例 YAML 的 `de-agent/.plugin.yaml params.trial_compute_table.quality_check.sample_size`。
    调大采样量的同时,试算的写入量上限也会跟着调大(见上文「试算写入量会被截断」)。
 6. **DDL 不做数据校验**。`CREATE TABLE` 没有数据可查,只试算执行。
 7. **校验结论 MUST 落盘**。`dataops_validate_data` 会把完整结论写到
@@ -644,7 +644,7 @@ Markdown 表格渲染器（`render_metrics_table`），所以产出的表格形�
 
 在 `utils/dataops_quality_check.py` 的 `_BUILTIN_CHECKERS`
 追加一个 `QualityChecker`,并在实例 YAML 的
-`plugins.config.de-agent.trial_compute_table.quality_check.checks` 里按名称启用。**编排层无需改动**。
+`de-agent/.plugin.yaml params.trial_compute_table.quality_check.checks` 里按名称启用。**编排层无需改动**。
 
 一个 checker 需要描述四件事:
 

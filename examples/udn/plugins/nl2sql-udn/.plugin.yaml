@@ -1,0 +1,19 @@
+schema_version: 3
+id: nl2sql-udn
+system_prompt_file: prompts/routing.md
+subagents:
+- subagents/nl2sql.yaml
+params:
+  model: primary
+  scenario: udn.business_twin
+  database:
+    db_id: business_twin
+    dialect: postgres
+  perceptor: {}
+  generator:
+    strategies:
+    - prompt
+  validator:
+    sql_security_enabled: true
+  reflector:
+    threshold: 0.9

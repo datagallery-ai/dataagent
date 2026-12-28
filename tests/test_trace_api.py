@@ -9,6 +9,7 @@ from test_api import _entry_runtime, client_for, query, sse, terminal
 from test_api_hitl import enable_hitl
 
 from dataagent import find_run_record, list_run_records
+from dataagent.bootstrap.startup import refresh_extensions
 
 USAGE_ONE = {
     "input_tokens": 10,
@@ -538,6 +539,7 @@ async def test_trace_routes_reject_unknown_sessions_and_runs(runtime):
 
 async def test_hitl_trace_records_waiting_and_preserves_usage(runtime, common_plugin):
     enable_hitl(common_plugin)
+    runtime = refresh_extensions(runtime)
     question = call("request_human_feedback", {"question": "Which ID?"}, "ask")
     question.usage_metadata = USAGE_ONE
     model = ScriptedModel(responses=[question])

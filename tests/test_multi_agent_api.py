@@ -45,6 +45,7 @@ async def host(home, *, replies=6, model=None, raise_app_exceptions=True):
 def config(agent, **extra):
     return json.dumps(
         {
+            "schema_version": 5,
             "agentId": agent,
             "dataagent": {"entry": "echo"},
             "plugins": {"enabled": ["echo"]},
@@ -63,7 +64,7 @@ async def register(client, agent, **extra):
 
 
 def automatic_yaml(plugin_id=None, **extra):
-    document = {"models": MODELS, **extra}
+    document = {"schema_version": 5, "models": MODELS, **extra}
     if plugin_id is not None:
         document.setdefault("dataagent", {"entry": plugin_id})
         document.setdefault("plugins", {"enabled": [plugin_id]})
@@ -228,7 +229,7 @@ async def test_runtime_builds_manifest_agents_with_only_the_owners_resources(tmp
     root = home / "plugins/local-role"
     root.mkdir(parents=True)
     (root / ".plugin.yaml").write_text(
-        "id: local-role\nrequires: [echo]\nsystem_prompt_file: role.md\n"
+        "id: local-role\nrequires: [echo]\nsystem_prompt_file: role.md\nparams: {language: English}\n"
         "tools: {private: {entrypoint: private.py:run, scope: subagents}}\n"
     )
     (root / "private.py").write_text(
@@ -255,7 +256,7 @@ async def test_runtime_builds_manifest_agents_with_only_the_owners_resources(tmp
         r = await create(
             client,
             "local-role",
-            plugins={"enabled": ["local-role"], "config": {"local-role": {"language": "English"}}},
+            plugins={"enabled": ["local-role"]},
         )
         assert r.status_code == 201, r.text
         agent_id = r.json()["data"]["agentId"]
@@ -369,7 +370,9 @@ async def test_create_instances_from_one_plugin_and_run_in_each(plugin_instance_
         )
 
 
-async def test_manifest_prompt_parameters_keep_instance_deliveries_separate(plugin_instance_home):
+async def test_manifest_prompt_parameters_keep_instance_deliveries_separate(
+    plugin_instance_home, monkeypatch
+):
     from test_api import sse, terminal
 
     home = plugin_instance_home
@@ -395,19 +398,24 @@ async def test_manifest_prompt_parameters_keep_instance_deliveries_separate(plug
     for destination in destinations:
         destination.mkdir()
 
+    # Two immutable build packages may carry the same plugin ID with distinct params.
+    build_root = home.parent / "build-root"
+    monkeypatch.setenv("DG_RUNTIME_ROOT", str(build_root))
+    paths = []
+    for i, destination in enumerate(destinations):
+        target = build_root / "builds" / f"build-{i}" / "plugins" / plugin
+        shutil.copytree(package, target)
+        copied = yaml.safe_load(manifest.read_text())
+        copied["params"]["delivery_dir"] = str(destination)
+        (target / ".plugin.yaml").write_text(yaml.safe_dump(copied))
+        paths.append(f"$env{{DG_RUNTIME_ROOT}}/builds/build-{i}/plugins/{plugin}")
+    shutil.rmtree(package)  # Each selected ID must resolve to exactly one package.
     model = ScriptedModel(responses=[])
     async with host(home, model=model) as client:
         instances = await asyncio.gather(
             *(
-                create(
-                    client,
-                    plugin,
-                    plugins={
-                        "enabled": [plugin],
-                        "config": {plugin: {"delivery_dir": str(destination)}},
-                    },
-                )
-                for destination in destinations
+                create(client, plugin, plugins={"enabled": [plugin], "paths": [path]})
+                for path in paths
             )
         )
         assert [instance.status_code for instance in instances] == [201, 201]
@@ -419,7 +427,7 @@ async def test_manifest_prompt_parameters_keep_instance_deliveries_separate(plug
             thread = f"delivery-{i}"
             instance_dir = home / "instances" / agent_id
             saved = yaml.safe_load((instance_dir / "config.yaml").read_text())
-            assert saved["plugins"]["config"][plugin]["delivery_dir"] == str(destinations[i])
+            assert saved["plugins"] == {"enabled": [plugin], "paths": [paths[i]]}
             model.responses.append(AIMessage(content="Ready to convert."))
             first_run = await client.post("/api/v1/runs", json=message(thread), headers=headers)
             assert terminal(sse(first_run)) == ["RUN_FINISHED"], first_run.text
@@ -504,15 +512,16 @@ async def test_manifest_prompt_parameters_are_validated_at_instance_creation(
     plugin = "report"
     role = home / "plugins" / plugin / "prompts/agent.md"
     role.write_text(f"Delivery destination: ${{params.{key}}}")
+    manifest = home / "plugins" / plugin / ".plugin.yaml"
+    spec = yaml.safe_load(manifest.read_text())
+    spec.update(params=params, requires=["echo"])
+    manifest.write_text(yaml.safe_dump(spec))
+    other = home / "plugins/echo/.plugin.yaml"
+    other_spec = yaml.safe_load(other.read_text())
+    other_spec["params"] = {key: "different-plugin"}
+    other.write_text(yaml.safe_dump(other_spec))
     async with host(home, replies=0) as client:
-        response = await create(
-            client,
-            plugin,
-            plugins={
-                "enabled": [plugin],
-                "config": {plugin: params, "echo": {key: "different-plugin"}},
-            },
-        )
+        response = await create(client, plugin)
         assert response.status_code == 422, response.text
         assert error in response.text
         assert "private-value" not in response.text and "secret-for-testing" not in response.text
@@ -725,6 +734,9 @@ async def test_modes_keep_independent_sessions_checkpoints_and_files(runtime, co
     old = runtime.paths.for_session("old")
     header = {"X-Agent-Id": "some-other-agent"}
     enable_hitl(common_plugin)
+    from dataagent.bootstrap.startup import refresh_extensions
+
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(responses=[call("request_human_feedback", {"question": "Continue?"})])
     async with client_for(runtime, model) as (client, _app):
         paths = (await client.get("/openapi.json")).json()["paths"]
@@ -1733,3 +1745,190 @@ async def test_instance_sandboxes_keep_entry_policy_and_private_files(
         assert rejected.status_code == 422, rejected.text
         assert str(first_home) not in rejected.text
         assert (await client.get("/ready", headers={"X-Agent-Id": first})).status_code == 200
+
+
+async def test_session_can_select_installed_plugins_outside_build_defaults(tmp_path):
+    home = tmp_path / "home"
+    (home / ".env").write_text("BETA_DEP=helper\nBETA_VALUE=from-env\n")
+    model = ScriptedModel(responses=[AIMessage(content="ok") for _ in range(6)])
+
+    def install(name, extra=""):
+        root = home / "plugins" / name
+        root.mkdir(parents=True)
+        (root / "check.py").write_text('def check() -> str:\n    """Check."""\n    return "ok"\n')
+        (root / ".plugin.yaml").write_text(
+            f"id: {name}\n" + "tools: {check: {entrypoint: 'check.py:check'}}\n" + extra
+        )
+        return root
+
+    install("alpha")
+    install("broken", "params: {unused: '$env{NEVER_SET_FOR_UNUSED_PLUGIN}'}\n")
+    async with host(home, model=model) as client:
+        agent = await create_native(client, plugins={"enabled": ["alpha"]})
+        headers = {"X-Agent-Id": agent}
+        beta = install(
+            "beta", "requires: ['$env{BETA_DEP}']\nparams: {value: '$env{BETA_VALUE}'}\n"
+        )
+        install("helper")
+        for index, (choice, expected) in enumerate(
+            [
+                (["beta"], {"helper", "beta"}),
+                (["alpha", "beta"], {"alpha", "helper", "beta"}),
+                ([], set()),
+                (None, {"alpha"}),
+            ]
+        ):
+            body = message(f"selection-{index}")
+            if choice is not None:
+                body["extensionSelection"] = {"plugins": choice}
+            run = await client.post("/api/v1/runs", headers=headers, json=body)
+            assert '"RUN_FINISHED"' in run.text, run.text
+            assert {name for name in model.tool_schemas[-1] if name.endswith("__check")} == {
+                f"{name}__check" for name in expected
+            }
+        # A later edit to an optional plugin must invalidate the session graph only.
+        (beta / ".plugin.yaml").write_text("id: beta\n")
+        run = await client.post(
+            "/api/v1/runs",
+            headers=headers,
+            json={**message("selection-0"), "extensionSelection": {"plugins": ["beta"]}},
+        )
+        assert '"RUN_FINISHED"' in run.text, run.text
+        assert not any(name.endswith("__check") for name in model.tool_schemas[-1])
+
+
+async def test_manifest_owner_survives_session_selection(plugin_instance_home):
+    root = plugin_instance_home / "plugins/report"
+    with (root / ".plugin.yaml").open("a") as stream:
+        stream.write("params: {language: English}\n")
+    (root / "prompts/agent.md").write_text("Use $" + "{params.language}.")
+    model = ScriptedModel(responses=[AIMessage(content="done") for _ in range(3)])
+    async with host(plugin_instance_home, model=model) as client:
+        r = await create(client, "report", plugins={"enabled": ["report", "echo"]})
+        assert r.status_code == 201
+        for i, selection in enumerate([[], ["echo"], ["report"]]):
+            run = await client.post(
+                "/api/v1/runs",
+                json={**message(f"owner-{i}"), "extensionSelection": {"plugins": selection}},
+                headers={"X-Agent-Id": r.json()["data"]["agentId"]},
+            )
+            assert '"RUN_FINISHED"' in run.text, run.text
+            assert "Use English." in model.requests[-1][0].text
+
+
+async def test_catalog_before_and_after_tool_change(tmp_path):
+    home = tmp_path / "home"
+    root = home / "plugins/dyn"
+    root.mkdir()
+    manifest = root / ".plugin.yaml"
+    manifest.write_text("id: dyn\n")
+    async with host(home) as client:
+        agent = await create_native(client, plugins={"enabled": ["dyn"]})
+        headers = {"X-Agent-Id": agent}
+
+        async def catalog():
+            r = await client.get("/api/v1/extensions/plugins", headers=headers)
+            assert r.status_code == 200, r.text
+            return r.json()["data"]
+
+        before = await catalog()
+        (root / "check.py").write_text(
+            'def check() -> str:\n    """Check status."""\n    return "ok"\n'
+        )
+        manifest.write_text("id: dyn\ntools: {check: {entrypoint: 'check.py:check'}}\n")
+        updated = await catalog()
+        assert updated["revision"] != before["revision"]
+        assert updated["plugins"][0]["tools"][0]["name"] == "dyn__check"
+        run = await client.post("/api/v1/runs", headers=headers, json=message("reload-dyn"))
+        assert '"RUN_FINISHED"' in run.text
+        assert await catalog() == updated
+        manifest.write_text("id: dyn\n")
+        (root / "check.py").unlink()
+        removed = await catalog()
+        assert removed["revision"] != updated["revision"]
+        assert removed["plugins"][0]["tools"] == []
+
+
+async def test_v4_registration_and_restoration_are_rejected(plugin_instance_home):
+    home = plugin_instance_home
+    async with host(home) as client:
+        created = await create(client, "report")
+        agent = created.json()["data"]["agentId"]
+        for source in (
+            automatic_yaml(schema_version=4),
+            automatic_yaml(plugins={"config": {}}),
+        ):
+            assert (
+                await client.post("/api/v1/agents", content=source, headers=YAML_HEADERS)
+            ).status_code == 422
+            assert (
+                await client.post("/api/v1/runtime/resolve-models", json={"yaml": source})
+            ).status_code == 422
+    # Recreate the on-disk format and canonical identity written by v4.
+    path = home / "instances" / agent / "config.yaml"
+    original = automatic_yaml(
+        "report",
+        schema_version=4,
+        plugins={"enabled": ["report"], "config": {"report": {"language": "English"}}},
+    )
+    canonical = json.dumps(yaml.safe_load(original), sort_keys=True, separators=(",", ":"))
+    digest = sha256(canonical.encode()).hexdigest()
+    with closing(sqlite3.connect(home / "runtime/multi-agent/sessions.sqlite")) as db:
+        db.execute("UPDATE agent_instances SET digest=? WHERE agent_id=?", (digest, agent))
+        db.commit()
+    path.write_text(original)
+    async with host(home) as client:
+        response = await client.post(f"/api/v1/agents/{agent}/load")
+        assert response.status_code == 422
+        assert "schema_version 4" in response.text
+    assert path.read_text() == original
+    assert not path.with_name("registration.v5.json").exists()
+    with closing(sqlite3.connect(home / "runtime/multi-agent/sessions.sqlite")) as db:
+        assert db.execute(
+            "SELECT digest FROM agent_instances WHERE agent_id=?", (agent,)
+        ).fetchone() == (digest,)
+
+
+async def test_registered_bundle_binds_manifest_parameters_only(plugin_instance_home):
+    home = plugin_instance_home
+    root = home / "plugins/report"
+    (root / "prompts/agent.md").write_text("Speak $" + "{params.language}.")
+    declaration = (root / ".plugin.yaml").read_text()
+    payload = {
+        "yaml": automatic_yaml("report"),
+        "instance_manifests": {"report": declaration + "params: {language: English}\n"},
+    }
+    media = {"Content-Type": "application/vnd.datagallery.agent-bundle+json"}
+    async with host(home) as client:
+        for invalid in (
+            {**payload, "yaml": automatic_yaml("report", schema_version=4)},
+            {**payload, "instance_manifests": {"unused": "id: unused"}},
+        ):
+            assert (
+                await client.post("/api/v1/agents", headers=media, json=invalid)
+            ).status_code == 422
+        for invalid in ("params: {run_hooks: {before_run: []}}", "requires: [echo]"):
+            bad = {**payload, "instance_manifests": {"report": declaration + invalid}}
+            assert (await client.post("/api/v1/agents", headers=media, json=bad)).status_code == 422
+        r = await client.post("/api/v1/agents", headers=media, json=payload)
+        assert r.status_code == 201, r.text
+        agent = r.json()["data"]["agentId"]
+        headers = {"X-Agent-Id": agent}
+        run = await client.post("/api/v1/runs", headers=headers, json=message("retained", "first"))
+        assert '"RUN_FINISHED"' in run.text
+    url = f"/api/v1/agents/{agent}/load"
+    for i in (1, 2):
+        model = ScriptedModel(responses=[AIMessage(content="done")])
+        async with host(home, model=model) as client:
+            assert (await client.post(url)).status_code == 200
+            run = await client.post(
+                "/api/v1/runs", headers=headers, json=message("retained", f"again-{i}")
+            )
+            assert '"RUN_FINISHED"' in run.text
+            assert "Speak English." in model.requests[0][0].text
+            assert any(m.text == "first" for m in model.requests[0])
+    package = home / "instances" / agent / "registration.v5.json"
+    package.write_text(package.read_text().replace("English", "changed"))
+    async with host(home) as client:
+        assert (await client.post(url)).status_code == 409
+    assert (root / ".plugin.yaml").read_text() == declaration

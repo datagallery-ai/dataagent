@@ -108,7 +108,16 @@ class _ToolHookAdapter(AgentMiddleware):
                 raise ValueError("Tool Hook must preserve tool_call_id")
             return result
         if self.event in {"before_tool", "after_tool"}:
-            if isinstance(result, ToolMessage):
+            if (
+                self.event == "after_tool"
+                and isinstance(result, list)
+                and all(
+                    isinstance(item, Command) and isinstance(item.update, dict) for item in result
+                )
+            ):
+                # HITL emits separate reducer writes and a single terminating tool reply.
+                messages = [msg for item in result for msg in item.update.get("messages", [])]
+            elif isinstance(result, ToolMessage):
                 messages = [result]
             elif isinstance(result, Command) and isinstance(result.update, dict):
                 messages = result.update.get("messages", [])

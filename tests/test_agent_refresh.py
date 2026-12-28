@@ -278,6 +278,28 @@ async def test_selection_after_host_change_keeps_baseline_and_client_errors(
         assert "newer" in "\n".join(str(m.content) for m in model.requests[2])
 
 
+async def test_session_plugin_mcp_tools_do_not_change_host_or_other_sessions(tmp_path):
+    home = tmp_path / "home"
+    for pid in ("first", "second"):
+        root = home / "plugins" / pid
+        config(root / ".plugin.yaml", {"id": pid})
+        config(root / ".mcp.yaml", {"mcpServers": {"calc": stdio()}})
+    source = config(home / "config.yaml", {**MODEL, "plugins": {"enabled": ["first"]}})
+    model = ScriptedModel(responses=[AIMessage(content="ok")] * 3)
+    runtime = prepare_runtime(LaunchOptions(config=source))
+    async with client_for(runtime, model) as (client, app):
+        for index, choice in enumerate((["second"], [])):
+            body = query("test", f"selected-{index}", extensionSelection={"plugins": choice})
+            run = await client.post("/api/v1/runs", json=body)
+            assert terminal(sse(run)) == ["RUN_FINISHED"], run.text
+        await ask(client)
+        assert app.state.agents.runtime.settings.plugins.enabled == ("first",)
+    assert [
+        [name for name in tools if name.startswith("mcp__") and name.endswith("__add")]
+        for tools in model.tool_schemas
+    ] == [["mcp__second__calc__add"], [], ["mcp__first__calc__add"]]
+
+
 async def test_mcp_install_reuses_discovery_until_connection_changes(runtime):
     model = ScriptedModel(
         responses=[

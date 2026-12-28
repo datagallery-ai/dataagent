@@ -5,6 +5,7 @@ models:
     api_key: $env{LLM_API_KEY}
 semantic:
   base_url: $env{SEMANTIC_BASE_URL}
+  timeout_seconds: 120
 plugins:
   enabled:
   - de-agent

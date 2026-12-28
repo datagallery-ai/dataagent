@@ -213,7 +213,10 @@ async def test_background_human_feedback_resume_and_download(runtime, common_plu
     from conftest import call
     from test_api_hitl import enable_hitl, pending_event
 
+    from dataagent.bootstrap.startup import refresh_extensions
+
     enable_hitl(common_plugin)
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(
         responses=[
             call(

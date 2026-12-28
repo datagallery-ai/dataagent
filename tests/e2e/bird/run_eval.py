@@ -83,7 +83,7 @@ def log(root, event, **values):
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
-        "--config", type=Path, default=HERE.parents[2] / "examples/nl2sql-bird-workflow.yaml"
+        "--config", type=Path, default=HERE.parents[2] / "examples/nl2sql-bird-workflow/config.yaml"
     )
     p.add_argument(
         "--dataset", type=Path, required=True, help="BIRD JSON question list, including Gold SQL"
@@ -237,9 +237,32 @@ def record_perceptor_timeouts(case_admission, directory, case_id):
             case_admission.record_semantic_timeout(case_id, event.get("error_type"))
 
 
-def config_for(template, args, question, case_dir, mapping):
+def load_evaluation_inputs(args):
+    """Read each configuration once, before accepting any retained result."""
+    config_bytes = args.config.read_bytes()
+    template = yaml.safe_load(config_bytes)
+    source = args.config.parent / template["plugins"]["paths"][0] / ".plugin.yaml"
+    plugin_bytes = source.read_bytes()
+    plugin_manifest = yaml.safe_load(plugin_bytes)
+    signatures = {
+        "dataset_sha256": hashlib.sha256(args.dataset.read_bytes()).hexdigest(),
+        "config_sha256": hashlib.sha256(config_bytes).hexdigest(),
+        "database_map_sha256": hashlib.sha256(args.database_map.read_bytes()).hexdigest(),
+        "plugin_manifest_sha256": hashlib.sha256(plugin_bytes).hexdigest(),
+    }
+    if args.retained_root:
+        previous = json.loads((args.retained_root / "manifest.json").read_text())
+        if any(previous.get(k) != v for k, v in signatures.items()):
+            raise ValueError("Retained inputs or evaluation configuration differ")
+    return template, plugin_manifest, signatures
+
+
+def config_for(template, plugin_manifest, args, question, case_dir, mapping):
     cfg = copy.deepcopy(template)
-    plugin = cfg["plugins"]["config"]["nl2sql"]
+    from examples.copy_plugin import copy_plugin
+
+    manifest = copy.deepcopy(plugin_manifest)
+    plugin = manifest["params"]
     db = question["db_id"]
     plugin["database"].update(db_id=mapping[db], path=str(args.databases / db / (db + ".sqlite")))
     hooks = plugin.setdefault("run_hooks", {}).setdefault("before_run", [])
@@ -249,6 +272,14 @@ def config_for(template, args, question, case_dir, mapping):
             "params": {"case_input": str(case_dir / "input.json")},
         }
     )
+    source = HERE.parents[2] / "dataagent/plugins/nl2sql"
+    target = case_dir / "plugins/nl2sql-bird-case"
+    target.mkdir(parents=True, exist_ok=True)
+    manifest["id"] = target.name
+    (target / ".plugin.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
+    copy_plugin(source, target)
+    shutil.copyfile(HERE / "inject_evidence.py", target / "inject_evidence.py")
+    cfg["plugins"] = {"enabled": [target.name], "paths": [str(target.resolve())]}
     return cfg
 
 
@@ -382,18 +413,7 @@ async def main(args):
     root.mkdir(parents=True, exist_ok=True)
     os.chmod(root, 0o700)
     plan, selected, mapping = load_selection(args)
-    signatures = {
-        k: hashlib.sha256(path.read_bytes()).hexdigest()
-        for k, path in {
-            "dataset_sha256": args.dataset,
-            "config_sha256": args.config,
-            "database_map_sha256": args.database_map,
-        }.items()
-    }
-    if args.retained_root:
-        previous = json.loads((args.retained_root / "manifest.json").read_text())
-        if any(previous.get(k) != v for k, v in signatures.items()):
-            raise ValueError("Retained inputs or evaluation configuration differ")
+    template, plugin_manifest, signatures = load_evaluation_inputs(args)
     original_selected = selected
     selected, retained_results, retained_provenance = retain_completed_cases(
         args.retained_root, root, selected
@@ -413,8 +433,7 @@ async def main(args):
             "BIRD_SEMANTIC_BASE_URL": "http://localhost.invalid",
         }.items():
             os.environ.setdefault(k, v)
-    template = yaml.safe_load(args.config.read_text())
-    plugin = template["plugins"]["config"]["nl2sql"]
+    plugin = plugin_manifest["params"]
     if plugin["nodes"] != NODES or plugin["selector"].get("shortcut") != 1:
         raise ValueError("Expected the BIRD validator workflow with shortcut=1")
     alias = plugin["model"]
@@ -509,7 +528,10 @@ async def main(args):
             },
         )
         shutil.copyfile(HERE / "inject_evidence.py", directory / "inject_evidence.py")
-        write(directory / "config.yaml", config_for(template, args, question, directory, mapping))
+        write(
+            directory / "config.yaml",
+            config_for(template, plugin_manifest, args, question, directory, mapping),
+        )
         runtime = prepare_runtime(
             LaunchOptions(cwd=directory, config=directory / "config.yaml", init_home=True)
         )

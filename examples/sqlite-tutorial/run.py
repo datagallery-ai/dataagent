@@ -48,7 +48,29 @@ def prepare_case(env_file: Path | None, *, config_name: str, thread_id: str):
         DATAAGENT_TUTORIAL_SQLITE=str(database),
         DATAAGENT_TUTORIAL_SCHEMA=str(schema),
     )
-    config = Path(__file__).with_name(config_name)
+    source_config = Path(__file__).parent / config_name
+    import importlib.util
+    import json
+
+    from dataagent import read_yaml
+
+    helper_spec = importlib.util.spec_from_file_location(
+        "example_copy_plugin", Path(__file__).parents[1] / "copy_plugin.py"
+    )
+    helper = importlib.util.module_from_spec(helper_spec)
+    helper_spec.loader.exec_module(helper)
+    data = read_yaml(source_config)
+    plugin_id = data["plugins"]["enabled"][0]
+    source_root = source_config.parent / data["plugins"]["paths"][0]
+    target = directory / "plugins" / plugin_id
+    target.mkdir(parents=True)
+    (target / ".plugin.yaml").write_text((source_root / ".plugin.yaml").read_text())
+    import dataagent
+
+    helper.copy_plugin(Path(dataagent.__file__).parent / "plugins/nl2sql", target)
+    data["plugins"]["paths"] = [str(target)]
+    config = directory / "config.yaml"
+    config.write_text(json.dumps(data))
     print(f"Home: {directory / 'home'}")
     print(f"Database: {database}")
     print(f"Schema: {schema}")
@@ -84,9 +106,7 @@ def verify_result_file(result_file: Path) -> None:
 
 
 async def main(env_file: Path | None) -> None:
-    runtime, _ = prepare_case(
-        env_file, config_name="config.example.yaml", thread_id="sqlite-tutorial"
-    )
+    runtime, _ = prepare_case(env_file, config_name="config.yaml", thread_id="sqlite-tutorial")
     async with create_agent(runtime) as agent:
         result = await agent.ainvoke(
             {"messages": [("user", QUESTION)]},

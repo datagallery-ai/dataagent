@@ -10,3 +10,9 @@ tools:
     entrypoint: tools/execute_metrics.py:execute_metrics
 subagents:
 - subagents/ask-metrics.yaml
+params:
+  database:
+    db_id: mydb
+    dialect: sqlite
+    engine: sqlite
+    path: $env{ASK_METRICS_DATABASE_PATH}

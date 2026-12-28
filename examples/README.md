@@ -12,16 +12,16 @@
 | Home 初始化模板 | `dataagent/bootstrap/templates/config.yaml` | 首次初始化时复制，不覆盖已有目标文件 |
 | 最小配置示例 | `config.example.yaml` | 手动复制或显式指定 |
 | 完整配置示例 | `examples/config.yaml` | 显式指定，随附 `hooks/` |
-| nl2sql 入口 | `examples/nl2sql-entry.yaml` | 显式指定；`dataagent.entry` 为 `nl2sql` |
+| nl2sql 入口 | `examples/nl2sql-entry/config.yaml` | 显式指定；`dataagent.entry` 为 `nl2sql` |
 | ask-metrics 指标查询 | `examples/ask-metrics.yaml` | 显式指定；主 Agent 把指标问题委派给 `ask-metrics` 子代理，由语义层编译 SQL |
-| SemanticLayer 交互 | [semantic-service.yaml](semantic-service.yaml) | 配合随附的 [semantic-service 插件](plugins/semantic-service/.plugin.yaml)，通过 TUI 查询语义元数据 |
-| NL2SQL 专用查询：SQLite → CSV | [sqlite-tutorial/config.example.yaml](sqlite-tutorial/config.example.yaml) | [案例脚本](sqlite-tutorial/run.py)默认直接运行 NL2SQL，验证 CSV 产物；见[专用查询案例](../docs/zh/data-analysis/3.2-sqlite-tutorial.md) |
-| 主子代理数据分析 | [sqlite-tutorial/config.parent.yaml](sqlite-tutorial/config.parent.yaml) | [主子案例脚本](sqlite-tutorial/run_parent.py)让主代理委派查询、读取 CSV 并生成报告；见[主子代理案例](../docs/zh/data-analysis/3.3-nl2sql-parent.md) |
+| SemanticLayer 交互 | [semantic-service/config.yaml](semantic-service/config.yaml) | 配合随附的 [semantic-service 插件](plugins/semantic-service/.plugin.yaml)，通过 TUI 查询语义元数据 |
+| NL2SQL 专用查询：SQLite → CSV | [sqlite-tutorial/config.yaml](sqlite-tutorial/config.yaml) | [案例脚本](sqlite-tutorial/run.py)默认直接运行 NL2SQL，验证 CSV 产物；见[专用查询案例](../docs/zh/data-analysis/3.2-sqlite-tutorial.md) |
+| 主子代理数据分析 | [sqlite-tutorial/parent/config.yaml](sqlite-tutorial/parent/config.yaml) | [主子案例脚本](sqlite-tutorial/run_parent.py)让主代理委派查询、读取 CSV 并生成报告；见[主子代理案例](../docs/zh/data-analysis/3.3-nl2sql-parent.md) |
 | 插件清单 | `<plugin>/.plugin.yaml` | Compiler 读取已启用插件 |
 | 子 Agent 声明 | 如 `subagents/statistics.yaml` | 由插件 `subagents` 引用 |
 | MCP 服务配置 | `<home>/.mcp.yaml`、启用插件的 `<plugin_root>/.mcp.yaml` | 只加载这两处；使用 `mcpServers`，不参与 config.yaml 合并 |
 
-产品配置版本为 `4`，插件清单版本为 `3`，子 Agent 版本为 `1`。
+产品配置版本为 `5`，插件清单版本为 `3`，子 Agent 版本为 `1`。
 自动发现只读取规范名 `.yaml`；显式文件路径也支持 `.yml`。
 
 ## 启动和配置优先级
@@ -36,12 +36,13 @@
 nl2sql 入口示例不带 Hook：
 
 ```bash
-npm run start:tui -- --config examples/nl2sql-entry.yaml
+uv run python examples/copy_plugin.py nl2sql examples/nl2sql-entry/plugins/nl2sql-entry
+npm run start:tui -- --config examples/nl2sql-entry/config.yaml
 ```
 
 除模型的 `LLM_MODEL`、`LLM_BASE_URL`、`LLM_API_KEY` 外，再设置 `SEMANTIC_BASE_URL` 和 `NL2SQL_DATABASE_PATH`。
-`NL2SQL_DATABASE_PATH` 是 sqlite 文件路径。这一层会把 `plugins.enabled` 换成 `["nl2sql"]`。
-示例的 `server.run_timeout_seconds` 是服务端执行时限，`plugins.config.nl2sql.model_call_budget` 是单次任务的模型调用上限。
+`NL2SQL_DATABASE_PATH` 是 sqlite 文件路径。主配置通过 `plugins.enabled: [nl2sql-entry]` 选中场景副本。
+示例的 `server.run_timeout_seconds` 是服务端执行时限，`nl2sql/.plugin.yaml params.model_call_budget` 是单次任务的模型调用上限。
 这份文件省略的 `hooks`、`model_calls_per_agent`、`tool_calls_per_agent` 和 `input_workspaces` 来自程序默认值，留在配置里，不装进这张图。
 
 ask-metrics 示例同样不带 Hook：
@@ -52,10 +53,10 @@ npm run start:tui -- --config examples/ask-metrics.yaml
 
 除模型的三项外，在同一个 `.env` 中设置 `SEMANTIC_BASE_URL` 和 `ASK_METRICS_DATABASE_PATH`（sqlite 文件路径）。
 示例把 `semantic.timeout_seconds` 设为 120，因为一次指标检索包含语义层内部的模型调用。
-`plugins.config.ask-metrics` 没有 `model` 参数：`ask-metrics` 子代理不调用 Agent 配置的模型。
+`ask-metrics/.plugin.yaml params` 没有 `model` 参数：`ask-metrics` 子代理不调用 Agent 配置的模型。
 这个示例不设置 `dataagent.entry`，仍由主 Agent 通过 `task` 工具委派问题。
 
-配置文件选择、插件依赖顺序、`defaults_file` 与 `plugins.config` 的合并/覆盖规则，以及环境文件优先级统一见 [配置操作](../docs/zh/getting-started/4.1-configuration.md#优先级)。Home 和显式配置二选一，当前内置 nl2sql 没有声明默认配置文件。显式写出的值会覆盖插件默认值，省略项才继承；Hook 数组按相应契约追加。
+主配置与插件清单分别加载：`plugins.enabled` 选择插件，业务参数来自各自 `.plugin.yaml` 的 `params`，不再提供产品侧覆盖或跨插件参数叠加。文件选择、依赖加载和环境优先级见[配置加载规则](../docs/zh/administration/1.3-configuration-merge.md)。场景副本需要先显式复制代码，命令见文末；旧配置迁移见[指南](../docs/zh/administration/2.5-pkg-northbound-migration.md)。
 
 扩展相关配置可在下一轮请求前刷新；模型、宿主路径、`dataagent.entry` 和服务配置仍需重启，见 [扩展生命周期](../docs/zh/development/2.7-extension-lifecycle.md)。字段定义见 [配置参考](../docs/zh/administration/1.2-configuration-fields.md)。
 
@@ -65,13 +66,13 @@ REST 调用示例见[通过 REST 连接 SQLite 并问数](../docs/zh/reference/3
 
 | 字段 | 默认值 / 含义 |
 | --- | --- |
-| `schema_version` | `4` |
+| `schema_version` | `5` |
 | `dataagent.model` | `"primary"`；引用 `models` 的配置 ID，不是服务端模型名 |
 | `server.run_timeout_seconds` | 默认 `900` 秒，限制 Server 执行阶段。SDK 调用方自行控制整轮时限 |
 | `dataagent.limits.model_calls_per_agent` | `128`；每个 Agent 每次调用的模型循环上限，非整棵子 Agent 树的预算；不覆盖摘要器所有内部调用 |
 | `dataagent.limits.tool_calls_per_agent` | `128`；每个 Agent 每次调用的工具次数上限；主/子 Agent 独立计数，新一轮重置；超限抛错 |
 | `dataagent.input_workspaces` | `[]`；可选只读输入列表，在 Home 或显式配置声明；空列表不创建默认输入目录 |
-| `dataagent.entry` | `null`；编译型子代理名。设置后图只有该子代理。本示例保持 `null`，仍装配 Deep Agents 根。入口示例见 [nl2sql-entry.yaml](nl2sql-entry.yaml) |
+| `dataagent.entry` | `null`；编译型子代理名。设置后图只有该子代理。本示例保持 `null`，仍装配 Deep Agents 根。入口示例见 [nl2sql-entry/config.yaml](nl2sql-entry/config.yaml) |
 | `dataagent.hooks` | 默认空；六事件分组，见下一节 |
 | `models.<id>.provider` | `"openai"`；当前唯一支持值，OpenAI-compatible 服务也使用它 |
 | `models.<id>.name` | 必填非空；服务商实际模型名 |
@@ -143,3 +144,19 @@ REST 的 Agent 事件迭代时限包含其中的模型请求、重试等待和�
 MCP 服务声明不写入产品 `config.yaml` 或插件 `.plugin.yaml`。
 覆盖 stdio、HTTP、SSE 全部支持字段的模板见 [mcp/mcp.full.yaml](mcp/mcp.full.yaml)，
 字段、路径及凭证配置见 [MCP 示例说明](mcp/README.md)。完整模板包含占位远程地址，使用前需替换或删除。
+
+## 场景插件的完整副本
+
+主配置已升级为 v5，插件参数不再放在 `plugins.config` 中。每个场景的完整 `.plugin.yaml` 都在它自己的 `plugins/` 下；首次使用前显式复制实现代码，复制脚本不会合并或覆盖目标清单：
+
+| 场景主配置 | 复制实现的命令 |
+| --- | --- |
+| `nl2sql-entry/config.yaml` | `uv run python examples/copy_plugin.py nl2sql examples/nl2sql-entry/plugins/nl2sql-entry` |
+| `nl2sql-bird-workflow/config.yaml` | `uv run python examples/copy_plugin.py nl2sql examples/nl2sql-bird-workflow/plugins/nl2sql-bird` |
+| `udn/config.yaml` | `uv run python examples/copy_plugin.py nl2sql examples/udn/plugins/nl2sql-udn` |
+| `nl2sql-react/config.yaml` | `uv run python examples/copy_plugin.py nl2sql-react examples/nl2sql-react/plugins/nl2sql-react-example` |
+| `sqlite-tutorial/config.yaml` | `uv run python examples/copy_plugin.py nl2sql examples/sqlite-tutorial/plugins/nl2sql-tutorial` |
+| `sqlite-tutorial/parent/config.yaml` | `uv run python examples/copy_plugin.py nl2sql examples/sqlite-tutorial/parent/plugins/nl2sql-parent` |
+| `semantic-service/config.yaml` | 无需复制，直接引用随附的 `examples/plugins/semantic-service` |
+
+SQLite 的 `run.py` / `run_parent.py` 会为运行生成独立副本；手动指定其配置时按表中命令先准备。不要把生成目录中的同 ID 插件再次复制到另一个候选来源，否则加载器会报告歧义。详见[配置迁移](../docs/zh/administration/2.5-pkg-northbound-migration.md)。

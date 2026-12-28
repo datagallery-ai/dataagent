@@ -13,6 +13,7 @@ from conftest import ScriptedModel, call
 from langchain.tools import ToolRuntime, tool
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from plugin_fixtures import bind_test_plugins
 from pydantic import SecretStr
 from test_api import client_for, query, sse, terminal
 from test_traces import attributes, read_trace, spans
@@ -46,7 +47,7 @@ def tool_runtime(runtime):
             ),
         }
     )
-    return replace(runtime, settings=settings)
+    return bind_test_plugins(replace(runtime, settings=settings))
 
 
 def test_native_model_configuration_and_unknown_alias(tool_runtime):
