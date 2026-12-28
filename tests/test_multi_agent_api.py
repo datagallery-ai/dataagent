@@ -237,6 +237,21 @@ async def test_runtime_builds_manifest_agents_with_only_the_owners_resources(tmp
     (root / "role.md").write_text("You are the independent local-role agent.")
     model = ScriptedModel(responses=[AIMessage(content="finished"), AIMessage(content="refreshed")])
     async with host(home, model=model) as client:
+        configuration = await client.post(
+            "/api/v1/runtime/resolve-models",
+            json={
+                "yaml": yaml.safe_dump(
+                    {
+                        "dataagent": {"entry": "local-role"},
+                        "models": MODELS,
+                        "plugins": {"enabled": ["local-role"]},
+                    }
+                )
+            },
+        )
+        assert configuration.status_code == 200, configuration.text
+        assert configuration.json()["data"]["compiledEntry"] is None
+        assert configuration.json()["data"]["modelSelectable"] is True
         r = await create(
             client,
             "local-role",
@@ -247,7 +262,15 @@ async def test_runtime_builds_manifest_agents_with_only_the_owners_resources(tmp
         headers = {"X-Agent-Id": agent_id}
         assert (await client.get("/ready", headers=headers)).status_code == 200
         assert not model.requests
-        run = await client.post("/api/v1/runs", json=message("local"), headers=headers)
+        run = await client.post(
+            "/api/v1/runs",
+            json={
+                **message("local"),
+                "modelAlias": "primary",
+                "extensionSelection": {"skills": []},
+            },
+            headers=headers,
+        )
         assert terminal(sse(run)) == ["RUN_FINISHED"], run.text
         prompt = str(model.requests[0][0].content)
         assert "independent local-role agent" in prompt

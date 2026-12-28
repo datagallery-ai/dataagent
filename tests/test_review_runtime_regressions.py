@@ -194,6 +194,7 @@ async def test_model_catalog_uses_only_declared_models_and_returns_422_for_bad_s
             "selected": "fast",
             "models": [{"id": "fast", "name": "local-fast"}],
             "modelSelectable": True,
+            "compiledEntry": None,
         }
         first = await client.post(path, json={"yaml": yaml})
         assert first.json()["data"] == expected
@@ -240,15 +241,26 @@ async def test_compiled_model_choice_is_rejected_at_admission(tmp_path, monkeypa
             "data"
         ]
         assert models["modelSelectable"] is False
+        assert models["compiledEntry"] == "worker"
         created = await client.post(
             "/api/v1/agents", content=yaml, headers={"Content-Type": "application/yaml"}
         )
         assert created.status_code == 201, created.text
         headers = {"X-Agent-Id": "fixed"}
-        rejected = await client.post(
-            "/api/v1/runs", json={**message("one"), "modelAlias": "secondary"}, headers=headers
-        )
-        assert rejected.status_code == 409
-        assert "does not support changing" in rejected.text
+        for override in (
+            {"modelAlias": "secondary"},
+            {"modelAlias": "primary"},
+            {"extensionSelection": {"plugins": []}},
+            {"extensionSelection": {"plugins": ["worker"]}},
+            {"extensionSelection": {"skills": []}},
+            {"extensionSelection": {"skills": ["unused"]}},
+        ):
+            rejected = await client.post(
+                "/api/v1/runs", json={**message("one"), **override}, headers=headers
+            )
+            assert rejected.status_code == 409
+            assert "does not support changing" in rejected.text
+        missing = await client.get("/api/v1/sessions/one", headers=headers)
+        assert missing.status_code == 404
         accepted = await client.post("/api/v1/runs", json=message("one"), headers=headers)
         assert sse(accepted)[-1]["type"] == "RUN_FINISHED", accepted.text

@@ -55,10 +55,14 @@ class PreparedRuntime:
         return self.settings.models[self.settings.dataagent.model].name
 
     @property
+    def compiled_entry(self) -> str | None:
+        if self.plugin_entry is not None and self.plugin_entry.kind == "manifest":
+            return None
+        return self.settings.dataagent.entry
+
+    @property
     def session_model_selectable(self) -> bool:
-        return not self.settings.dataagent.entry or (
-            self.plugin_entry is not None and self.plugin_entry.kind == "manifest"
-        )
+        return self.compiled_entry is None
 
     @property
     def model_display_alias(self) -> str:
