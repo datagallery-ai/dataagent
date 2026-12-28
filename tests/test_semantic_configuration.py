@@ -106,6 +106,43 @@ def test_null_semantic_can_disable_or_be_overridden(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ("true", True),
+        ("false", False),
+        ("TRUE", True),
+        ('"yes"', None),
+        ('"1"', None),
+        ('"on"', None),
+        ('"TRUE"', None),
+        ('"no"', None),
+        ("1", None),
+        ("0", None),
+        ("no", None),
+        ("$env{TEST_VERIFY_SERVER}", None),
+    ],
+)
+def test_verify_server_requires_a_yaml_boolean(tmp_path, monkeypatch, token, expected):
+    monkeypatch.setenv("TEST_VERIFY_SERVER", "true")
+    config = tmp_path / "tls.yaml"
+    config.write_text(
+        "models:\n"
+        "  primary: {name: offline, base_url: 'https://example.invalid/v1', api_key: unused}\n"
+        "semantic:\n"
+        "  base_url: https://semantic.test\n"
+        "  tls:\n"
+        f"    verify_server: {token}\n",
+        encoding="utf-8",
+    )
+    options = LaunchOptions(config=config)
+    if expected is None:
+        with pytest.raises(ValueError, match=r"tls\.yaml: semantic\.tls\.verify_server:"):
+            prepare_runtime(options)
+    else:
+        assert prepare_runtime(options).settings.semantic.tls.verify_server is expected
+
+
+@pytest.mark.parametrize(
     "config",
     [
         {"base_url": "   "},

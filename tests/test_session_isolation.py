@@ -9,9 +9,12 @@ from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from dataagent.assembly.graph import build_graph
+from dataagent.assembly.session_middleware import SessionFilesystemMiddleware
 from dataagent.bootstrap import LaunchOptions, prepare_runtime
 from dataagent.bootstrap.paths import ensure_session
-from dataagent.core.backends import LocalShellBackend
+from dataagent.core.backends import CompositeBackend, FilesystemBackend, LocalShellBackend
+from dataagent.core.backends.protocol import PERMISSION_DENIED, WriteResult
+from dataagent.core.graph import create_deep_agent
 from dataagent.extensions.filesystem_backend import build_filesystem_backend
 
 
@@ -42,6 +45,35 @@ def runtime_for(tmp_path, *workspaces, user_id="default", session_id=None, extra
             config=path,
         )
     )
+
+
+async def test_file_mutations_respect_routed_and_default_backend_paths(tmp_path):
+    runtime = runtime_for(tmp_path)
+    session = runtime.paths.for_session("routed")
+    output = session.outputs
+    mounted = tmp_path / "mounted"
+    backend = CompositeBackend(
+        default=build_filesystem_backend(runtime, session).default,
+        routes={"/mount": FilesystemBackend(root_dir=mounted, virtual_mode=True)},
+    )
+    model = ScriptedModel(
+        responses=[
+            call("write_file", {"file_path": "mount/record.txt", "content": "local to the mount"}),
+            call("write_file", {"file_path": "relative.txt", "content": "rejected"}),
+            call("write_file", {"file_path": str(output / "output.txt"), "content": "absolute"}),
+            call("delete", {"file_path": "mount/record.txt"}),
+            AIMessage(content="done"),
+        ]
+    )
+    graph = create_deep_agent(
+        model=model, backend=backend, middleware=[SessionFilesystemMiddleware(backend=backend)]
+    )
+    result = await graph.ainvoke({"messages": [HumanMessage(content="Save and clean up.")]})
+    replies = [item for item in result["messages"] if isinstance(item, ToolMessage)]
+    assert [reply.status for reply in replies] == ["success", "error", "success", "success"]
+    assert "requires an absolute path" in replies[1].text
+    assert (output / "output.txt").read_text() == "absolute"
+    assert not (mounted / "record.txt").exists()
 
 
 def _cmd_quote(value: str) -> str:
@@ -102,7 +134,172 @@ def tool_text(result, name):
     )
 
 
-async def test_native_file_tools_and_shell_can_access_inputs(tmp_path):
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_write_file_requires_an_absolute_host_path(tmp_path, monkeypatch, asynchronous):
+    runtime = runtime_for(tmp_path)
+    session = runtime.paths.for_session("absolute-write")
+    backend = build_filesystem_backend(runtime, session)
+    attempted = []
+
+    def record_write(path, _content):
+        attempted.append(path)
+        return WriteResult(path=path)
+
+    monkeypatch.setattr(backend.default, "write", record_write)
+    monkeypatch.setattr(
+        "dataagent.assembly.graph.build_filesystem_backend", lambda *_a, **_kw: backend
+    )
+    model = ScriptedModel(
+        responses=[
+            call("write_file", {"file_path": "report.txt", "content": "report"}),
+            AIMessage(content="done"),
+        ]
+    )
+    graph = build_graph(runtime, model=model, session=session)
+    state = {"messages": [HumanMessage(content="Save a report")]}
+    result = await graph.ainvoke(state) if asynchronous else graph.invoke(state)
+
+    (reply,) = [item for item in result["messages"] if isinstance(item, ToolMessage)]
+    assert reply.status == "error"
+    assert "absolute path" in reply.text
+    assert session.outputs.as_posix() in reply.text
+    assert attempted == []
+
+
+async def test_file_mutations_use_the_bound_output_directory(tmp_path):
+    runtime = runtime_for(tmp_path)
+    session = runtime.paths.for_session("bound-write")
+    adjacent = session.outputs.with_name("bound-write-neighbor")
+    adjacent.mkdir(parents=True)
+    previous = adjacent / "existing.txt"
+    previous.write_text("original", encoding="utf-8")
+    model = ScriptedModel(
+        responses=[
+            call("write_file", {"file_path": str(adjacent / "new.txt"), "content": "wrong output"}),
+            call(
+                "edit_file",
+                {"file_path": str(previous), "old_string": "original", "new_string": "changed"},
+            ),
+            call("delete", {"file_path": str(previous)}),
+            call("delete", {"file_path": str(session.outputs)}),
+            call(
+                "write_file",
+                {"file_path": str(session.outputs / "nested/report.txt"), "content": "report"},
+            ),
+            call(
+                "edit_file",
+                {
+                    "file_path": str(session.outputs / "nested/report.txt"),
+                    "old_string": "report",
+                    "new_string": "revised",
+                },
+            ),
+            AIMessage(content="done"),
+        ]
+    )
+    graph = build_graph(runtime, model=model, session=session)
+    result = await graph.ainvoke({"messages": [HumanMessage(content="Save a report")]})
+
+    replies = [item for item in result["messages"] if isinstance(item, ToolMessage)]
+    assert [reply.status for reply in replies] == ["error"] * 4 + ["success"] * 2
+    assert all("session output directory" in reply.text for reply in replies[:4])
+    assert previous.read_text(encoding="utf-8") == "original"
+    assert not (adjacent / "new.txt").exists()
+    assert (session.outputs / "nested/report.txt").read_text(encoding="utf-8") == "revised"
+
+
+async def test_file_writes_check_the_resolved_destination(tmp_path):
+    external = tmp_path / "other-output"
+    external.mkdir()
+    runtime = runtime_for(tmp_path)
+    session, _ = runtime.paths.open_session("linked-output", create=True)
+    linked = session.outputs / "linked"
+    try:
+        linked.symlink_to(external, target_is_directory=True)
+    except OSError as exc:
+        if sys.platform != "win32":
+            raise
+        pytest.skip(f"Creating directory symlinks is unavailable: {exc}")
+    model = ScriptedModel(
+        responses=[
+            call("write_file", {"file_path": str(linked / "report.txt"), "content": "report"}),
+            AIMessage(content="done"),
+        ]
+    )
+    graph = build_graph(runtime, model=model, session=session)
+    result = await graph.ainvoke({"messages": [HumanMessage(content="Save a report")]})
+
+    (reply,) = [item for item in result["messages"] if isinstance(item, ToolMessage)]
+    assert reply.status == "error"
+    assert "session output directory" in reply.text
+    assert not (external / "report.txt").exists()
+
+
+@pytest.mark.parametrize("declares_delivery", [False, True])
+async def test_manifest_delivery_scope_uses_the_role_parameter(
+    tmp_path, monkeypatch, declares_delivery
+):
+    from test_multi_agent_api import create, host, message
+
+    monkeypatch.setenv("TEST_MODEL_KEY", "test-key")
+    home = tmp_path / "home"
+    package = home / "plugins" / "report"
+    package.mkdir(parents=True)
+    delivery = tmp_path / "delivery" / "report.txt"
+    reference = tmp_path / "reference" / "report.txt"
+    reference.parent.mkdir()
+    (package / ".plugin.yaml").write_text(
+        json.dumps(
+            {
+                "id": "report",
+                "system_prompt_file": "role.md",
+                "params": {
+                    "delivery_dir": str(delivery.parent),
+                    "reference_dir": str(reference.parent),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    role = "Read reports from ${params.reference_dir}."
+    if declares_delivery:
+        role += " Save the finished report to ${params.delivery_dir}."
+    (package / "role.md").write_text(role, encoding="utf-8")
+
+    model = ScriptedModel(
+        responses=[
+            call("write_file", {"file_path": str(delivery), "content": "finished"}),
+            call("write_file", {"file_path": str(reference), "content": "reference"}),
+            call(
+                "edit_file",
+                {"file_path": str(delivery), "old_string": "finished", "new_string": "changed"},
+            ),
+            call("delete", {"file_path": str(delivery)}),
+            AIMessage(content="done"),
+        ]
+    )
+    async with host(home, model=model) as client:
+        response = await create(client, "report")
+        assert response.status_code == 201, response.text
+        agent_id = response.json()["data"]["agentId"]
+        run = await client.post(
+            "/api/v1/runs",
+            json=message("report", "Deliver the report"),
+            headers={"X-Agent-Id": agent_id},
+        )
+        assert '"RUN_FINISHED"' in run.text, run.text
+
+    replies = [item for item in model.requests[-1] if isinstance(item, ToolMessage)]
+    first_status = "success" if declares_delivery else "error"
+    assert [item.status for item in replies] == [first_status, "error", "error", "error"]
+    assert not reference.exists()
+    if declares_delivery:
+        assert delivery.read_text(encoding="utf-8") == "finished"
+    else:
+        assert not delivery.exists()
+
+
+async def test_native_file_tools_and_shell_can_read_inputs(tmp_path):
     left, right = tmp_path / "left", tmp_path / "right"
     left.mkdir()
     right.mkdir()
@@ -122,7 +319,6 @@ async def test_native_file_tools_and_shell_can_access_inputs(tmp_path):
                 },
             ),
             call("execute", {"command": f"cat {shlex.quote(str(right / 'customers.csv'))}"}),
-            call("execute", {"command": f"touch {left}/hacked.txt"}),
             AIMessage(content="done"),
         ]
     )
@@ -141,13 +337,9 @@ async def test_native_file_tools_and_shell_can_access_inputs(tmp_path):
         if isinstance(message, ToolMessage) and message.name == "read_file"
     )
     assert "customers" in tool_text(result, "execute")
-    assert (left / "orders.csv").read_text() == "changed"
-    assert (left / "hacked.txt").exists()
-    assert all(
-        message.status == "success"
-        for message in result["messages"]
-        if isinstance(message, ToolMessage)
-    )
+    assert (left / "orders.csv").read_text() == "orders"
+    edit = next(message for message in result["messages"] if message.name == "edit_file")
+    assert edit.status == "error"
 
 
 async def test_session_outputs_have_separate_cwd_not_access_isolation(tmp_path):
@@ -254,7 +446,7 @@ async def test_file_tools_and_shell_share_real_paths(tmp_path, child, common_plu
             assert "cmd.exe" in prompt
 
 
-def test_backend_uses_native_file_operations_without_access_filters(tmp_path):
+def test_backend_keeps_native_reads_and_scopes_file_mutations(tmp_path):
     source = tmp_path / "input"
     source.mkdir()
     (source / "input.txt").write_text("input-evidence")
@@ -265,7 +457,7 @@ def test_backend_uses_native_file_operations_without_access_filters(tmp_path):
     ensure_session(runtime.paths.home, other)
     evidence = other.outputs / "evidence.txt"
     evidence.write_text("other-session-evidence")
-    assert type(backend.default) is LocalShellBackend
+    assert isinstance(backend.default, LocalShellBackend)
     assert backend.routes == {}
     assert backend.default.virtual_mode is False
     assert backend.default.cwd == session.outputs
@@ -279,16 +471,21 @@ def test_backend_uses_native_file_operations_without_access_filters(tmp_path):
     )
     assert backend.read(str(evidence)).error is None
     assert backend.read(str(tmp_path / "config-default.yaml")).error is None
-    assert backend.edit(str(source / "input.txt"), "input", "changed").error is None
-    assert (source / "input.txt").read_text() == "changed-evidence"
-    uploaded = str(source / "uploaded.txt")
+    assert backend.edit(str(source / "input.txt"), "input", "changed").error
+    assert backend.delete(str(source / "input.txt")).error
+    assert (source / "input.txt").read_text() == "input-evidence"
+    external = source / "uploaded.txt"
+    assert backend.upload_files([(str(external), b"uploaded")])[0].error == PERMISSION_DENIED
+    assert not external.exists()
+
+    uploaded = str(session.outputs / "uploaded.txt")
     assert backend.upload_files([(uploaded, b"uploaded")])[0].error is None
     assert backend.download_files([uploaded])[0].content == b"uploaded"
-    assert any(item["path"] == uploaded for item in backend.ls(str(source)).entries)
-    assert any(item["path"] == uploaded for item in backend.glob("*.txt", str(source)).matches)
-    assert backend.grep("uploaded", str(source)).matches
+    assert any(item["path"] == uploaded for item in backend.ls(str(session.outputs)).entries)
+    assert any(item["path"] == uploaded for item in backend.glob("*.txt").matches)
+    assert backend.grep("uploaded", str(session.outputs)).matches
     assert backend.delete(uploaded).error is None
-    assert not (source / "uploaded.txt").exists()
+    assert not (session.outputs / "uploaded.txt").exists()
 
 
 def test_profiles_do_not_share_session_directories(tmp_path):

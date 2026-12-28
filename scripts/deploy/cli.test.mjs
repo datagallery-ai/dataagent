@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { readServerListen } from "../../ui/shared/server-listen.mjs";
 import { pythonControlPlaneLaunch, resolveStackRuntimeConfig } from "../stack-runtime-config.mjs";
 import { parseDeployArgs } from "./args.mjs";
@@ -117,6 +118,7 @@ test("a running deployment remembers the web listen host", () => {
 test("a relative --config stays the caller's file after the stack cwd changes", () => {
   const outside = realpathSync(mkdtempSync(path.join(os.tmpdir(), "df-caller-")));
   const repo = realpathSync(mkdtempSync(path.join(os.tmpdir(), "df-repo-")));
+  const env = { DATAAGENT_HOME: outside };
   const selected = path.join(outside, "review-team.yaml");
   writeFileSync(selected, JSON.stringify({ server: { host: "0.0.0.0", port: 8877 } }));
   const previous = process.cwd();
@@ -124,26 +126,26 @@ test("a relative --config stays the caller's file after the stack cwd changes", 
     process.chdir(outside);
     const parsed = parseDeployArgs(["start", "--config", "./review-team.yaml"]);
     assert.equal(parsed.config, selected);
-    assert.deepEqual(readServerListen({}, parsed.config), { host: "0.0.0.0", port: "8877" });
+    assert.deepEqual(readServerListen(env, parsed.config), { host: "0.0.0.0", port: "8877" });
     const startArgs = managedWebStartArgs({ host: "127.0.0.1", port: "3000" }, parsed.config);
     assert.deepEqual(startArgs.slice(-2), ["--config", selected]);
 
     process.chdir(repo);
-    assert.deepEqual(readServerListen({}, parsed.config), { host: "0.0.0.0", port: "8877" });
+    assert.deepEqual(readServerListen(env, parsed.config), { host: "0.0.0.0", port: "8877" });
     assert.throws(
-      () => readServerListen({}, "review-team.yaml"),
+      () => readServerListen(env, "review-team.yaml"),
       /Configuration file does not exist: review-team\.yaml/,
     );
     writeFileSync(
       path.join(repo, "review-team.yaml"),
       JSON.stringify({ server: { host: "127.0.0.1", port: 1 } }),
     );
-    assert.equal(readServerListen({}, "review-team.yaml").port, "1");
-    const child = resolveStackRuntimeConfig({}, startArgs);
+    assert.equal(readServerListen(env, "review-team.yaml").port, "1");
+    const child = resolveStackRuntimeConfig(env, startArgs);
     assert.equal(child.configPath, selected);
     assert.equal(child.apiPort, "8877");
     assert.deepEqual(
-      pythonControlPlaneLaunch(repo, {}, child.configPath).args.slice(-2),
+      pythonControlPlaneLaunch(repo, env, child.configPath).args.slice(-2),
       ["--config", selected],
     );
   } finally {
@@ -813,6 +815,19 @@ test("start preflight uses the interpreter selected by the process environment",
   await preparePython(root);
   process.env.UV_PROJECT_ENVIRONMENT = path.join(root, ".venv");
   await prepareStartEnvironment(root);
+});
+
+test("start rejects a missing Home before deployment preflight", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "df-start-missing-home-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: root, USERPROFILE: root };
+  delete env.DATAAGENT_HOME;
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL("./cli.mjs", import.meta.url)), "start"], {
+    env, encoding: "utf8", timeout: 5000,
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /DATAAGENT_HOME is required/);
+  assert.equal(existsSync(path.join(root, ".dataagent")), false);
 });
 
 test("start reports missing dependencies without entering the installer", async (t) => {

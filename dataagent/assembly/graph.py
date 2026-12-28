@@ -26,6 +26,7 @@ from dataagent.assembly.prompts import (
     render_filesystem_prompt,
     render_subagent_prompt,
 )
+from dataagent.assembly.session_middleware import session_middleware
 from dataagent.bootstrap import PreparedRuntime
 from dataagent.bootstrap.discovery import home_skill_directories
 from dataagent.bootstrap.manifest_prompt import ManifestResourceError, load_manifest_prompt
@@ -34,7 +35,6 @@ from dataagent.bootstrap.runtime import PluginEntry
 from dataagent.config.declarations import PluginSpec, SubAgentSpec
 from dataagent.config.settings import Limits, LoopDetectionSettings
 from dataagent.core.graph import _RECURSION_LIMIT, DeepAgentState, create_deep_agent
-from dataagent.core.middleware.filesystem.filesystem import FilesystemMiddleware
 from dataagent.extensions import compile_extensions
 from dataagent.extensions.compiler import ROOT_AGENT_NAME
 from dataagent.extensions.context_usage import ContextUsageCallback, ContextUsageMiddleware
@@ -240,7 +240,7 @@ def build_entry_graph(
 def load_manifest_resources(runtime: PreparedRuntime, entry: PluginEntry):
     """Load the owning package's role, Skills and tools without invoking a model or tool."""
     root, spec = entry.root, entry.manifest
-    prompt, used_absolute_path = load_manifest_prompt(runtime, entry)
+    prompt, delivery_dir = load_manifest_prompt(runtime, entry)
     try:
         skills = compile_skill_sources(root, spec.skills, label=spec.id)
     except (OSError, ValueError):
@@ -249,22 +249,23 @@ def load_manifest_resources(runtime: PreparedRuntime, entry: PluginEntry):
         tools = collect_tools(root, spec, PythonLoader(), {})
     except Exception:
         raise ManifestResourceError("Cannot load the declared plugin tools") from None
-    return prompt, skills, tools, used_absolute_path
+    return prompt, skills, tools, delivery_dir
 
 
 def _build_manifest_entry(
     runtime, entry, *, checkpointer, session, context, workspaces, extension_revision
 ):
-    prompt, skills, tools, used_absolute_path = load_manifest_resources(runtime, entry)
+    prompt, skills, tools, delivery_dir = load_manifest_resources(runtime, entry)
     backend = build_filesystem_backend(
         runtime,
         session,
         inherit_env=False,
         workspaces=workspaces,
         skill_sources=[source for source, _label in skills],
+        delivery_dir=delivery_dir,
     )
     filesystem_prompt = render_filesystem_prompt(outputs=session.outputs, workspaces=workspaces)
-    if used_absolute_path and not runtime.paths.sandbox_enabled:
+    if delivery_dir is not None and not runtime.paths.sandbox_enabled:
         filesystem_prompt += (
             "\n\nA copy of a finished deliverable may go outside the session output directory "
             "only when the Agent role above explicitly gives a configured absolute path from its "
@@ -280,10 +281,11 @@ def _build_manifest_entry(
     # The manifest entry is the root: mount usage reporting with the same
     # contract as the default root graph (build_native_middleware root=True)
     # so live CUSTOM token_usage events reach the client.
-    middleware.append(UsageReportingMiddleware())
+    model = context.get_model()
+    middleware.extend([*session_middleware(model, backend), UsageReportingMiddleware()])
     runnable = create_deep_agent(
         name=entry.manifest.id,
-        model=context.get_model(),
+        model=model,
         system_prompt=f"{prompt}\n\n{filesystem_prompt}",
         skills=skills,
         tools=tools,
@@ -409,6 +411,7 @@ def build_graph(
     filesystem_prompt = render_filesystem_prompt(outputs=session.outputs, workspaces=workspaces)
     limits = settings.dataagent.limits
     loop_detection = settings.dataagent.loop_detection
+    root_model = context.get_model()
     for child in kwargs["subagents"]:
         if "runnable" in child:
             # Compiled children can catch model errors just like compiled entries.
@@ -426,12 +429,12 @@ def build_graph(
                 compiled_hooks=child["middleware"],
                 loop_detection=loop_detection,
             ),
+            *session_middleware(
+                child.get("model", root_model),
+                backend,
+                filesystem_tools=child.pop("filesystem_tools", None),
+            ),
         ]
-        filesystem_tools = child.pop("filesystem_tools", None)
-        if filesystem_tools is not None:
-            child["middleware"].append(
-                FilesystemMiddleware(backend=backend, tools=filesystem_tools)
-            )
         if extension_revision is not None:
             child["middleware"].append(
                 VersionedSkillsMiddleware(
@@ -441,7 +444,7 @@ def build_graph(
                 )
             )
     kwargs.update(
-        model=context.get_model(),
+        model=root_model,
         state_schema=_SessionState,
         context_schema=AgentContext,
         backend=backend,
@@ -457,6 +460,7 @@ def build_graph(
                 compiled_hooks=kwargs["middleware"],
                 loop_detection=loop_detection,
             ),
+            *session_middleware(root_model, backend),
         ],
     )
     if extension_revision is not None:

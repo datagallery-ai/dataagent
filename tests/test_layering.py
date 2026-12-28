@@ -423,6 +423,7 @@ def test_public_sdk_exports_only_the_high_level_path():
         "InstanceConfigError",
         "parse_instance_config",
         "host_home",
+        "configured_backend_home",
         "multi_agent_state_dir",
         "instance_checkpoint_path",
         "checkpoint_messages",

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -130,7 +130,7 @@ test("invalid log limits fail before the stack starts any child", (t) => {
   }
 });
 
-test("API startup reads Home settings and reports the missing local interpreter", (t) => {
+test("API startup requires an explicit Home before looking for the interpreter", (t) => {
   const root = startupFixture(t);
   const home = join(root, ".dataagent");
   mkdirSync(home);
@@ -140,8 +140,17 @@ test("API startup reads Home settings and reports the missing local interpreter"
   const env = { ...process.env, HOME: root, USERPROFILE: root, UV_PROJECT_ENVIRONMENT: join(root, "missing") };
   delete env.DATAAGENT_HOME;
   delete env.TEST_STACK_PORT;
-  const result = spawnSync(process.execPath, [join(root, "scripts/start.mjs"), "--api"], {
+  const command = [join(root, "scripts/start.mjs"), "--api"];
+  const missing = spawnSync(process.execPath, command, {
     cwd: root, env,
+    encoding: "utf8", timeout: 5000,
+  });
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.match(missing.stderr, /DATAAGENT_HOME is required/);
+  assert.equal(existsSync(join(home, "runtime")), false);
+
+  const result = spawnSync(process.execPath, command, {
+    cwd: root, env: { ...env, DATAAGENT_HOME: home },
     encoding: "utf8", timeout: 5000,
   });
   assert.equal(result.status, 1, result.stderr);
@@ -201,21 +210,22 @@ test("--config replaces Home server and is passed to dataagent serve", () => {
 test("start anchors a relative --config to the caller before the stack cwd changes", () => {
   const outside = realpathSync(mkdtempSync(join(tmpdir(), "df-caller-")));
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "df-repo-")));
+  const env = { DATAAGENT_HOME: outside };
   const selected = join(outside, "team.yaml");
   writeFileSync(selected, JSON.stringify({ server: { host: "0.0.0.0", port: 8877 } }));
   const previous = process.cwd();
   try {
     process.chdir(outside);
-    const config = resolveStackRuntimeConfig({ DATAAGENT_HOME: "/no/such/test-home" }, ["--api", "--config", "team.yaml"]);
+    const config = resolveStackRuntimeConfig(env, ["--api", "--config", "team.yaml"]);
     assert.equal(config.configPath, selected);
     assert.equal(config.apiPort, "8877");
     process.chdir(repo);
-    const launch = pythonControlPlaneLaunch(repo, {}, config.configPath);
+    const launch = pythonControlPlaneLaunch(repo, env, config.configPath);
     assert.deepEqual(launch.args.slice(-2), ["--config", selected]);
-    assert.equal(readServerListen({}, config.configPath).port, "8877");
+    assert.equal(readServerListen(env, config.configPath).port, "8877");
     writeFileSync(join(repo, "team.yaml"), JSON.stringify({ server: { host: "127.0.0.1", port: 1 } }));
-    assert.equal(readServerListen({}, "team.yaml").port, "1");
-    assert.equal(readServerListen({}, config.configPath).port, "8877");
+    assert.equal(readServerListen(env, "team.yaml").port, "1");
+    assert.equal(readServerListen(env, config.configPath).port, "8877");
   } finally {
     process.chdir(previous);
     rmSync(outside, { recursive: true, force: true });

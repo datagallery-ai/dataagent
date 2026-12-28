@@ -18,17 +18,17 @@ _MANIFEST_PROMPT_PARAM = re.compile(r"\$\{params\.([A-Za-z_][A-Za-z0-9_-]*)\}")
 
 def _render_manifest_prompt(
     prompt: str, runtime: PreparedRuntime, plugin_id: str
-) -> tuple[str, bool]:
-    """Resolve scalar parameters and report whether any supplied an absolute path."""
+) -> tuple[str, Path | None]:
+    """Resolve scalar parameters and return a referenced absolute delivery directory."""
     if _MANIFEST_PROMPT_PARAM.search(prompt) is None:
-        return prompt, False
+        return prompt, None
 
     params = runtime.plugin_params().get(plugin_id, {})
     secrets = runtime.redaction_secrets
-    used_absolute_path = False
+    delivery_dir = None
 
     def substitute(match: re.Match[str]) -> str:
-        nonlocal used_absolute_path
+        nonlocal delivery_dir
         key = match[1]
         if is_secret_name(key):
             raise ManifestResourceError(f"Plugin prompt parameter {key!r} is sensitive")
@@ -44,14 +44,15 @@ def _render_manifest_prompt(
             raise ManifestResourceError(
                 f"Plugin prompt parameter {key!r} contains a credential or unsupported text"
             )
-        used_absolute_path = used_absolute_path or Path(text).is_absolute()
+        if key == "delivery_dir" and Path(text).is_absolute():
+            delivery_dir = Path(text)
         return text
 
     rendered = _MANIFEST_PROMPT_PARAM.sub(substitute, prompt)
-    return rendered, used_absolute_path
+    return rendered, delivery_dir
 
 
-def load_manifest_prompt(runtime: PreparedRuntime, entry: PluginEntry) -> tuple[str, bool]:
+def load_manifest_prompt(runtime: PreparedRuntime, entry: PluginEntry) -> tuple[str, Path | None]:
     """Read and validate the entry prompt without importing plugin code."""
     root, spec = entry.root, entry.manifest
     try:

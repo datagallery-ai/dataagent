@@ -42,10 +42,12 @@ import dataagent.sandbox.seccomp as seccomp
 import dataagent.sandbox.startup as startup
 from dataagent import create_agent
 from dataagent.assembly.graph import build_graph
+from dataagent.assembly.session_middleware import SessionFilesystemMiddleware
 from dataagent.bootstrap import LaunchOptions, discovery, prepare_runtime, refresh_extensions
 from dataagent.bootstrap.paths import RuntimePaths, WorkspaceInput
 from dataagent.config.settings import SECTION_MODELS, SandboxSettings, Settings
 from dataagent.core.backends import CompositeBackend, LocalShellBackend
+from dataagent.core.graph import create_deep_agent
 from dataagent.core.middleware.filesystem.filesystem import FilesystemMiddleware
 from dataagent.diagnostics.logging import log_context
 from dataagent.extensions.filesystem_backend import build_filesystem_backend
@@ -622,6 +624,29 @@ def test_commands_run_in_their_own_session_view_and_share_it_with_file_tools(tmp
 def _listing(reply: str) -> list[str]:
     """What a listing names; its order and the spelling of a directory differ by backend."""
     return sorted(path.rstrip("/") for path in re.findall(r"'([^']+)'", reply))
+
+
+async def test_sandbox_write_file_rejects_relative_path_before_io(tmp_path, monkeypatch):
+    backend = _backend(_view(tmp_path, "relative"))
+
+    async def unexpected_write(*_args, **_kwargs):
+        pytest.fail("A relative path reached the sandbox backend")
+
+    monkeypatch.setattr(backend, "awrite", unexpected_write)
+    model = ScriptedModel(
+        responses=[
+            call("write_file", {"file_path": "note.txt", "content": "note"}),
+            AIMessage(content="done"),
+        ]
+    )
+    graph = create_deep_agent(
+        model=model, backend=backend, middleware=[SessionFilesystemMiddleware(backend=backend)]
+    )
+    result = await graph.ainvoke({"messages": [HumanMessage(content="Save a note")]})
+
+    (reply,) = [item for item in result["messages"] if isinstance(item, ToolMessage)]
+    assert reply.status == "error"
+    assert "requires an absolute path" in reply.text
 
 
 @needs_bwrap

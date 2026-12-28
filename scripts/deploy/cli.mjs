@@ -831,6 +831,11 @@ export async function main(argv = process.argv.slice(2), options = {}) {
     return 2;
   }
 
+  if (["deploy", "start", "restart"].includes(parsed.command) && !process.env.DATAAGENT_HOME?.trim()) {
+    process.stderr.write("DATAAGENT_HOME is required to start the backend\n");
+    return 1;
+  }
+
   const print = options.print ?? ((message) => process.stdout.write(`${message}\n`));
   const ask = options.ask ?? createReadlineAsk();
   try {

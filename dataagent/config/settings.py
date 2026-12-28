@@ -186,7 +186,7 @@ class ServerSettings(StrictModel):
 class SemanticTLSSettings(StrictModel):
     """Explicit semantic-service TLS policy; false preserves the legacy default."""
 
-    verify_server: bool = False
+    verify_server: bool = Field(default=False, strict=True)
     ca_file: Path | None = None
     client_cert: Path | None = None
     client_key: Path | None = None

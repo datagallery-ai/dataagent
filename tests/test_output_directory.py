@@ -1,6 +1,7 @@
 """Configured output roots and durable session bindings, independent of the host UI."""
 
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -167,6 +168,70 @@ def test_sdk_also_persists_its_output_binding(runtime, tmp_path):
     changed = configured(runtime, str(tmp_path / "different-reports"))
     build_graph(changed, model=ScriptedModel(responses=[]))
     assert changed.paths.for_session("sdk").outputs == saved.outputs
+
+
+def test_sdk_reports_the_saved_output_after_reloading_the_root(runtime, tmp_path, caplog):
+    old_root, new_root = tmp_path / "before", tmp_path / "after"
+    original = configured(runtime, str(old_root), "config.yaml")
+    model = ScriptedModel(responses=[AIMessage(content="done")] * 5)
+    thread = {"configurable": {"thread_id": "task"}}
+    inputs = {"messages": [("user", "go")]}
+    with create_agent(original, model=model) as agent:
+        agent.invoke(inputs, thread)
+    saved = old_root / "default/task"
+    (saved / "report.txt").write_text("saved")
+
+    restarted = configured(runtime, str(new_root), "config.yaml")
+    with caplog.at_level(logging.INFO), create_agent(restarted, model=model) as agent:
+        agent.invoke(inputs, thread, output_dir=saved)
+        assert "dataagent.output_root" not in caplog.text
+        agent.invoke(inputs, thread)
+        agent.invoke(inputs, thread)
+        agent.invoke(inputs, {"configurable": {"thread_id": "next"}})
+
+    notices = [
+        record.getMessage()
+        for record in caplog.records
+        if "dataagent.output_root" in record.getMessage()
+    ]
+    assert len(notices) == 1
+    assert str(saved) in notices[0]
+    assert str(new_root) in notices[0]
+    assert restarted.paths.for_session("task").outputs == saved
+    assert (new_root / "default/next").is_dir()
+    assert not (new_root / "default/task").exists()
+    assert (saved / "report.txt").read_text() == "saved"
+
+
+async def test_server_warns_when_extension_refresh_ignores_a_new_output_root(
+    runtime, tmp_path, caplog
+):
+    from test_api import client_for, query, sse, terminal
+
+    old_root, new_root = tmp_path / "before", tmp_path / "after"
+    original = configured(runtime, str(old_root), "config.yaml")
+    async with client_for(original, ScriptedModel(responses=[AIMessage(content="done")] * 3)) as (
+        client,
+        _,
+    ):
+        first = await client.post("/api/v1/runs", json=query("first", "task"))
+        assert terminal(sse(first)) == ["RUN_FINISHED"]
+        configured(runtime, str(new_root), "config.yaml")
+        with caplog.at_level(logging.WARNING):
+            for thread in ("task", "another"):
+                response = await client.post("/api/v1/runs", json=query("go", thread))
+                assert terminal(sse(response)) == ["RUN_FINISHED"]
+
+    notices = [
+        record.getMessage()
+        for record in caplog.records
+        if "dataagent.output_root" in record.getMessage()
+    ]
+    assert len(notices) == 1
+    assert "restart" in notices[0].lower()
+    assert (old_root / "default/task").is_dir()
+    assert (old_root / "default/another").is_dir()
+    assert not new_root.exists()
 
 
 @pytest.mark.parametrize("entry", ["raw", "sdk", "explicit-session"])
