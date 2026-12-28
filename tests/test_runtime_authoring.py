@@ -1,6 +1,8 @@
 """Authoring is a read-only HTTP contract owned by Runtime."""
 
+import base64
 import json
+import os
 
 import httpx
 import pytest
@@ -432,3 +434,94 @@ async def test_manifest_prompt_preflight_matches_registration(
             "/api/v1/agents", content=text, headers={"content-type": "application/yaml"}
         )
         assert registered.status_code == (201 if valid else 422), registered.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not hasattr(os, "fwalk"), reason="Descriptor-bound plugin browsing")
+async def test_plugin_tree_and_file_reads_are_scoped_and_do_not_import(tmp_path):
+    home = tmp_path / "home"
+    root = home / "plugins" / "demo-files"
+    (root / "nested").mkdir(parents=True)
+    (root / ".plugin.yaml").write_text("id: demo-files\n", encoding="utf-8")
+    (root / "nested" / "tool.py").write_text("raise AssertionError('must not import')\n")
+    (root / "nested" / "image.bin").write_bytes(b"\x00\xff")
+    (root / ".example").write_text("visible")
+    (root / "__pycache__").mkdir()
+    (root / "__pycache__" / "tool.pyc").write_bytes(b"cache")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private").write_text("do not follow links")
+    (root / "linked-file").symlink_to(outside / "private")
+    (root / "linked-directory").symlink_to(outside, target_is_directory=True)
+    app = create_runtime_app(host_home=home)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            base = "/api/v1/runtime"
+            tree = (await client.get(base + "/plugin-tree")).json()["data"]["plugins"]
+            assert any(
+                item["source"] == "builtin" and "prompts/routing.md" in item["paths"]
+                for item in tree
+                if item["id"] == "nl2sql"
+            )
+            plugin = next(item for item in tree if item["id"] == "demo-files")
+            assert plugin == {
+                "id": "demo-files",
+                "source": "home",
+                "paths": [".example", ".plugin.yaml", "nested/image.bin", "nested/tool.py"],
+            }
+            metadata = await client.get(
+                base + "/plugin-tree", params={"plugin_id": plugin["id"], "include_files": False}
+            )
+            assert metadata.json()["data"]["plugins"] == [{"source": "home", "id": "demo-files"}]
+            for path, status in (
+                ("nested/tool.py", 200),
+                ("nested/image.bin", 200),
+                ("../outside/private", 400),
+                ("linked-file", 404),
+                ("linked-directory/private", 404),
+                ("__pycache__/tool.pyc", 400),
+            ):
+                response = await client.get(
+                    base + "/plugin-file", params={"plugin_id": plugin["id"], "path": path}
+                )
+                assert response.status_code == status
+                if path == "nested/image.bin":
+                    entry = response.json()["data"]
+                    assert entry["encoding"] == "base64"
+                    assert base64.b64decode(entry["content"]) == b"\x00\xff"
+                if path == "nested/tool.py":
+                    assert "must not import" in response.json()["data"]["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not hasattr(os, "fwalk"), reason="POSIX byte filenames")
+async def test_plugin_tree_skips_non_utf8_paths_without_losing_valid_siblings(tmp_path):
+    home = tmp_path / "home"
+    root = home / "plugins" / "byte-paths"
+    root.mkdir(parents=True)
+    (root / ".plugin.yaml").write_text("id: byte-paths\n", encoding="utf-8")
+    (root / "正常.md").write_text("visible", encoding="utf-8")
+    directory = os.fsencode(root) + b"/dir-\xff"
+    os.mkdir(directory)
+    for filename in (os.fsencode(root) + b"/bad-\xff.txt", directory + b"/nested.txt"):
+        with open(filename, "wb") as handle:
+            handle.write(b"content")
+
+    app = create_runtime_app(host_home=home)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test/api/v1/runtime/"
+        ) as client:
+            response = await client.get("plugin-tree")
+            assert response.status_code == 200, response.text
+            plugins = {item["id"]: item for item in response.json()["data"]["plugins"]}
+            assert "nl2sql" in plugins
+            assert plugins["byte-paths"]["paths"] == [".plugin.yaml", "正常.md"]
+            file = await client.get(
+                "plugin-file", params={"plugin_id": "byte-paths", "path": "正常.md"}
+            )
+            assert file.json()["data"]["content"] == "visible"
+            resources = (await client.get("resources")).json()["data"]
+            assert "byte-paths" in {item["id"] for item in resources["plugins"]}

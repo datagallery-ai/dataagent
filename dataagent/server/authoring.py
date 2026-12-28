@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dataagent.host import (
     authoring_catalog,
+    authoring_plugin_tree,
+    read_authoring_plugin_file,
     resolve_authoring_models,
     validate_authoring_config,
     validate_plugin_package,
@@ -54,6 +56,42 @@ async def resources(request: Request):
         return success(await asyncio.to_thread(authoring_catalog, instances.home))
     except (ValueError, OSError):
         raise HTTPException(422, "Invalid preinstalled plugin catalog") from None
+
+
+@router.get("/plugin-tree")
+async def plugin_tree(request: Request, plugin_id: str | None = None, include_files: bool = True):
+    instances = get_instances(request.app)
+    try:
+        return success(
+            await asyncio.to_thread(
+                authoring_plugin_tree, instances.home, plugin_id, include_files=include_files
+            )
+        )
+    except NotImplementedError:
+        raise HTTPException(
+            501, "Plugin browsing is unavailable on this filesystem platform"
+        ) from None
+    except ValueError:
+        raise HTTPException(400, "Invalid plugin ID") from None
+
+
+@router.get("/plugin-file")
+async def plugin_file(request: Request, plugin_id: str, path: str):
+    instances = get_instances(request.app)
+    try:
+        return success(
+            await asyncio.to_thread(read_authoring_plugin_file, instances.home, plugin_id, path)
+        )
+    except NotImplementedError:
+        raise HTTPException(
+            501, "Plugin browsing is unavailable on this filesystem platform"
+        ) from None
+    except ValueError:
+        raise HTTPException(400, "Invalid plugin path") from None
+    except OSError:
+        raise HTTPException(404, "Plugin file not found") from None
+    except OverflowError:
+        raise HTTPException(413, "Plugin file exceeds the 100 MiB preview limit") from None
 
 
 @router.post("/validate")

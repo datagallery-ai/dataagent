@@ -415,6 +415,8 @@ def test_public_sdk_exports_only_the_high_level_path():
         "resolve_authoring_models",
         "summarize_session_title",
         "authoring_catalog",
+        "authoring_plugin_tree",
+        "read_authoring_plugin_file",
         "validate_authoring_config",
         "validate_plugin_package",
         "check_static_agent_configuration",

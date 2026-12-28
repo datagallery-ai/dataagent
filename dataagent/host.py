@@ -28,6 +28,7 @@ from dataagent.bootstrap.paths import (
     multi_agent_state_dir,
     opaque_id,
 )
+from dataagent.bootstrap.plugin_files import authoring_plugin_tree, read_authoring_plugin_file
 from dataagent.config.declarations import NAME_PATTERN as AGENT_ID_PATTERN
 from dataagent.config.declarations import OPAQUE_ID_PATTERN
 from dataagent.config.settings import ServerSettings
@@ -330,6 +331,8 @@ __all__ = [
     "summarize_session_title",
     "async_sqlite_write_lock",
     "authoring_catalog",
+    "authoring_plugin_tree",
+    "read_authoring_plugin_file",
     "resolve_authoring_models",
     "validate_authoring_config",
     "validate_plugin_package",
