@@ -39,9 +39,10 @@ dataagent:
             manifest = next(p for p in catalog["plugins"] if p["id"] == "nl2sql")["files"][
                 ".plugin.yaml"
             ]
+            selected = text + "plugins: {enabled: [nl2sql]}\n"
             equivalent = await client.post(
                 "/api/v1/runtime/validate",
-                json={"yaml": text, "plugin_manifests": {"nl2sql": manifest + "\n# comment\n"}},
+                json={"yaml": selected, "plugin_manifests": {"nl2sql": manifest + "\n# comment\n"}},
             )
             assert equivalent.json()["data"]["valid"] is True
             for bad in [
@@ -58,7 +59,7 @@ dataagent:
             changed = (
                 await client.post(
                     "/api/v1/runtime/validate",
-                    json={"yaml": text, "plugin_manifests": {"nl2sql": "id: changed"}},
+                    json={"yaml": selected, "plugin_manifests": {"nl2sql": "id: changed"}},
                 )
             ).json()["data"]
             assert changed["valid"] is False
@@ -163,11 +164,75 @@ async def test_original_manifest_and_readme_roundtrip_preserves_types(tmp_path, 
             ]:
                 result = await client.post(
                     "/api/v1/runtime/validate",
-                    json={"yaml": CONFIG, "plugin_manifests": {"private-plugin": text}},
+                    json={
+                        "yaml": CONFIG + "plugins: {enabled: [private-plugin]}\n",
+                        "plugin_manifests": {"private-plugin": text},
+                    },
                 )
                 assert result.json()["data"]["valid"] is valid
                 assert "literal-secret-marker" not in result.text
                 assert "expanded-secret-marker" not in result.text
+
+
+@pytest.mark.asyncio
+async def test_nl2sql_validation_ignores_unselected_workspace_manifest(tmp_path):
+    home = tmp_path / "home"
+    root = home / "plugins" / "know-edge-retrieval"
+    root.mkdir(parents=True)
+    (root / ".plugin.yaml").write_text(
+        "id: know-edge-retrieval\nparams: {timeout_seconds: 60}\n", encoding="utf-8"
+    )
+    selected = CONFIG + "plugins: {enabled: [nl2sql]}\n"
+    app = create_runtime_app(host_home=home)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            catalog = (await client.get("/api/v1/runtime/resources")).json()["data"]
+            manifests = {p["id"]: p["files"][".plugin.yaml"] for p in catalog["plugins"]}
+            manifests["know-edge-retrieval"] = (
+                "id: know-edge-retrieval\nparams: {timeout_seconds: 30}\n"
+            )
+            # A workspace's catalog can also contain a removed or unreadable declaration.
+            manifests["removed-plugin"] = "["
+            response = await client.post(
+                "/api/v1/runtime/validate", json={"yaml": selected, "plugin_manifests": manifests}
+            )
+            result = response.json()["data"]
+            assert result["valid"], result
+            assert result["plugins"] == ["nl2sql"]
+            assert result["catalog_revision"] == catalog["catalog_revision"]
+
+
+@pytest.mark.asyncio
+async def test_validation_still_checks_transitive_plugin_manifests(tmp_path):
+    home = tmp_path / "home"
+    manifests = {
+        "root-plugin": "id: root-plugin\nrequires: [intermediate-plugin]\n",
+        "intermediate-plugin": "id: intermediate-plugin\nrequires: [shared-plugin]\n",
+        "shared-plugin": "id: shared-plugin\nparams: {timeout_seconds: 60}\n",
+    }
+    for name, text in manifests.items():
+        root = home / "plugins" / name
+        root.mkdir(parents=True)
+        (root / ".plugin.yaml").write_text(text, encoding="utf-8")
+    selected = CONFIG + "plugins: {enabled: [root-plugin]}\n"
+    app = create_runtime_app(host_home=home)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            matching = await client.post(
+                "/api/v1/runtime/validate", json={"yaml": selected, "plugin_manifests": manifests}
+            )
+            result = matching.json()["data"]
+            assert result["valid"], result
+            assert set(result["plugins"]) == set(manifests)
+            manifests["shared-plugin"] = "id: shared-plugin\nparams: {timeout_seconds: 30}\n"
+            mismatch = await client.post(
+                "/api/v1/runtime/validate", json={"yaml": selected, "plugin_manifests": manifests}
+            )
+            assert mismatch.json()["data"]["valid"] is False
 
 
 @pytest.mark.asyncio

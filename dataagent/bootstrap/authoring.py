@@ -107,11 +107,16 @@ def validate_authoring_config(yaml, plugin_manifests, *, home, user_id, env_file
             env_file=env_file,
         )
         check_static_agent_configuration(runtime)
+        # Preparation expands transitive dependencies into enabled. X may
+        # submit workspace copies for plugins outside this Agent's package.
+        enabled = runtime.settings.plugins.enabled
         info = authoring_catalog(home)
         declared = {p["id"]: p["files"][".plugin.yaml"] for p in info["plugins"]}
-        for pid, text in plugin_manifests.items():
+        for pid in enabled:
+            if pid not in plugin_manifests:
+                continue
             if pid not in declared or not same_yaml_value(
-                parse_yaml(text), parse_yaml(declared[pid])
+                parse_yaml(plugin_manifests[pid]), parse_yaml(declared[pid])
             ):
                 raise InstanceConfigError(
                     "Workspace plugin declarations differ from Runtime; install the plugin on Runtime first"
@@ -122,7 +127,7 @@ def validate_authoring_config(yaml, plugin_manifests, *, home, user_id, env_file
             "contract_version": 1,
             "runtime_version": info["runtime_version"],
             "catalog_revision": info["catalog_revision"],
-            "plugins": list(runtime.settings.plugins.enabled),
+            "plugins": list(enabled),
         }
     except (InstanceConfigError, ValueError, OSError, TypeError):
         # Never echo YAML values, resolved credentials or host filesystem paths.
