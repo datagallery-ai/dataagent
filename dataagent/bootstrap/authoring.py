@@ -64,7 +64,9 @@ def authoring_catalog(home):
                         for part in relative.parts
                     )
                 ):
-                    digest.update(relative.as_posix().encode())
+                    # Keep non-UTF-8 POSIX names in the revision without exposing
+                    # their surrogate escapes in JSON or dropping the whole plugin.
+                    digest.update(relative.as_posix().encode("utf-8", "surrogateescape"))
                     digest.update(hashlib.sha256(file.read_bytes()).digest())
             implementation.update(spec.id.encode() + digest.digest())
             files = {".plugin.yaml": manifest_text}
