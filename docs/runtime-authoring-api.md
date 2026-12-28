@@ -17,8 +17,10 @@ HTTP input returns 422. Diagnostics do not expose YAML values or resolved secret
 Successful validation is not proof that a model endpoint/database is reachable.
 
 Plugins are installed on Runtime. Workspace manifests are optional assertions of
-the original installed declarations; type-sensitive semantic
-differences are rejected, comments and key ordering changes are allowed.
+the original installed declarations for the Agent's enabled plugins and their
+transitive dependencies. Validation ignores declarations outside that set. For
+used plugins, validation rejects type-sensitive differences and permits changes
+to comments and key ordering.
 No arbitrary workspace Python or Skill files are installed by this API. Catalog
 revision includes public metadata and nonhidden implementation files (excluding
 symlinks/caches). This detects ordinary deployment changes, not an atomic lock on
