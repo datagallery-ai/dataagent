@@ -12,10 +12,15 @@ de-agent/
 ├── hooks/                # 工具调用与 NL2SQL 运行 Hook
 ├── subagents/            # metadata-recall 声明
 ├── prompts/              # 主/子 Agent 提示词
-└── skills/               # 新建表与加列工作流
+├── skills/               # 新建表与加列工作流
+└── docs/                 # 设计文档
 ```
 
-入口使用插件内的相对文件路径；`tools/` 的位置不决定工具作用域，作用域仍由清单的 `scope` 和子 Agent 的工具列表控制。
+入口使用插件内的相对文件路径；`tools/` 的位置不决定工具作用域，作用域仍由清单的 `scope` 和子代理的子 Agent 工具列表控制。
+
+设计文档：
+
+- [多表链式交付的 DataOps 校验设计](docs/dataops-multi-table-validation-plan.md) —— 一轮或多轮对话里交付多个互相依赖的 DDL/DML 时，语法校验链路如何按依赖图执行：单元自动发现、依赖边 AST 推导、上游只跑 DDL 的成本优化、跨轮脏标记传播（设计稿，未实现）。
 
 ## 启用
 

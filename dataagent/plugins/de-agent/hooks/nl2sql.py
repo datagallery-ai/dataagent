@@ -24,7 +24,7 @@ from utils.checks import _validate_ddl_comprehensive
 from utils.data_task_ir.core import get_ir_context
 from utils.data_task_ir.runtime import ir_enabled
 from utils.evidence import model_evidence
-from utils.schema_ddl import source_schemas_to_ddl
+from utils.schema_ddl import ddl_to_schema_ir, source_schemas_to_ddl
 from utils.sql_checker_static import parse_artifact
 from utils.sql_identifiers import target_table_parts
 
@@ -59,6 +59,14 @@ def prepare_input(state, runtime, *, params):
                 joins = _selected_joins(record.get("payload", []), selected)
                 supporting.append({**record, "query": queried, "payload": joins})
     missing = [table for table in source_table if not schemas.get(table)]
+    if missing:
+        # A table this session just created is not in the metadata service yet.
+        # Its DDL file is the only source of its columns, so read it from there
+        # before giving up: without this, a downstream unit cannot reference an
+        # upstream unit's table at all.
+        from_session = _session_ddl_schemas(context, missing)
+        schemas.update(from_session)
+        missing = [table for table in source_table if not schemas.get(table)]
     if missing:
         raise ValueError(
             f"Missing source schema evidence for {missing}; "
@@ -97,6 +105,30 @@ def prepare_input(state, runtime, *, params):
         "evidence": json.dumps(evidence, ensure_ascii=False),
         "sql_rules": rules + "\n只生成与目标 DDL 完全对应的一条 INSERT SQL。禁止执行 SQL。",
     }
+
+
+def _session_ddl_schemas(context, tables: list[str]) -> dict[str, dict]:
+    """Read the schema of tables this session created from their DDL files.
+
+    A table that this session produced does not exist in the metadata service
+    yet, so the DDL file is the only place its columns are written down.
+    """
+    wanted: dict[str, list[str]] = {}
+    for table in tables:
+        wanted.setdefault(table.casefold(), []).append(table)
+    schemas: dict[str, dict] = {}
+    root = context.session.outputs.resolve()
+    for path in sorted(root.rglob("create_*.sql")):
+        if not path.resolve().is_relative_to(root):
+            continue
+        try:
+            sql = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for table, columns in ddl_to_schema_ir(sql).items():
+            for requested in wanted.get(table.casefold(), ()):
+                schemas[requested] = columns
+    return schemas
 
 
 def _task_arguments(description):

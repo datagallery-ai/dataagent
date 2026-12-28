@@ -31,6 +31,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from utils.dataops_log_utils import describe_exception
 from utils.dataops_mcp import call_mcp
 
 logger = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ async def _call_official_mcp(tool_name: str, arguments: dict[str, Any]) -> dict[
     try:
         return await call_mcp(tool_name, arguments)
     except Exception as exc:
-        return {"success": False, "error": str(exc)}
+        return {"success": False, "error": describe_exception(exc)}
 
 
 # ============================================================================

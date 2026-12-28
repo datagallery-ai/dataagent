@@ -525,13 +525,13 @@ error 级违规
 
 | 场景 | 动作 |
 |---|---|
-| **用户输入「执行数据校验」** | 调 `dataops_validate_data()` —— 见 `dataops_validate_data` skill |
+| **用户输入「执行数据校验」** | 调 `dataops_validate_data()` —— 见 `dataops-validate-data` skill |
 | 想在交付前自查 | 主动调 `trial_compute_table(target_table, dml_path="<workspace>/insert_*.sql")` |
 | 只想校验已有结果 | 调 `trial_compute_table` 但 SQL 已在 workspace;试算与校验共用同一份逻辑 |
 
 **两条链路的边界**（别用错）：
 
-| | `trial_compute_table`（本 skill） | `dataops_validate_data`（独立 skill） |
+| | `trial_compute_table`（本 skill） | `dataops-validate-data`（独立 skill） |
 |---|---|---|
 | 建表 / 插入 | 建临时表 → 试算 INSERT | 建临时表 → 试算 INSERT（同一条试算链路） |
 | 校验对象 | `adhoctemp.tmp_*` 临时表 | `adhoctemp.tmp_*` 临时表 |
@@ -695,5 +695,5 @@ plugins:
 ## 相关文档
 
 - 试算/探查工具: `dataops-probe` skill(字段存在性/取值范围探查,本 skill 不覆盖)
-- 独立数据验证: `dataops_validate_data` skill(只查真实目标表,不建表不插入)
+- 独立数据验证: `dataops-validate-data` skill(只查真实目标表,不建表不插入)
 - SQL 规范校验: `check_and_repair_sql` 工具(程序规则检查与有界修复,本 skill 不覆盖)

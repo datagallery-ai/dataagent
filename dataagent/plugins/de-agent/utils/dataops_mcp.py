@@ -179,6 +179,19 @@ class IntegrationClient:
         return await self._call("cancel_job", {"job_id": job_id})
 
 
+def table_suffix_for(context: AgentContext | None) -> str:
+    """Resolve ``DATAOPS_TABLE_SUFFIX`` from the invocation's DataOps config.
+
+    The plan side and the submit side both call this helper, so a configured
+    ``dataops.table_suffix`` applies to DDL, DML, downstream references and
+    cleanup alike. An explicit config key wins over the environment fallback.
+    """
+    options = dataops_options(context)
+    if "table_suffix" in options and options.get("table_suffix") is not None:
+        return str(options.get("table_suffix") or "")
+    return getenv("DATAOPS_TABLE_SUFFIX", "")
+
+
 def dataops_options(context: AgentContext | None) -> dict:
     """Combine shared transport with only the current caller's business settings."""
     if context is None:

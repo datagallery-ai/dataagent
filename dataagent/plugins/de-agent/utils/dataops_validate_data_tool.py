@@ -33,7 +33,7 @@
 可能是上一版 SQL 写的，校验它没有意义）。只有在**没有交付物**、用户只想
 体检存量数据时，才走直连兜底路径。
 
-对应 skill：``de_agent/skill/dataops_validate_data/SKILL.md``。
+对应 skill：``skills/dataops-validate-data/SKILL.md``。
 
 Best-effort 契约：永不抛异常，所有失败都在返回值里表达。
 """

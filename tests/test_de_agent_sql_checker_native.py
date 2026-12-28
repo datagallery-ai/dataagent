@@ -46,7 +46,7 @@ def setup(tmp_path, *, config=None, model=None):
         get_model=lambda alias: model,
     )
     for kind, content in (("ddl", DDL), ("dml", DML)):
-        (tmp_path / f"{kind}.sql").write_text(content)
+        (tmp_path / f"{kind}.sql").write_text(content, encoding="utf-8")
     return tool, module, SimpleNamespace(context=context), loader
 
 
@@ -70,11 +70,11 @@ def repairing_model():
 async def test_native_model_repairs_then_publishes_with_audit_files(tmp_path):
     model = repairing_model()
     tool, _, runtime, _ = setup(tmp_path, model=model)
-    (tmp_path / "dml.sql").write_text(DML.replace("OVERWRITE", "INTO"))
+    (tmp_path / "dml.sql").write_text(DML.replace("OVERWRITE", "INTO"), encoding="utf-8")
     result = await tool("ddl.sql", "dml.sql", runtime)
     assert result["status"] == "PASS" and result["passed"] is True
     assert result["model_calls"] == 1
-    assert (tmp_path / "dml.sql").read_text() == DML
+    assert (tmp_path / "dml.sql").read_text(encoding="utf-8") == DML
     report_dir = Path(result["report_path"]).parent
     assert list(report_dir.glob("*_request.json")) and list(report_dir.glob("*.diff"))
     assert result["dataops"]["status"] == "DISABLED"
@@ -84,7 +84,7 @@ async def test_native_model_repairs_then_publishes_with_audit_files(tmp_path):
 async def test_repair_false_never_gets_model(tmp_path):
     tool, _, runtime, _ = setup(tmp_path)
     runtime.context.get_model = lambda _: pytest.fail("Detection must not get a model")
-    (tmp_path / "dml.sql").write_text(DML.replace("OVERWRITE", "INTO"))
+    (tmp_path / "dml.sql").write_text(DML.replace("OVERWRITE", "INTO"), encoding="utf-8")
     result = await tool("ddl.sql", "dml.sql", runtime, repair=False)
     assert result["status"] == "BLOCKED" and result["model_calls"] == 0
 
@@ -100,10 +100,10 @@ async def test_budget_rejects_invalid_model_patch_and_preserves_files(tmp_path):
         },
     )
     invalid = DML.replace("OVERWRITE", "INTO")
-    (tmp_path / "dml.sql").write_text(invalid)
+    (tmp_path / "dml.sql").write_text(invalid, encoding="utf-8")
     result = await tool("ddl.sql", "dml.sql", runtime)
     assert result["status"] == "BLOCKED" and model.ainvoke.await_count == 1
-    assert (tmp_path / "dml.sql").read_text() == invalid
+    assert (tmp_path / "dml.sql").read_text(encoding="utf-8") == invalid
 
 
 async def test_dataops_receives_repaired_candidate_but_failure_does_not_publish(
@@ -117,14 +117,16 @@ async def test_dataops_receives_repaired_candidate_but_failure_does_not_publish(
     )
     monkeypatch.setattr(dataops, "dataops_validate_sql_with_log_analysis", remote)
     original = DML.replace("OVERWRITE", "INTO")
-    (tmp_path / "dml.sql").write_text(original)
+    (tmp_path / "dml.sql").write_text(original, encoding="utf-8")
     result = await tool("ddl.sql", "dml.sql", runtime)
     assert result["status"] == "BLOCKED" and result["changed_files"] == []
     assert remote.await_args_list[0].args[0] == DDL
     assert remote.await_args_list[1].args[0] == DML
     assert remote.await_args.kwargs["context"] is runtime.context
-    assert (tmp_path / "dml.sql").read_text() == original
-    assert (Path(result["report_path"]).parent / "candidate_dml.sql").read_text() == DML
+    assert (tmp_path / "dml.sql").read_text(encoding="utf-8") == original
+    assert (Path(result["report_path"]).parent / "candidate_dml.sql").read_text(
+        encoding="utf-8"
+    ) == DML
 
 
 async def test_sql_checker_specific_switch_can_disable_dataops(tmp_path):
@@ -263,8 +265,8 @@ async def test_provider_error_does_not_publish_or_leak_error_text(tmp_path):
     model = SimpleNamespace(ainvoke=AsyncMock(side_effect=RuntimeError("provider-secret")))
     tool, _, runtime, _ = setup(tmp_path, model=model)
     invalid = DML.replace("OVERWRITE", "INTO")
-    (tmp_path / "dml.sql").write_text(invalid)
+    (tmp_path / "dml.sql").write_text(invalid, encoding="utf-8")
     result = await tool("ddl.sql", "dml.sql", runtime)
     assert result["status"] == "ERROR"
-    assert "provider-secret" not in Path(result["report_path"]).read_text()
-    assert (tmp_path / "dml.sql").read_text() == invalid
+    assert "provider-secret" not in Path(result["report_path"]).read_text(encoding="utf-8")
+    assert (tmp_path / "dml.sql").read_text(encoding="utf-8") == invalid

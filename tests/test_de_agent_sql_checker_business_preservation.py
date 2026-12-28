@@ -72,14 +72,14 @@ def test_uncovered_business_variants_are_not_rewritten(tmp_path, dtype, query):
     """A static PASS does not claim coverage of task-dependent ratio, NULL or rounding rules."""
     artifacts = {"ddl": DDL.format(dtype=dtype), "dml": PREFIX + query}
     for kind, content in artifacts.items():
-        (tmp_path / f"{kind}.sql").write_text(content)
+        (tmp_path / f"{kind}.sql").write_text(content, encoding="utf-8")
     pipeline = SQLCheckerPipeline(tmp_path, None, RULES, {"dataops_validation_enabled": False})
     report = asyncio.run(pipeline.run("ddl.sql", "dml.sql", repair=True))
     assert report.get("status") == "PASS", report
     assert report.get("model_calls") == 0
     assert not report.get("changed_files")
     for kind, content in artifacts.items():
-        assert (tmp_path / f"{kind}.sql").read_text() == content
+        assert (tmp_path / f"{kind}.sql").read_text(encoding="utf-8") == content
 
 
 @pytest.mark.parametrize("dtype", ["DECIMAL(26,2)", "DECIMAL(26,3)"])

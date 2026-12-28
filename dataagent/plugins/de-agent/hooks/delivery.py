@@ -11,6 +11,8 @@ from utils.data_task_ir.session_store import atomic_json
 from utils.evidence import output_file
 from utils.feedback import confirmed_tables, sync_selection, tables_match
 from utils.sql_artifacts import classify_sql_artifact
+from utils.sql_validation_plan import derive_edges, discover_units, topological_order
+from utils.sql_validation_state import Ledger, digest_text
 
 
 def _scope(state):
@@ -211,3 +213,80 @@ def delivery_guard(state, runtime, *, params):
         goto="model",
         update={"messages": [HumanMessage(id=f"delivery_guard_{fires}", content=reminder)]},
     )
+
+
+def remind_validation(state, runtime, *, params):
+    """Tell the agent which delivery units still need checking.
+
+    The checker's own state is not trusted here: a unit that was validated
+    and then edited has an invalid result, and a unit that was never
+    validated has no result at all. Both are reported so the agent knows what
+    to call the checker for.
+
+    This hook only reads files. It never runs DataOps, so it stays cheap
+    enough to run after every model turn.
+    """
+    options = runtime.context.get_plugin_config("de-agent").get("delivery", {})
+    if options.get("remind_sql_validation", True) is not True:
+        return None
+    messages = state.get("messages", [])
+    last = messages[-1] if messages else None
+    if not isinstance(last, AIMessage) or last.tool_calls:
+        return None
+
+    outputs = runtime.context.session.outputs
+    try:
+        units = discover_units(outputs)
+    except Exception:  # noqa: BLE001
+        return None
+    complete = {uid: unit for uid, unit in units.items() if unit.is_complete}
+    if not complete:
+        return None
+
+    edges = derive_edges(complete)
+    ledger = Ledger.load(outputs, turn=0)
+
+    needs_check: list[str] = []
+    for unit_id, unit in complete.items():
+        digest = {"ddl": digest_text(unit.ddl_sql), "dml": digest_text(unit.dml_sql)}
+        entry = ledger.entry(unit_id)
+        if entry is None or not entry.last_validated_digest:
+            needs_check.append(f"单元 `{unit_id}` 尚未校验")
+            continue
+        if entry.last_validated_digest != digest:
+            needs_check.append(f"单元 `{unit_id}` 在上次校验后被修改，结论已失效")
+            continue
+        if ledger.upstream_changed(unit_id):
+            needs_check.append(f"单元 `{unit_id}` 的上游已变更，结论已失效")
+    if not needs_check:
+        return None
+
+    path, saved = _ledger(runtime.context, state)
+    if saved.get("validation_reminder") == sorted(needs_check):
+        return None
+    saved["validation_reminder"] = sorted(needs_check)
+    atomic_json(path, saved)
+
+    chain = _dependency_chain(complete, edges)
+    return {
+        "messages": [
+            HumanMessage(
+                id="delivery_validation_" + saved["scope"],
+                content=(
+                    f"交付检查：检测到 {len(complete)} 个交付单元（{chain}）。"
+                    + "；".join(needs_check)
+                    + "。请调用 check_and_repair_sql() 完成校验；"
+                    "该调用会自动发现全部单元并按依赖顺序执行，不要逐对调用。"
+                ),
+            )
+        ]
+    }
+
+
+def _dependency_chain(units, edges) -> str:
+    """Render the dependency order of the units for the reminder."""
+    try:
+        order = topological_order(edges)
+    except Exception:  # noqa: BLE001
+        order = sorted(units)
+    return "->".join(order) if order else "无"

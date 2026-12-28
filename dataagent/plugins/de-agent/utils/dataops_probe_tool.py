@@ -38,6 +38,7 @@ from dataagent import AgentContext
 from utils.dataops_log_utils import (
     bound_error_excerpt,
     bound_error_fields,
+    describe_exception,
 )
 from utils.dataops_prod_adapter import prod_collect_result, prod_execute_sql, prod_get_query_result
 from utils.dataops_validate_tool import (
@@ -234,7 +235,7 @@ async def dataops_probe_table(
             f"[dataops_probe_table] unknown_error table={table!r} exc={exc!r}",
             exc_info=True,
         )
-        return _err(common, "unknown_error", start=start, error=str(exc))
+        return _err(common, "unknown_error", start=start, error=describe_exception(exc))
 
 
 # ============================================================================
@@ -255,9 +256,7 @@ async def _probe_prod(
     try:
         submit = await prod_execute_sql(sql)
     except Exception as exc:
-        return _err(
-            common, "execute_failed", start=start, error=f"prod_execute_sql exception: {exc}"
-        )
+        return _err(common, "execute_failed", start=start, error=describe_exception(exc))
 
     if not submit.get("success") or not submit.get("job_id"):
         return _err(
@@ -277,7 +276,9 @@ async def _probe_prod(
         try:
             polled = await prod_get_query_result(job_id)
         except Exception as exc:
-            return _err(common, "poll_error", start=start, job_id=job_id, error=str(exc))
+            return _err(
+                common, "poll_error", start=start, job_id=job_id, error=describe_exception(exc)
+            )
 
         st = polled.get("status")
         if st in {"completed", "failed"}:
@@ -307,7 +308,7 @@ async def _probe_prod(
             "execute_failed",
             start=start,
             job_id=job_id,
-            error=f"prod_collect_result exception: {exc}",
+            error=describe_exception(exc),
         )
 
     if collected.get("status") != "completed":
@@ -382,9 +383,10 @@ async def _probe_integration(
             timeout_sec=timeout_sec,
         )
     except Exception as exc:
-        return _err(
-            common, "execute_failed", start=start, error=f"client.submit_job exception: {exc}"
-        )
+        # MCP transport failures arrive as an exception group; describe_exception
+        # unwraps it so the agent sees the real cause instead of
+        # "unhandled errors in a TaskGroup (1 sub-exception)".
+        return _err(common, "execute_failed", start=start, error=describe_exception(exc))
 
     if not isinstance(submit, dict) or submit.get("status") == "ERROR" or not submit.get("job_id"):
         return _err(
@@ -409,7 +411,7 @@ async def _probe_integration(
                 "poll_error",
                 start=start,
                 job_id=job_id,
-                error=f"client.poll exception: {exc}",
+                error=describe_exception(exc),
             )
         result_status = str(poll_result.get("status") or "").strip().lower()
         if result_status in {"completed", "failed", "cancelled", "timed_out"}:
@@ -440,7 +442,7 @@ async def _probe_integration(
             "execute_failed",
             start=start,
             job_id=job_id,
-            error=f"client.collect exception: {exc}",
+            error=describe_exception(exc),
         )
 
     if not isinstance(result, dict) or result.get("status") != "completed":

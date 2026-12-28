@@ -70,7 +70,7 @@ def test_checker_still_rejects_different_targets(target):
 def test_write_hook_accepts_quoted_ddl_table(tmp_path, target):
     hook = PythonLoader().load(PLUGIN, "hooks/files.py:check_ddl")
     path = tmp_path / "create_ads_xxx.sql"
-    path.write_text(DDL.replace("biads.ads_xxx", target))
+    path.write_text(DDL.replace("biads.ads_xxx", target), encoding="utf-8")
     request = SimpleNamespace(
         tool_call={"id": "write", "args": {"file_path": str(path)}},
         runtime=SimpleNamespace(context=SimpleNamespace(session=SimpleNamespace(outputs=tmp_path))),
@@ -82,7 +82,7 @@ def test_write_hook_accepts_quoted_ddl_table(tmp_path, target):
 def test_write_hook_still_rejects_invalid_actual_table_names(tmp_path, target):
     hook = PythonLoader().load(PLUGIN, "hooks/files.py:check_ddl")
     path = tmp_path / "create_bad.sql"
-    path.write_text(DDL.replace("biads.ads_xxx", target))
+    path.write_text(DDL.replace("biads.ads_xxx", target), encoding="utf-8")
     request = SimpleNamespace(
         tool_call={"id": "write", "args": {"file_path": str(path)}},
         runtime=SimpleNamespace(context=SimpleNamespace(session=SimpleNamespace(outputs=tmp_path))),
@@ -99,14 +99,14 @@ def test_nl2sql_saved_hive_sql_passes_checker(tmp_path, target):
     detector = loader.load(PLUGIN, "utils/sql_rule_detectors.py:RuleDetector")
     path = tmp_path / "create_ads_xxx.sql"
     ddl = DDL.replace("biads.ads_xxx", target)
-    path.write_text(ddl)
+    path.write_text(ddl, encoding="utf-8")
     runtime = SimpleNamespace(context=SimpleNamespace(session=SimpleNamespace(outputs=tmp_path)))
     result = finish(
         {"sql": DML.replace("biads.ads_xxx", "`biads`.`ads_xxx`"), "question": "biads.ads_xxx"},
         runtime,
         params={},
     )
-    saved = Path(result["artifact_path"]).read_text()
+    saved = Path(result["artifact_path"]).read_text(encoding="utf-8")
     assert '"biads"' not in saved and "`biads`.`ads_xxx`" in saved
     assert "$date" in saved
     assert detector(PLUGIN / "skills/sql-rules/references").detect({"ddl": ddl, "dml": saved}) == []
@@ -131,8 +131,10 @@ def test_parser_preserves_component_boundaries_and_original_case():
 def test_select_quoted_ddl_among_multiple_targets(tmp_path, question):
     select = PythonLoader().load(PLUGIN, "hooks/nl2sql.py:_select_ddl")
     selected = tmp_path / "create_selected.sql"
-    selected.write_text(DDL.replace("biads.ads_xxx", "`biads`.`ads_xxx`"))
-    (tmp_path / "create_other.sql").write_text(DDL.replace("biads.ads_xxx", "biads.ads_other"))
+    selected.write_text(DDL.replace("biads.ads_xxx", "`biads`.`ads_xxx`"), encoding="utf-8")
+    (tmp_path / "create_other.sql").write_text(
+        DDL.replace("biads.ads_xxx", "biads.ads_other"), encoding="utf-8"
+    )
     context = SimpleNamespace(session=SimpleNamespace(outputs=tmp_path))
     assert select(context, question) == selected
 
@@ -155,8 +157,8 @@ def test_named_ddl_ignores_unrelated_invalid_candidates(tmp_path, bad_sql, bad_n
     prepare = loader.load(PLUGIN, "hooks/nl2sql.py:prepare_input")
     save = loader.load(PLUGIN, "utils/evidence.py:save_evidence")
     valid = tmp_path / "create_selected.sql"
-    valid.write_text(DDL)
-    (tmp_path / bad_name).write_text(bad_sql)
+    valid.write_text(DDL, encoding="utf-8")
+    (tmp_path / bad_name).write_text(bad_sql, encoding="utf-8")
     context = SimpleNamespace(
         session=SimpleNamespace(outputs=tmp_path), get_plugin_config=lambda _: {}
     )
@@ -178,15 +180,15 @@ def test_named_ddl_ignores_unrelated_invalid_candidates(tmp_path, bad_sql, bad_n
 def test_single_invalid_candidate_reports_filename(tmp_path, bad_sql):
     select = PythonLoader().load(PLUGIN, "hooks/nl2sql.py:_select_ddl")
     path = tmp_path / "create_broken.sql"
-    path.write_text(bad_sql)
+    path.write_text(bad_sql, encoding="utf-8")
     with pytest.raises(ValueError, match="create_broken.sql"):
         select(SimpleNamespace(session=SimpleNamespace(outputs=tmp_path)), "生成 biads.ads_xxx")
 
 
 def test_invalid_candidate_does_not_make_unnamed_selection_unambiguous(tmp_path):
     select = PythonLoader().load(PLUGIN, "hooks/nl2sql.py:_select_ddl")
-    (tmp_path / "create_selected.sql").write_text(DDL)
-    (tmp_path / "create_broken.sql").write_text("CREATE TABLE broken (")
+    (tmp_path / "create_selected.sql").write_text(DDL, encoding="utf-8")
+    (tmp_path / "create_broken.sql").write_text("CREATE TABLE broken (", encoding="utf-8")
     with pytest.raises(ValueError, match="name exactly one.*create_broken.sql"):
         select(SimpleNamespace(session=SimpleNamespace(outputs=tmp_path)), "生成 SQL")
 
@@ -194,9 +196,9 @@ def test_invalid_candidate_does_not_make_unnamed_selection_unambiguous(tmp_path)
 def test_unreadable_candidate_is_skipped_only_for_named_valid_target(tmp_path, monkeypatch):
     select = PythonLoader().load(PLUGIN, "hooks/nl2sql.py:_select_ddl")
     valid = tmp_path / "create_selected.sql"
-    valid.write_text(DDL)
+    valid.write_text(DDL, encoding="utf-8")
     unreadable = tmp_path / "create_unreadable.sql"
-    unreadable.write_text(DDL)
+    unreadable.write_text(DDL, encoding="utf-8")
     read = Path.read_text
 
     def fail(path, *args, **kwargs):

@@ -83,6 +83,7 @@ hooks:
   - entrypoint: hooks/ir.py:prepare_turn
   after_model:
   - entrypoint: hooks/delivery.py:delivery_guard
+  - entrypoint: hooks/delivery.py:remind_validation
   before_model:
   - entrypoint: hooks/delivery.py:selection_feedback
   - entrypoint: hooks/delivery.py:deadline
