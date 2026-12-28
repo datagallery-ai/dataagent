@@ -12,6 +12,9 @@ dataagent:
     before_tool: []
     after_tool: []
   output_root: null
+  # Enabling this instance requires DATAAGENT_SANDBOX_ENABLED=true in the service process.
+  sandbox:
+    enabled: false
 models:
   primary:
     provider: openai

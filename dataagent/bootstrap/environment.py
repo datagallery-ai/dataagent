@@ -18,7 +18,7 @@ from types import MappingProxyType
 from dotenv import dotenv_values
 from dotenv.parser import parse_stream
 
-RESERVED_ENV = frozenset({"DATAAGENT_HOME", "DATAAGENT_INSTANCE_ID"})
+RESERVED_ENV = frozenset({"DATAAGENT_HOME", "DATAAGENT_INSTANCE_ID", "DATAAGENT_SANDBOX_ENABLED"})
 """Read only from the original process environment; env files cannot redefine them."""
 
 

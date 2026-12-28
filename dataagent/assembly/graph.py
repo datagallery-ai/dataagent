@@ -45,6 +45,7 @@ from dataagent.extensions.subagents import collect_subagents
 from dataagent.extensions.tools import collect_tools
 from dataagent.extensions.tracing import LocalLangChainTracer
 from dataagent.extensions.usage_reporting import UsageReportingCallback, UsageReportingMiddleware
+from dataagent.sandbox.startup import check_session_sandbox
 from dataagent.semantic_client import SemanticServiceClient
 
 
@@ -100,6 +101,8 @@ def check_agent_configuration(
     runtime, *, semantic_client, mcp_tools=None, entry: str = "build_graph"
 ) -> _ExtensionDeclarations | None:
     """Validate declarations and return them for use by the same assembly."""
+    # Session isolation is verified once per configuration, before any session exists.
+    check_session_sandbox(runtime.settings.dataagent.sandbox, runtime.paths)
     if runtime.settings.semantic is not None and semantic_client is None:
         raise ValueError(
             "Semantic service is configured: use create_agent(), or supply a AgentContext "
@@ -247,9 +250,15 @@ def _build_manifest_entry(
     runtime, entry, *, checkpointer, session, context, workspaces, extension_revision
 ):
     prompt, skills, tools, used_absolute_path = load_manifest_resources(runtime, entry)
-    backend = build_filesystem_backend(runtime, session, inherit_env=False)
+    backend = build_filesystem_backend(
+        runtime,
+        session,
+        inherit_env=False,
+        workspaces=workspaces,
+        skill_sources=[source for source, _label in skills],
+    )
     filesystem_prompt = render_filesystem_prompt(outputs=session.outputs, workspaces=workspaces)
-    if used_absolute_path:
+    if used_absolute_path and not runtime.paths.sandbox_enabled:
         filesystem_prompt += (
             "\n\nA copy of a finished deliverable may go outside the session output directory "
             "only when the Agent role above explicitly gives a configured absolute path from its "
@@ -375,7 +384,16 @@ def build_graph(
             session=session,
             context=context,
         )
-    backend = build_filesystem_backend(runtime, session)
+    # Skills of the root and of every subagent stay readable where they are installed;
+    # the skills middleware decides which agent sees which.
+    skill_sources = {
+        source
+        for agent in (kwargs, *kwargs["subagents"])
+        for source, _label in agent.get("skills", [])
+    }
+    backend = build_filesystem_backend(
+        runtime, session, workspaces=workspaces, skill_sources=skill_sources
+    )
     filesystem_prompt = render_filesystem_prompt(outputs=session.outputs, workspaces=workspaces)
     limits = settings.dataagent.limits
     loop_detection = settings.dataagent.loop_detection

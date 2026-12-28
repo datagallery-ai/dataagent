@@ -22,7 +22,7 @@ from google.protobuf.json_format import MessageToDict
 from langgraph.types import Command
 
 from dataagent import safe_error
-from dataagent.host import log_context, opaque_id, safe_interrupt_fields
+from dataagent.host import log_context, opaque_id, safe_interrupt_fields, stop_run_commands
 from dataagent.server.a2a.request_context import (
     A2ARejection,
     RequestInfo,
@@ -423,6 +423,7 @@ class AgentKitExecutor(AgentExecutor):
             root_run_id=invocation.root_run_id if invocation else None,
         )
         if run is not None:
+            stop_run_commands(invocation.root_run_id, invocation.context_id)
             run.cancel()
             # The live execution publishes CANCELED after unwinding its host turn.
             await asyncio.wait((run,))

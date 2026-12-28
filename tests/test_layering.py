@@ -54,7 +54,7 @@ EXTENSION_CORE_DEPENDENCIES = {
     "trace_records": set(),
     "usage_reporting": set(),
     "mcp": {"bootstrap", "diagnostics.render"},
-    "filesystem_backend": {"bootstrap", "bootstrap.paths", "core.backends"},
+    "filesystem_backend": {"bootstrap", "bootstrap.paths", "core.backends", "sandbox.backend"},
     "loading": {"config.declarations", "config.settings", "config.plugins"},
     "skills": {"core.middleware.skills"},
     "tools": {"config.declarations"},
@@ -144,7 +144,10 @@ def test_bootstrap_depends_only_on_foundation_and_never_on_model_tooling():
 
 def test_bootstrap_types_live_with_their_concern_without_reverse_dependencies():
     # paths is the bottom of bootstrap: leaf modules only, never settings or config files.
-    assert core_imports(CORE / "bootstrap/paths.py") <= LEAVES
+    assert core_imports(CORE / "bootstrap/sandbox_mounts.py") == set()
+    assert core_imports(CORE / "bootstrap/paths.py") <= LEAVES | {
+        "dataagent.bootstrap.sandbox_mounts"
+    }
     assert core_imports(CORE / "bootstrap/options.py") == set()
     assert core_imports(CORE / "bootstrap/discovery.py") <= FOUNDATION | {
         "dataagent.bootstrap.paths",
@@ -187,7 +190,12 @@ def test_only_host_adapters_consume_runtime_and_bootstrap_paths():
     }
     for path in (CORE / "extensions").glob("*.py"):
         host_types = {
-            "filesystem_backend": {"dataagent.bootstrap", "dataagent.bootstrap.paths"},
+            "filesystem_backend": {
+                "dataagent.bootstrap",
+                "dataagent.bootstrap.paths",
+                # The session sandbox is the other shell and file backend assembled here.
+                "dataagent.sandbox.backend",
+            },
             "mcp": {"dataagent.bootstrap"},
             # Host-owned semantic client is threaded through compile → subagents.
             "compiler": {"dataagent.semantic_client"},
@@ -418,6 +426,9 @@ def test_public_sdk_exports_only_the_high_level_path():
         "checkpoint_messages",
         "check_agent_configuration",
         "model_context_limits",
+        "check_session_sandbox",
+        "remove_session_sandbox",
+        "stop_run_commands",
         "ERROR_CODES",
         "OPAQUE_ID_PATTERN",
         "AGENT_ID_PATTERN",

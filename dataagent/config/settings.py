@@ -38,6 +38,22 @@ class LoopDetectionSettings(StrictModel):
     ignored_tools: tuple[str, ...] = ()
 
 
+class SandboxSettings(StrictModel):
+    """Instance opt-in to per-session isolation. Requires deployment permission."""
+
+    enabled: bool = Field(default=False, strict=True)
+    # Applied when a tool call omits its own timeout.
+    default_timeout: int = Field(default=120, gt=0)
+    # Ceiling for a timeout passed by a tool call.
+    max_timeout: int = Field(default=3600, gt=0)
+
+    @model_validator(mode="after")
+    def ordered_timeouts(self):
+        if self.default_timeout > self.max_timeout:
+            raise ValueError("dataagent.sandbox.default_timeout must not exceed max_timeout")
+        return self
+
+
 class WorkspaceSettings(StrictModel):
     """A configured read-only input. Writable inputs are rejected in this version."""
 
@@ -56,6 +72,7 @@ class AgentSettings(StrictModel):
     input_workspaces: tuple[WorkspaceSettings, ...] = ()
     # New sessions use <output_root>/<user>/<session>; None means <home>/outputs.
     output_root: Path | None = None
+    sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
     # Compiled subagent used as the whole graph. None keeps the Deep Agents root.
     entry: str | None = Field(default=None, pattern=f"^{NAME_PATTERN}$")
 
@@ -245,6 +262,7 @@ SECTION_MODELS = frozenset(
         Limits,
         LoopDetectionSettings,
         PluginSettings,
+        SandboxSettings,
         ServerSettings,
         SemanticSettings,
         SemanticTLSSettings,

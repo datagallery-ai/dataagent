@@ -3,6 +3,7 @@
 import asyncio
 import json
 import shlex
+import shutil
 import sqlite3
 import sys
 from contextlib import asynccontextmanager, closing
@@ -801,6 +802,11 @@ async def test_modes_keep_independent_sessions_checkpoints_and_files(runtime, co
 async def test_competing_first_turn_and_selective_cancel(tmp_path, monkeypatch):
     from ag_ui_langgraph import LangGraphAgent
 
+    from dataagent.server import app as serve_app
+
+    stopped = []
+    monkeypatch.setattr(serve_app, "stop_run_commands", lambda *key: stopped.append(key))
+
     entered = asyncio.Event()
     original_run = LangGraphAgent.run
 
@@ -846,9 +852,11 @@ async def test_competing_first_turn_and_selective_cancel(tmp_path, monkeypatch):
                 ).text
             )
             assert not task.done()
+            assert stopped == []
             assert (
                 await client.post("/api/v1/runs/slow/cancel", headers=worker)
             ).status_code == 204
+            assert stopped == [("slow", "race")]
             assert "CANCELLED" in (await asyncio.wait_for(task, 5)).text
             assert (
                 await client.post("/api/v1/runs/slow/cancel", headers=worker)
@@ -1605,3 +1613,84 @@ async def test_parallel_background_sessions_and_bindings_do_not_lock_database(tm
             assert saved.json()["data"]["messages"][-1]["content"] == "plugin echo: hello"
 
         await asyncio.wait_for(asyncio.gather(*(run(body) for body in bodies)), 30)
+
+
+async def test_instance_sandbox_requires_deployment_permission(tmp_path, monkeypatch):
+    monkeypatch.delenv("DATAAGENT_SANDBOX_ENABLED", raising=False)
+    async with host(tmp_path) as client:
+        plain = await create_native(client)
+        rejected = await create(client, dataagent={"sandbox": {"enabled": True}})
+        assert rejected.status_code == 422, rejected.text
+        assert "DATAAGENT_SANDBOX_ENABLED=true" in rejected.text
+        assert (await client.get("/ready", headers={"X-Agent-Id": plain})).status_code == 200
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("bwrap"), reason="needs Bubblewrap")
+async def test_instance_sandboxes_keep_entry_policy_and_private_files(
+    plugin_instance_home, monkeypatch
+):
+    home = plugin_instance_home
+    monkeypatch.setenv("DATAAGENT_SANDBOX_ENABLED", "true")
+    shared = home.parent / "shared"
+    shared.mkdir()
+    (shared / "source").write_text("input")
+    config = {
+        "sandbox": {"enabled": True},
+        "input_workspaces": [{"name": "shared", "path": str(shared)}],
+    }
+    model = ScriptedModel(responses=[])
+    async with host(home, model=model) as client:
+        plain = await create_native(client, dataagent={"sandbox": {"enabled": False}})
+        model.responses.extend(
+            [
+                call("execute", {"command": 'test -n "$TEST_MODEL_KEY" && echo ok > plain.txt'}),
+                AIMessage(content="ok"),
+            ]
+        )
+        run = await client.post(
+            "/api/v1/runs", json=message("plain"), headers={"X-Agent-Id": plain}
+        )
+        assert '"RUN_FINISHED"' in run.text, run.text
+        plain_home = home / "instances" / plain
+        assert (plain_home / "outputs/default/plain/plain.txt").read_text() == "ok\n"
+        assert not (plain_home / "runtime/users/default/sessions/plain/sandbox").exists()
+
+        first = await create_native(client, dataagent=config)
+        response = await create(client, "report", dataagent={**config, "entry": "report"})
+        assert response.status_code == 201, response.text
+        second = response.json()["data"]["agentId"]
+        first_home = home / "instances" / first
+        skill = home / "plugins/report/skills/write-report/SKILL.md"
+        for agent, thread, checks in (
+            (first, "native", 'test -z "$TEST_MODEL_KEY"'),
+            (
+                second,
+                "manifest",
+                f'test -z "$TEST_MODEL_KEY" && test -r {shlex.quote(str(skill))} '
+                f"&& test ! -e {shlex.quote(str(first_home))}",
+            ),
+        ):
+            root = home / "instances" / agent
+            command = (
+                f"{checks} && test ! -e {shlex.quote(str(root / 'config.yaml'))} "
+                f"&& cat {shlex.quote(str(shared / 'source'))} > report.txt"
+            )
+            model.responses.extend([call("execute", {"command": command}), AIMessage(content="ok")])
+            run = await client.post(
+                "/api/v1/runs", json=message(thread), headers={"X-Agent-Id": agent}
+            )
+            assert '"RUN_FINISHED"' in run.text, run.text
+            assert (root / f"outputs/default/{thread}/report.txt").read_text() == "input"
+            assert (root / f"runtime/users/default/sessions/{thread}/sandbox/venv").is_dir()
+        assert not (home / "runtime/users").exists()
+
+        rejected = await create(
+            client,
+            dataagent={
+                **config,
+                "input_workspaces": [{"name": "sibling", "path": str(first_home)}],
+            },
+        )
+        assert rejected.status_code == 422, rejected.text
+        assert str(first_home) not in rejected.text
+        assert (await client.get("/ready", headers={"X-Agent-Id": first})).status_code == 200

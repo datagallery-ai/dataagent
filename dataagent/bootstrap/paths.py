@@ -13,11 +13,13 @@ import re
 import sqlite3
 import sys
 import threading
+from collections.abc import Iterable
 from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from importlib.resources import files
 from pathlib import Path
 
+from dataagent.bootstrap.sandbox_mounts import readonly_roots
 from dataagent.config.declarations import OPAQUE_ID_PATTERN
 
 TEMPLATES = (("config.yaml", "config.yaml"), (".env", "env.example"))
@@ -103,6 +105,8 @@ class RuntimePaths:
     output_root: Path
     user_id: str = "default"
     agent_id: str | None = None
+    sandbox_enabled: bool = False
+    private_files: tuple[Path, ...] = ()
 
     @property
     def instance_home(self) -> Path:
@@ -200,6 +204,7 @@ class RuntimePaths:
                 workspaces,
                 instance_home=self.instance_home,
                 adopt=output_dir is not None,
+                sandbox=self if self.sandbox_enabled else None,
             )
             # A concurrent opener may have established the binding first.
             binding = read_session_binding(session)
@@ -208,8 +213,97 @@ class RuntimePaths:
             workspaces = binding.workspaces
         else:
             validate_outputs(session, workspaces)
+            if self.sandbox_enabled:
+                with closing(
+                    sqlite3.connect(self.sessions_db.as_uri() + "?mode=ro", uri=True)
+                ) as db:
+                    self._validate_sandbox_binding(session, workspaces, db)
+                    # A plain instance can be reopened with sandboxing enabled.
+                    inputs = {item.path.resolve() for item in workspaces}
+                    missing = (
+                        inputs - _reserved_mounts(db, (self.user_id, thread_id))
+                        if inputs
+                        else set()
+                    )
+                if missing:
+                    self.register_sandbox_mounts(session, tuple(missing))
             ensure_session(self.instance_home, session)
         return session, workspaces
+
+    @property
+    def private_mount_paths(self) -> tuple[Path, ...]:
+        """Shared inputs and Skills must never expose host or sibling instance data."""
+        return (
+            *self.private_files,
+            self.home / "instances",
+            self.home / "runtime",
+            self.home / "outputs",
+        )
+
+    def validate_sandbox_mounts(self, roots: Iterable[Path]) -> None:
+        for source in roots:
+            if any(
+                paths_overlap(source, path)
+                for path in (self.state_dir, self.output_root, *self.private_mount_paths)
+            ):
+                raise ValueError(
+                    f"Shared directory overlaps private session storage or configuration: {source}"
+                )
+
+    def register_sandbox_mounts(self, session: SessionPaths, roots: tuple[Path, ...]) -> None:
+        """Reserve additional read-only mounts against concurrent output registrations."""
+        if not roots:
+            return
+        self.validate_sandbox_mounts(roots)
+        with (
+            sqlite_write_lock(self.sessions_db),
+            closing(sqlite3.connect(self.sessions_db, timeout=30)) as db,
+            db,
+        ):
+            db.execute("BEGIN IMMEDIATE")
+            # Resolve aliases once per check. Repeating filesystem walks for every
+            # (Skill, output) pair can hold the shared writer lock for seconds.
+            resolved = tuple(_binding_parts(root) for root in roots)
+            for (output,) in db.execute("SELECT output_dir FROM session_bindings"):
+                target = _binding_parts(output)
+                if any(_parts_overlap(root, target) for root in resolved):
+                    raise ValueError("Shared directory overlaps a session's output directory")
+            _reserve_mounts(db, self.user_id, session.root.name, roots)
+
+    def _validate_sandbox_binding(
+        self,
+        session: SessionPaths,
+        workspaces: tuple[WorkspaceInput, ...],
+        db: sqlite3.Connection,
+        *,
+        registering: bool = False,
+    ) -> None:
+        """Check the effective SDK or saved binding, including externally located outputs."""
+        self.validate_sandbox_mounts(item.path for item in workspaces)
+        if any(paths_overlap(session.outputs, path) for path in self.private_files):
+            raise ValueError("Output directory overlaps private configuration")
+        current = _binding_parts(session.outputs)
+        if any(_parts_overlap(current, _binding_parts(root)) for root in readonly_roots()):
+            raise ValueError("Output directory overlaps a read-only program mount")
+        sources = tuple(_binding_parts(item.path) for item in workspaces)
+        checked_inputs = set()
+        for user, thread, output, inputs in db.execute(
+            "SELECT user_id, thread_id, output_dir, workspaces FROM session_bindings"
+        ):
+            if (user, thread) == (self.user_id, session.root.name):
+                continue
+            target = _binding_parts(output)
+            if any(_parts_overlap(source, target) for source in sources):
+                raise ValueError("Input workspace overlaps another session's output directory")
+            if _parts_overlap(current, target):
+                raise ValueError("Output directory overlaps another session's binding")
+            if registering and inputs not in checked_inputs:
+                checked_inputs.add(inputs)
+                if any(
+                    _parts_overlap(current, _binding_parts(item["path"]))
+                    for item in json.loads(inputs)
+                ):
+                    raise ValueError("Output directory overlaps another session's binding")
 
     @classmethod
     def resolve(
@@ -219,6 +313,7 @@ class RuntimePaths:
         *,
         user_id: str = "default",
         output_root: Path | None = None,
+        sandbox_enabled: bool = False,
     ):
         """Validate read-only inputs and derive addresses; never create directories."""
         user_id = opaque_id(user_id, "user id")
@@ -239,6 +334,7 @@ class RuntimePaths:
         return cls(
             home=home,
             workspaces=tuple(checked),
+            sandbox_enabled=sandbox_enabled,
             state_dir=directory(home / "runtime"),
             builtin_plugins=builtin_plugins_path(),
             user_id=user_id,
@@ -345,6 +441,16 @@ def paths_overlap(left: Path, right: Path) -> bool:
     return a.is_relative_to(b) or b.is_relative_to(a)
 
 
+def _binding_parts(path: Path | str) -> tuple[str, ...]:
+    return Path(path_key(Path(path))).parts
+
+
+def _parts_overlap(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
+    """One canonical path contains the other if all components of the shorter one match."""
+    length = min(len(left), len(right))
+    return left[:length] == right[:length]
+
+
 def validate_outputs(session: SessionPaths, workspaces: tuple[WorkspaceInput, ...]) -> None:
     host = Path(path_key(session.host_home or session.root.parents[4]))
     output = Path(path_key(session.outputs))
@@ -443,6 +549,39 @@ def find_session_binding(
     return binding
 
 
+def _reserved_mounts(db: sqlite3.Connection, owner: tuple[str, str] | None = None) -> set[Path]:
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sandbox_mounts'"
+    ).fetchone():
+        return set()
+    query = (
+        "SELECT DISTINCT path FROM sandbox_mounts JOIN session_bindings USING (user_id, thread_id)"
+    )
+    if owner:
+        query += " WHERE user_id=? AND thread_id=?"
+    return {Path(row[0]) for row in db.execute(query, owner or ())}
+
+
+def _reserve_mounts(
+    db: sqlite3.Connection, user_id: str, thread_id: str, roots: Iterable[Path]
+) -> None:
+    # Old graphs can still run after a refresh. Retain their inputs and Skills
+    # for the lifetime of the binding, in the same transaction as the conflict check.
+    paths = {str(root.resolve()) for root in roots}
+    if not paths:
+        return
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS sandbox_mounts (
+            user_id TEXT NOT NULL, thread_id TEXT NOT NULL, path TEXT NOT NULL,
+            PRIMARY KEY (user_id, thread_id, path)
+        )
+    """)
+    db.executemany(
+        "INSERT OR IGNORE INTO sandbox_mounts VALUES (?, ?, ?)",
+        ((user_id, thread_id, path) for path in paths),
+    )
+
+
 def _write_session_binding(
     session: SessionPaths,
     user_id: str,
@@ -451,6 +590,7 @@ def _write_session_binding(
     *,
     instance_home: Path,
     adopt: bool = False,
+    sandbox: RuntimePaths | None = None,
 ) -> None:
     """Atomically check and register ownership within one Home's binding table."""
     if (user_id, thread_id) != (session.root.parent.parent.name, session.root.name):
@@ -485,15 +625,28 @@ def _write_session_binding(
                     raise ValueError("Session is already bound to a different output directory")
                 workspaces = existing.workspaces
             validate_outputs(session, workspaces)
-            for owner_user, owner_thread, output in connection.execute(
-                "SELECT user_id, thread_id, output_dir FROM session_bindings"
-            ):
-                if (owner_user, owner_thread) != (user_id, thread_id) and paths_overlap(
-                    session.outputs, Path(output)
+            if not existing:
+                current = _binding_parts(session.outputs)
+                if any(
+                    _parts_overlap(current, _binding_parts(root))
+                    for root in _reserved_mounts(connection)
                 ):
-                    raise ValueError(
-                        f"Output directory is used by session {owner_user}/{owner_thread}"
-                    )
+                    raise ValueError("Output directory overlaps a sandbox input or Skill directory")
+            if sandbox:
+                sandbox._validate_sandbox_binding(
+                    session, workspaces, connection, registering=not existing
+                )
+                _reserve_mounts(connection, user_id, thread_id, (item.path for item in workspaces))
+            else:
+                for owner_user, owner_thread, output in connection.execute(
+                    "SELECT user_id, thread_id, output_dir FROM session_bindings"
+                ):
+                    if (owner_user, owner_thread) != (user_id, thread_id) and paths_overlap(
+                        session.outputs, Path(output)
+                    ):
+                        raise ValueError(
+                            f"Output directory is used by session {owner_user}/{owner_thread}"
+                        )
             if (
                 not existing
                 and not adopt
@@ -504,8 +657,8 @@ def _write_session_binding(
                 )
             ):
                 raise ValueError(
-                    f"Output directory {session.outputs} already contains files that no session "
-                    "owns. Pass it explicitly as the SDK output_dir to adopt it, or empty it."
+                    f"Output directory {session.outputs} already contains files that no session owns. "
+                    "Pass it explicitly as the SDK output_dir to adopt it, or empty it."
                 )
             ensure_session(instance_home, session)
             columns = "user_id, thread_id, output_dir, workspaces"

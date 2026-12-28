@@ -8,6 +8,7 @@ from collections import OrderedDict
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 
+import anyio
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from dataagent import (
@@ -26,7 +27,15 @@ from dataagent.host import (
     register_log_secrets,
     select_session_model,
     skill_sources_for_selection,
+    stop_run_commands,
 )
+
+
+async def abort_sandbox_run(runtime: PreparedRuntime, run_id: str, thread_id: str) -> None:
+    """A cancelled coroutine does not stop a command running on a worker thread."""
+    if runtime.settings.dataagent.sandbox.enabled:
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(lambda: stop_run_commands(run_id, thread_id, wait=True))
 
 
 @asynccontextmanager

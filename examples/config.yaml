@@ -7,6 +7,10 @@ dataagent:
   loop_detection:
     enabled: true
     ignored_tools: []
+  sandbox:
+    enabled: false
+    default_timeout: 120
+    max_timeout: 3600
   input_workspaces: []
   entry: null
   hooks:
