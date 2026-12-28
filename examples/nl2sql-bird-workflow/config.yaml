@@ -1,0 +1,25 @@
+schema_version: 5
+dataagent:
+  entry: nl2sql
+  model: primary
+models:
+  primary:
+    provider: openai
+    name: GLM-5.3
+    base_url: $env{BIRD_EVAL_BASE_URL}
+    api_key: $env{BIRD_EVAL_API_KEY}
+    temperature: 0.3
+    max_tokens: 18000
+    max_retries: 2
+    extra_body:
+      reasoning_effort: low
+semantic:
+  base_url: $env{BIRD_SEMANTIC_BASE_URL}
+  timeout_seconds: 1200
+plugins:
+  enabled:
+  - nl2sql-bird
+  paths:
+  - plugins/nl2sql-bird
+server:
+  run_timeout_seconds: 3600

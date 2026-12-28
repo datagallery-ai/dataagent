@@ -14,14 +14,18 @@ plugins:
   enabled:
   - data-qa
   - nl2sql
-  config:
-    data-qa:
-      database: bio_lab
+```
+
+`data-qa/.plugin.yaml` — `params` fragment / 参数片段：
+
+```yaml
+params:
+  database: bio_lab
 ```
 
 模型配置沿用已有 `models`。ontology 工具借用 `semantic` 配置创建的客户端，或 SDK 调用方注入的语义客户端；不创建、关闭自己的连接。`database` 在 ontology 工具调用时校验，必须是非空字符串，只来自插件配置，不作为模型填写的参数。反馈工具不需要数据库参数。
 
-还需按数据库和模型填写 `plugins.config.nl2sql`；仅填写业务参数不会启用插件。
+还需按数据库和模型填写 `nl2sql/.plugin.yaml params`；仅填写业务参数不会启用插件。
 
 反馈工具的模型参数为 `question`，返回宿主提供的回答。宿主需提供 checkpointer，并使用同一 `thread_id` 和 `Command(resume=...)` 恢复；仅启用插件不会自动产生交互 UI。中断 payload 的 `kind` 为 `human_feedback`。
 

@@ -26,6 +26,7 @@ from dataagent.host import (
     refresh_extensions,
     register_log_secrets,
     select_session_model,
+    select_session_plugins,
     skill_sources_for_selection,
     stop_run_commands,
 )
@@ -112,22 +113,18 @@ def _apply_extension_selection(runtime, selection: dict, revision: str):
         if skills is not None
         else runtime.extensions.skill_sources
     )
-    changed = False
-    settings = runtime.settings
+    candidate = runtime
     if plugins is not None:
-        enabled = tuple(dict.fromkeys(plugins))
-        if runtime.settings.plugins.enabled != enabled:
-            settings = settings.model_copy(
-                update={"plugins": runtime.settings.plugins.model_copy(update={"enabled": enabled})}
-            )
-            changed = True
-    if tuple(sources) != tuple(runtime.extensions.skill_sources):
-        changed = True
-    if not changed:
+        # The entry is the Agent itself. Only its optional extensions can be deselected.
+        if runtime.plugin_entry is not None:
+            plugins = [runtime.plugin_entry.manifest.id, *plugins]
+        candidate = select_session_plugins(runtime, plugins)
+    if candidate is runtime and tuple(sources) == runtime.extensions.skill_sources:
         return runtime
-    extensions = replace(runtime.extensions, skill_sources=sources)
     return replace(
-        runtime, settings=settings, extensions=extensions, refresh_registered=lambda: runtime
+        candidate,
+        extensions=replace(candidate.extensions, skill_sources=sources),
+        refresh_registered=lambda: runtime,
     )
 
 
@@ -207,12 +204,18 @@ class SessionAgents:
             # A session selection never changes the host baseline and its errors
             # are client validation failures, not extension reload failures.
             candidate = (
-                _apply_extension_selection(baseline, selection, host_revision)
+                await asyncio.to_thread(
+                    _apply_extension_selection, baseline, selection, host_revision
+                )
                 if selection is not None
                 else baseline
             )
             candidate = select_session_model(candidate, model_alias)
-            revision = _selection_revision(host_revision, selection_key)
+            selected_revision = host_revision
+            if candidate.plugins != baseline.plugins:
+                register_log_secrets(candidate.redaction_secrets)
+                selected_revision = await asyncio.to_thread(extension_revision, candidate)
+            revision = _selection_revision(selected_revision, selection_key)
             opened_session = None
             try:
                 opened = await asyncio.to_thread(
@@ -222,7 +225,7 @@ class SessionAgents:
                     return None
                 session, workspaces = opened
                 opened_session = (session, workspaces)
-                key = (thread_id, workspaces, selection_key, model_alias)
+                key = (thread_id, workspaces, selection_key, model_alias, revision)
                 if not host_changed and key in self.cache:
                     self.cache.move_to_end(key)
                     return session, self.cache[key], candidate
@@ -231,6 +234,9 @@ class SessionAgents:
                     and baseline.extensions.mcp_servers != self.runtime.extensions.mcp_servers
                 ):
                     tools = await load_mcp_tools(baseline)
+                session_tools = tools
+                if candidate.extensions.mcp_servers != baseline.extensions.mcp_servers:
+                    session_tools = await load_mcp_tools(candidate)
                 # Keep synchronous file/database reads and plugin factories off
                 # the event loop; this session's binding has already been registered.
                 agent = await asyncio.to_thread(
@@ -240,7 +246,7 @@ class SessionAgents:
                     model=self.model,
                     session=session,
                     input_workspaces=workspaces,
-                    mcp_tools=tools,
+                    mcp_tools=session_tools,
                     extension_revision=revision,
                     semantic_client=self.semantic_client,
                 )

@@ -12,7 +12,7 @@
 # ============================================================================
 """Plugin business parameters: validation plus dotted-key access.
 
-The section is the Agent configuration's ``plugins.config.nl2sql`` mapping
+The section is the Agent configuration's ``nl2sql/.plugin.yaml params`` mapping
 (YAML); host-level concerns (models, workspaces) live in the host
 configuration and are handed to the plugin by the compiled-subagent factory.
 """
@@ -24,7 +24,12 @@ from pathlib import Path
 from typing import Any
 
 from dataagent import MCPConfig, read_yaml
-from nl2sql.constants import DEFAULT_NL2SQL_MODEL_CALL_BUDGET, DEFAULT_NL2SQL_PARSE_RETRIES
+from nl2sql.constants import (
+    BIRD_AVAILABLE_CHECKERS,
+    BIRD_DEFAULT_CHECKERS,
+    DEFAULT_NL2SQL_MODEL_CALL_BUDGET,
+    DEFAULT_NL2SQL_PARSE_RETRIES,
+)
 
 _NODE_ORDER = ("perceptor", "generator", "validator", "reflector", "executor", "selector")
 
@@ -48,9 +53,6 @@ _CONNECTION_RESERVED = frozenset({"db_id", "dialect", "engine"})
 
 
 def _validate_bird_options(options: Mapping[str, Any]) -> None:
-    # Node modules import NL2SQLConfig during package initialization.
-    from nl2sql.nodes.checkers.checkers import AVAILABLE_CHECKERS, DEFAULT_CHECKERS
-
     unknown = set(options) - {
         "checkers",
         "repair_attempts",
@@ -59,13 +61,13 @@ def _validate_bird_options(options: Mapping[str, Any]) -> None:
     }
     if unknown:
         raise ValueError(f"unknown bird-validator options: {sorted(unknown)}")
-    checkers = options.get("checkers", DEFAULT_CHECKERS)
+    checkers = options.get("checkers", BIRD_DEFAULT_CHECKERS)
     if not isinstance(checkers, (list, tuple)):
         raise ValueError("bird-validator.checkers must be an ordered list of checker names")
     for name in checkers:
-        if name not in AVAILABLE_CHECKERS:
+        if name not in BIRD_AVAILABLE_CHECKERS:
             raise ValueError(
-                f"unknown bird-validator.checkers entry {name!r}; choose from {AVAILABLE_CHECKERS}"
+                f"unknown bird-validator.checkers entry {name!r}; choose from {BIRD_AVAILABLE_CHECKERS}"
             )
     if len(set(checkers)) != len(checkers):
         raise ValueError("bird-validator.checkers must not contain duplicate names")
@@ -77,7 +79,7 @@ def _validate_bird_options(options: Mapping[str, Any]) -> None:
 
 
 class NL2SQLConfig:
-    """Validated ``plugins.config.nl2sql`` parameters with dotted-key access."""
+    """Validated ``nl2sql/.plugin.yaml params`` parameters with dotted-key access."""
 
     def __init__(self, data: Mapping[str, Any] | None = None) -> None:
         raw = dict(data or {})

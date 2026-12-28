@@ -63,6 +63,7 @@ def test_apply_extension_selection_scopes_plugins_and_skills(runtime, tmp_path):
     )
     assert selected is not refreshed
     assert selected.settings.plugins.enabled == ()
+    assert selected.selected_plugins() == []
     assert refreshed.settings.plugins.enabled == ("common",)
     assert len(selected.extensions.skill_sources) == 1
     assert Path(selected.extensions.skill_sources[0][0]).name == "alpha"
@@ -466,6 +467,7 @@ async def test_first_session_plugin_exclusion_does_not_hide_catalog_tools(runtim
                 json=_gui("No plugins", "disabled-plugins-thread", {"plugins": []}),
             )
             assert selected.status_code == 200, selected.text
+            assert not any(name.startswith("common__") for name in model.tool_schemas[-1])
             catalog = await http.get("/api/v1/extensions/plugins")
             assert catalog.status_code == 200, catalog.text
             common = next(
@@ -609,7 +611,8 @@ async def test_invoke_rejects_plugin_tools_that_need_session_runtime(tmp_path, c
             assert "Field required" not in body["error"]["message"]
 
 
-async def test_builtin_ask_metrics_tools_are_marked_and_rejected_for_invoke(tmp_path):
+async def test_builtin_ask_metrics_tools_are_marked_and_rejected_for_invoke(tmp_path, monkeypatch):
+    monkeypatch.setenv("ASK_METRICS_DATABASE_PATH", str(tmp_path / "metrics.sqlite"))
     home = tmp_path / "home"
     home.mkdir(parents=True)
     (home / "config.yaml").write_text(

@@ -12,8 +12,10 @@ import pytest
 from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from plugin_fixtures import prepare_plugin_runtime
+from plugin_fixtures import prepare_plugin_runtime as prepare_runtime
 
-from dataagent import LaunchOptions, create_agent, prepare_runtime
+from dataagent import LaunchOptions, create_agent
 from dataagent.assembly.graph import load_extensions
 from dataagent.data_gateway.sql_security.checker import check_sql
 from dataagent.extensions.loading import PythonLoader
@@ -133,22 +135,22 @@ def local_db(tmp_path):
                 "api_key": "unused",
             }
         },
-        "plugins": {
-            "enabled": ["nl2sql-react"],
-            "config": {
-                "nl2sql-react": {
-                    "database": {"path": str(database), "db_id": "fixture"},
-                    "max_rows": 2,
-                    "review_sql": False,
-                    "deliver_unfinished_answer": False,
-                    "control": {"max_probes_per_issue": 2},
-                }
-            },
-        },
+        "plugins": {"enabled": ["nl2sql-react"]},
     }
     path = tmp_path / "config.yaml"
     path.write_text(json.dumps(config))
-    runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
+    runtime = prepare_plugin_runtime(
+        LaunchOptions(cwd=tmp_path, config=path),
+        plugin_params={
+            "nl2sql-react": {
+                "database": {"path": str(database), "db_id": "fixture"},
+                "max_rows": 2,
+                "review_sql": False,
+                "deliver_unfinished_answer": False,
+                "control": {"max_probes_per_issue": 2},
+            }
+        },
+    )
     loader = PythonLoader()
     run = loader.load(PLUGIN, "nl2sql_react/tools/database.py:_run")
     options = loader.load(PLUGIN, "nl2sql_react/tools/database.py:Config")(
@@ -325,9 +327,10 @@ async def test_native_task_explores_then_generates_and_executes(
     runtime, _, _, _ = local_db
     if independent:
         path = tmp_path / "config.yaml"
-        config = json.loads(path.read_text())
-        config["plugins"]["config"]["nl2sql-react"]["independent_initial_exploration"] = True
-        path.write_text(json.dumps(config))
+        manifest_path = tmp_path / ".fixture-plugins/nl2sql-react/.plugin.yaml"
+        config = json.loads(manifest_path.read_text())
+        config["params"]["independent_initial_exploration"] = True
+        manifest_path.write_text(json.dumps(config))
         runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
     question = "How much did customer six pay in total?"
     evidence = "customer six refers to customer ID 6; amount is the payment value"
@@ -417,9 +420,10 @@ async def test_native_large_result_is_saved_before_offloading(local_db, tmp_path
             "INSERT INTO customers VALUES(?, ?)", [(i, "x" * 2000) for i in range(100, 200)]
         )
     config_path = tmp_path / "config.yaml"
-    config = json.loads(config_path.read_text())
-    config["plugins"]["config"]["nl2sql-react"]["max_rows"] = 200
-    config_path.write_text(json.dumps(config))
+    manifest_path = tmp_path / ".fixture-plugins/nl2sql-react/.plugin.yaml"
+    config = json.loads(manifest_path.read_text())
+    config["params"]["max_rows"] = 200
+    manifest_path.write_text(json.dumps(config))
     runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=config_path))
 
     model = SelectingModel(

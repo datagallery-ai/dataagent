@@ -10,6 +10,7 @@ import httpx
 import pytest
 from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage
+from plugin_fixtures import bind_test_plugins
 from test_a2a_hitl import pending, response_for
 from test_a2a_server import _GatedModel, client_for, message, rpc, stream_turn, task_of
 
@@ -83,7 +84,9 @@ async def test_a2a_ids_connect_response_session_trace_and_logs(runtime, caplog):
 async def test_a2a_resume_completion_log_uses_the_resumed_run_id(runtime, caplog):
     caplog.set_level(logging.INFO)
     plugins = runtime.settings.plugins.model_copy(update={"enabled": ("data-qa",)})
-    runtime = replace(runtime, settings=runtime.settings.model_copy(update={"plugins": plugins}))
+    runtime = bind_test_plugins(
+        replace(runtime, settings=runtime.settings.model_copy(update={"plugins": plugins}))
+    )
     model = ScriptedModel(
         responses=[
             call("data-qa__request_human_feedback", {"question": "继续吗？"}),

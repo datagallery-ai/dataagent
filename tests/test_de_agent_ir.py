@@ -241,6 +241,7 @@ def test_plugin_state_is_private_and_isolated_between_agent_handles(tmp_path):
             ),
         ),
         extensions=SimpleNamespace(plugin_roots=()),
+        selected_plugins=lambda: [],
     )
     session = SimpleNamespace(outputs=tmp_path)
     first = AgentContext(runtime, session=session)

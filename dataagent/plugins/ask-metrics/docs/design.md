@@ -79,7 +79,7 @@
 ```
 
 - 三个工具不共享状态：每一步的输出由主 Agent 交给下一步。
-- 每个工具从运行时读取 `plugins.config.ask-metrics`（去掉 `run_hooks`）和宿主注入的语义层客户端；结果文件写到会话输出目录的 `ask-metrics/` 下，与子代理相同。
+- 每个工具从运行时读取 `ask-metrics/.plugin.yaml params`（去掉 `run_hooks`）和宿主注入的语义层客户端；结果文件写到会话输出目录的 `ask-metrics/` 下，与子代理相同。
 - 工具不向主 Agent 抛出异常：参数错误、请求失败和执行服务的错误都写成回复里的 `error`、`source`、`component`，文字经过宿主的脱敏处理。
 - `compile_metrics` 为每条 QueryRequest 写上配置的方言。`request` 自带的 `dataSource.dialect` 与配置一致时被替换；是另一种方言时只有这一项失败，其余项照常编译。
 
@@ -349,7 +349,7 @@ plugins:
 
 ### 9.1 Hook
 
-`plugins.config.ask-metrics.run_hooks` 的用法与 `nl2sql` 相同：
+`ask-metrics/.plugin.yaml params.run_hooks` 的用法与 `nl2sql` 相同：
 
 - `before_run` 接收 `{question, business_context}`，可以返回其中任意字段的新值。`question` 必须保持为非空字符串，出现其他字段时报错，任务不请求语义层。
 - `after_run` 接收完整回复，可以替换它，但不能把失败结果改成成功：未命中或请求失败的回复不能变成命中，没有执行成功的子问题必须继续报告为未执行。

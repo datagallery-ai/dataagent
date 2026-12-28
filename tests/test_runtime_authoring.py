@@ -24,7 +24,7 @@ async def test_authoring_validation_and_catalog(tmp_path, monkeypatch):
             assert "nl2sql" in [p["id"] for p in catalog["plugins"]]
             assert "not-a-real-secret" not in str(catalog)
             before = sorted(str(p.relative_to(home)) for p in home.rglob("*"))
-            text = """schema_version: 4
+            text = """schema_version: 5
 models:
   primary:
     provider: openai
@@ -48,6 +48,8 @@ dataagent:
             )
             assert equivalent.json()["data"]["valid"] is True
             for bad in [
+                text.replace("schema_version: 5", "schema_version: 4"),
+                text + "\nplugins: {config: {}}",
                 text + "\nunknown_field: true",
                 text.replace("$env{AUTHORING_TEST_KEY}", "$env{MISSING_AUTHORING_KEY}"),
                 "a: 1\na: 2",
@@ -411,15 +413,12 @@ async def test_manifest_prompt_preflight_matches_registration(
     home = tmp_path / "home"
     root = home / "plugins" / "demo"
     root.mkdir(parents=True)
-    (root / ".plugin.yaml").write_text("id: demo\nsystem_prompt_file: role.md\n")
+    (root / ".plugin.yaml").write_text(
+        json.dumps({"id": "demo", "system_prompt_file": "role.md", "params": params})
+    )
     if prompt is not None:
         (root / "role.md").write_text(prompt)
-    text = (
-        CONFIG
-        + "plugins: "
-        + json.dumps({"enabled": ["demo"], "config": {"demo": params}})
-        + "\ndataagent: {entry: demo}\n"
-    )
+    text = CONFIG + "plugins: {enabled: [demo]}\ndataagent: {entry: demo}\n"
     async with host(home) as client:
 
         def snapshot():
@@ -445,6 +444,109 @@ async def test_manifest_prompt_preflight_matches_registration(
             "/api/v1/agents", content=text, headers={"content-type": "application/yaml"}
         )
         assert registered.status_code == (201 if valid else 422), registered.text
+
+
+async def test_v5_prevalidation_registration_and_conversation(tmp_path):
+    from conftest import ScriptedModel
+    from langchain_core.messages import AIMessage
+    from test_multi_agent_api import message
+
+    model = ScriptedModel(responses=[AIMessage(content="v5 ready")])
+    app = create_runtime_app(host_home=tmp_path / "home", model=model)
+    text = """schema_version: 5
+models:
+  primary: {name: offline, base_url: 'http://unused', api_key: unused}
+"""
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            validated = await client.post("/api/v1/runtime/validate", json={"yaml": text})
+            assert validated.json()["data"]["valid"] is True
+            created = await client.post(
+                "/api/v1/agents", content=text, headers={"Content-Type": "application/yaml"}
+            )
+            assert created.status_code == 201, created.text
+            agent_id = created.json()["data"]["agentId"]
+            result = await client.post(
+                "/api/v1/runs", json=message("joint-v5"), headers={"X-Agent-Id": agent_id}
+            )
+            assert '"RUN_FINISHED"' in result.text, result.text
+            assert "v5 ready" in result.text
+            old = text.replace("schema_version: 5", "schema_version: 4")
+            rejected = await client.post("/api/v1/runtime/validate", json={"yaml": old})
+            assert rejected.json()["data"]["valid"] is False
+            rejected = await client.post(
+                "/api/v1/agents", content=old, headers={"Content-Type": "application/yaml"}
+            )
+            assert rejected.status_code == 422
+            assert "schema_version 4 is no longer supported" in rejected.text
+
+
+@pytest.mark.asyncio
+async def test_plugin_identity_must_be_literal_before_environment_expansion(tmp_path):
+    from test_multi_agent_api import create, host
+
+    home = tmp_path / "home"
+    root = home / "plugins/private-id"
+    root.mkdir(parents=True)
+    (home / ".env").write_text("DEMO_PLUGIN_ID=private-id\nTEST_MODEL_KEY=offline\n")
+    raw = "id: $env{DEMO_PLUGIN_ID}\n"
+    (root / ".plugin.yaml").write_text(raw)
+    async with host(home) as client:
+        for name in ("$env{DEMO_PLUGIN_ID}", "prefix-$env{DEMO_PLUGIN_ID}", "$env{UNSET_ID}"):
+            response = await client.post(
+                "/api/v1/runtime/validate-plugin", json={"files": {".plugin.yaml": f"id: {name}\n"}}
+            )
+            data = response.json()["data"]
+            assert not data["valid"] and "preview" not in data
+            assert "ID" in data["diagnostics"][0]["message"]
+            assert "private-id" not in response.text
+        catalog = (await client.get("/api/v1/runtime/resources")).json()["data"]
+        assert "private-id" not in {p["id"] for p in catalog["plugins"]}
+        assert (await create(client, plugins={"enabled": ["private-id"]})).status_code == 422
+        fixed = "id: private-id\nparams: {label: '$env{DEMO_PLUGIN_ID}'}\n"
+        (root / ".plugin.yaml").write_text(fixed)
+        upload = await client.post(
+            "/api/v1/runtime/validate-plugin", json={"files": {".plugin.yaml": fixed}}
+        )
+        assert upload.json()["data"]["preview"]["id"] == "private-id"
+        assert (await create(client, plugins={"enabled": ["private-id"]})).status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_structural_variables_keep_raw_workspace_declarations(tmp_path):
+    from test_multi_agent_api import create, host
+
+    home = tmp_path / "home"
+    root = home / "plugins/envdemo"
+    root.mkdir(parents=True)
+    dep = root.parent / "dep"
+    dep.mkdir()
+    (dep / ".plugin.yaml").write_text("id: dep\n")
+    raw = 'id: envdemo\nrequires: ["$env{DEMO_REQUIRES}"]\n'
+    (root / ".plugin.yaml").write_text(raw)
+    (home / ".env").write_text("DEMO_REQUIRES=dep\nTEST_MODEL_KEY=offline\n")
+    async with host(home) as client:
+        assert (await create(client, plugins={"enabled": ["envdemo"]})).status_code == 201
+        catalog = (await client.get("/api/v1/runtime/resources")).json()["data"]
+        assert (
+            next(p for p in catalog["plugins"] if p["id"] == "envdemo")["files"][".plugin.yaml"]
+            == raw
+        )
+        r = await client.post(
+            "/api/v1/runtime/validate-plugin", json={"files": {".plugin.yaml": raw}}
+        )
+        assert r.json()["data"]["valid"]
+        for manifests in ({}, {"envdemo": raw}):
+            r = await client.post(
+                "/api/v1/runtime/validate",
+                json={
+                    "yaml": CONFIG + "plugins: {enabled: [envdemo]}\n",
+                    "plugin_manifests": manifests,
+                },
+            )
+            assert r.json()["data"]["valid"]
 
 
 @pytest.mark.asyncio

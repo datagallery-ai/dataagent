@@ -32,6 +32,7 @@ import httpx
 import pytest
 from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from plugin_fixtures import prepare_plugin_runtime
 from test_ask_metrics_plugin import (
     DEPARTMENT_SQL,
     DEPARTMENTS,
@@ -48,7 +49,7 @@ from test_ask_metrics_plugin import (
 )
 
 from dataagent import SemanticServiceClient
-from dataagent.bootstrap import LaunchOptions, prepare_runtime
+from dataagent.bootstrap import LaunchOptions
 from dataagent.client import create_agent
 from dataagent.extensions.loading import PythonLoader
 
@@ -809,12 +810,14 @@ async def test_the_main_agent_runs_the_three_steps_through_the_host(tmp_path):
                 },
                 "plugins": {
                     "enabled": ["ask-metrics"],
-                    "config": {"ask-metrics": _plugin_params(db_path)},
                 },
             }
         )
     )
-    runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=config))
+    runtime = prepare_plugin_runtime(
+        LaunchOptions(cwd=tmp_path, config=config),
+        plugin_params={"ask-metrics": _plugin_params(db_path)},
+    )
     client, requests = _service(
         {
             "understand": httpx.Response(

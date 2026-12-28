@@ -642,7 +642,7 @@ def _uses_persistent_task_context(runtime, selection=None):
         return False
     # The built-in manifest enables both options by default. A graph checkpoint
     # does not own DataTaskIR's current.json or its conversation-side effects.
-    options = runtime.settings.plugins.config.get("de-agent", {}).get("data_task_ir", {})
+    options = runtime.plugin_params().get("de-agent", {}).get("data_task_ir", {})
     return not isinstance(options, dict) or (
         options.get("enabled", True) is True and options.get("multi_turn", True) is True
     )

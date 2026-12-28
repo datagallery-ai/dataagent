@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""Plugin business parameters: validation of ``plugins.config.ask-metrics``.
+"""Plugin business parameters: validation of ``ask-metrics/.plugin.yaml params``.
 
 The section comes from the Agent configuration (YAML). Host-level concerns
 (the semantic service, the session output directory) are handed to the plugin
@@ -55,7 +55,7 @@ def _row_limit(value: object, key: str, default: int) -> int:
 
 
 class AskMetricsConfig:
-    """Validated ``plugins.config.ask-metrics`` parameters."""
+    """Validated ``ask-metrics/.plugin.yaml params`` parameters."""
 
     def __init__(self, data: Mapping[str, Any] | None = None) -> None:
         raw = dict(data or {})

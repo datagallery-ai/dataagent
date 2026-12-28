@@ -78,6 +78,15 @@ class ActiveInstance:
         await self.resources.aclose()
 
 
+BUNDLE_MEDIA_TYPE = "application/vnd.datagallery.agent-bundle+json"
+
+
+class RegistrationBundle(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    yaml: str = Field(max_length=2_000_000)
+    instance_manifests: dict[str, str] = Field(max_length=128)
+
+
 class LoadInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_config_digest: str | None = Field(
@@ -135,6 +144,15 @@ class Instances:
                         409, "Legacy instance requires a verified configuration fingerprint"
                     )
                 digest = expected_digest
+            if config.digest != digest:
+                try:
+                    package_path = path.with_name("registration.v5.json")
+                    package = await asyncio.to_thread(package_path.read_bytes)
+                    config = await asyncio.to_thread(config.restore_package, package, digest)
+                except (OSError, InstanceConfigError):
+                    raise HTTPException(
+                        409, "Saved instance identity does not match registration"
+                    ) from None
             if config.agent_id not in (None, agent_id) or config.digest != digest:
                 raise HTTPException(409, "Saved instance identity does not match registration")
             runtime = await asyncio.to_thread(
@@ -283,11 +301,12 @@ class Instances:
                     digest=digest,
                     plugin_id=plugin_id,
                     body=body if record is None else None,
+                    package=config.package if record is None else None,
                 )
             )
             return self.metadata(agent_id, plugin_id), 201 if record is None else 200
 
-    async def _activate(self, runtime, agent_id, *, digest, plugin_id, body):
+    async def _activate(self, runtime, agent_id, *, digest, plugin_id, body, package=None):
         instance_dir = runtime.paths.instance_home
         created = False
         try:
@@ -299,6 +318,10 @@ class Instances:
                     open_session_agents(runtime, model=self.model, for_registration=True)
                 )
                 if body is not None:
+                    if package is not None:
+                        await asyncio.to_thread(
+                            _save_config, instance_dir / "registration.v5.json", package
+                        )
                     await asyncio.to_thread(_save_config, instance_dir / "config.yaml", body)
                     async with async_sqlite_write_lock(self.database):
                         await self.db.execute(
@@ -438,14 +461,17 @@ def register_instance_routes(app: FastAPI):
         openapi_extra={
             "requestBody": {
                 "required": True,
-                "content": {"application/yaml": {"schema": {"type": "string"}}},
+                "content": {
+                    "application/yaml": {"schema": {"type": "string"}},
+                    BUNDLE_MEDIA_TYPE: {"schema": RegistrationBundle.model_json_schema()},
+                },
             }
         },
     )
     async def register_agent(request: Request):
         instances = get_instances(app)
         media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
-        if media_type not in {"", "application/yaml"}:
+        if media_type not in {"", "application/yaml", BUNDLE_MEDIA_TYPE}:
             raise HTTPException(415, "Send the instance configuration as application/yaml")
         body = await request.body()
         try:
@@ -453,7 +479,17 @@ def register_instance_routes(app: FastAPI):
         except UnicodeDecodeError:
             raise HTTPException(422, "Configuration must be UTF-8 YAML") from None
         try:
+            bundle = None
+            if media_type == BUNDLE_MEDIA_TYPE:
+                try:
+                    bundle = RegistrationBundle.model_validate_json(yaml_text)
+                except ValueError:
+                    raise HTTPException(422, "Invalid instance package") from None
+                yaml_text = bundle.yaml
+                body = yaml_text.encode()
             config = await asyncio.to_thread(parse_instance_config, yaml_text)
+            if bundle is not None:
+                config = config.bind_package(yaml_text, bundle.instance_manifests)
             if not media_type and config.agent_id is None:
                 raise HTTPException(415, "Send the instance configuration as application/yaml")
             metadata, status = await instances.register(config, body)

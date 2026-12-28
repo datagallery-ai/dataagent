@@ -113,11 +113,11 @@ description: |
   - 返回的 `units` 里每个单元有 `status`：`PASS` 通过；`BLOCKED` 未通过；`NOT_EXECUTED` 未执行（上游未通过，或该单元缺少配对的 DDL/DML）。
   - checker 做确定性规则检查和有界模型修复，最多 6 次模型调用；不要用自然语言推断替代规则。
   - DDL 与对应 DML 必须作为同一交付单元，DDL 未通过不得继续提交 DML。
-- **DataOps 校验（checker 内部阶段）**：由 `plugins.config.de-agent.sql_checkers.dataops_validation_enabled` 控制，默认开启；仅需静态检查时设为 `false`。
+- **DataOps 校验（checker 内部阶段）**：由 `de-agent/.plugin.yaml params.sql_checkers.dataops_validation_enabled` 控制，默认开启；仅需静态检查时设为 `false`。
   - 开启后，程序规则检查通过才会在 DataOps 临时表上按 DDL → DML 顺序校验；DDL 失败不提交 DML。
   - **多单元链路**：单元按依赖顺序执行，下游读上游的临时表而不是生产表。上游单元只有在下游引用了它 DDL 里没有的列时才执行 DML，否则只执行 DDL（语法校验取的是一年之后的分区，查不到数据，上游 DML 不影响下游结果）。
   - 失败返回 BLOCKED 及 `dataops.results` 中的日志分析摘要；处理问题后重新调用 checker。同一交付文件对每条 SQL 最多提交 10 次，修改 SQL 不重置预算。预算耗尽时报告会写明「总共几次 / 已用几次 / 接下来怎么做」，并附带 `dataops.failure_history` 里最近一次的真实失败摘要 —— 按摘要修根因，不要盲目重复调用。
-  - 提交次数上限全仓库只有一个来源：`utils.dataops_constants.DEFAULT_DATAOPS_VALIDATION_ATTEMPTS`（=10）。`plugins.config.de-agent.sql_checkers.dataops_max_attempts` 只能在 1-10 之间调低，不能调高。
+  - 提交次数上限全仓库只有一个来源：`utils.dataops_constants.DEFAULT_DATAOPS_VALIDATION_ATTEMPTS`（=10）。`de-agent/.plugin.yaml params.sql_checkers.dataops_max_attempts` 只能在 1-10 之间调低，不能调高。
   - 开启但服务未配置/校验被跳过时不得当作通过；配置关闭时报告 DISABLED，不声称完成 DataOps 验证。
   - checker 未通过时不自动发布候选补丁。
 

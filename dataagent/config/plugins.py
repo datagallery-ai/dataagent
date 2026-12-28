@@ -17,7 +17,9 @@ def contained_path(root: Path, relative: str) -> Path:
     return path
 
 
-def resolve_plugins(settings: PluginSettings, plugin_roots=()) -> list[tuple[Path, PluginSpec]]:
+def resolve_plugins(
+    settings: PluginSettings, plugin_roots=(), *, load_manifest=None
+) -> list[tuple[Path, PluginSpec]]:
     """Resolve dependency-first local plugins, rejecting missing, ambiguous and cyclic IDs."""
     directories = tuple(dict.fromkeys(path.resolve() for path in (*plugin_roots, *settings.paths)))
     selected = []
@@ -36,7 +38,10 @@ def resolve_plugins(settings: PluginSettings, plugin_roots=()) -> list[tuple[Pat
                 f"Plugin {plugin_id!r} must resolve to exactly one directory: {locations}"
             )
         root = matches[0]
-        spec = PluginSpec.model_validate(read_yaml(contained_path(root, ".plugin.yaml")))
+        source = contained_path(root, ".plugin.yaml")
+        spec = (
+            load_manifest(source) if load_manifest else PluginSpec.model_validate(read_yaml(source))
+        )
         if spec.id != plugin_id:
             raise ValueError(f"Plugin directory and manifest ID disagree: {plugin_id}")
         visiting.append(plugin_id)

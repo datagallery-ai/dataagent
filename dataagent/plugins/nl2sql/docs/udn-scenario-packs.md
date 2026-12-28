@@ -199,7 +199,7 @@ def build_scenario(ctx: HookContext) -> dict[str, Handler]:
 
 ## 5. 配置
 
-这份 YAML 不是独立文件：`plugins` 段属于宿主 **Agent 配置文件**——`$DATAAGENT_HOME/config.yaml`（默认 `~/.dataagent/config.yaml`；`init_home` 从模板生成，启动可显式指定替代文件）。完整可运行示例见 `examples/config-udn.yaml`（business_twin 场景，含模型别名、语义服务连接与入口声明）；`nl2sql` 及以下全部内容进入该文件的 `plugins.config.nl2sql` 段（`model` 别名来自同级 `models` 段，语义服务连接与场景头在根级 `semantic` 段、由宿主建客户端注入，均非插件参数）：
+这份 YAML 不是独立文件：`plugins` 段属于宿主 **Agent 配置文件**——`$DATAAGENT_HOME/config.yaml`（默认 `~/.dataagent/config.yaml`；`init_home` 从模板生成，启动可显式指定替代文件）。完整可运行示例见 `examples/udn/config.yaml`（business_twin 场景，含模型别名、语义服务连接与入口声明）；`nl2sql` 及以下全部内容进入该文件的 `nl2sql/.plugin.yaml params` 段（`model` 别名来自同级 `models` 段，语义服务连接与场景头在根级 `semantic` 段、由宿主建客户端注入，均非插件参数）：
 
 ```yaml
 plugins:
@@ -252,9 +252,9 @@ SEMANTIC_BASE_URL=http://your-semantic-service
 启动时指定 UDN 示例配置文件（已配置 business_twin 场景参数）：
 
 ```bash
-npm run start -- --config examples/config-udn.yaml
+npm run start -- --config examples/udn/config.yaml
 ```
 
 ### 6.4 切换到 traffic_insight
 
-复制 `examples/config-udn.yaml` 后改三处：`plugins.config.nl2sql.scenario` → `"udn.traffic_insight"`，`database.db_id` → `"yunhe"`，`semantic.semantic_scenario` → `"traffic_insight"`，再按 §6.3 启动。
+复制 `examples/udn/config.yaml` 后改三处：`nl2sql/.plugin.yaml params.scenario` → `"udn.traffic_insight"`，`database.db_id` → `"yunhe"`，`semantic.semantic_scenario` → `"traffic_insight"`，再按 §6.3 启动。

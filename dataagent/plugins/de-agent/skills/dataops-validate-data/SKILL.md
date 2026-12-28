@@ -183,7 +183,7 @@ dataops_validate_data(
 4. **分区只用 `pt_d`**，且用的是「一周之前」的日期（真实产出已稳定落盘）。
    静态校验链路用的是「一年之后」，两者刻意不同。
 5. **采样而非全表**。默认 `LIMIT 10000` 行统计，极端倾斜数据请调大
-   实例 YAML 的 `plugins.config.de-agent.dataops_validate_data.quality_check.sample_size`。
+   实例 YAML 的 `de-agent/.plugin.yaml params.dataops_validate_data.quality_check.sample_size`。
    （例外：`row_count` 与 `pk_duplicate_rate` 是表级指标，必须全量算，不采样。）
 6. **主键重复率是全表指标，但试算写入被截断** —— 它算的是「临时表这 N 行里
    的重复率」，报告会标注口径。主键列取自
@@ -469,7 +469,7 @@ SELECT SUM(IF(`udid` IS NOT NULL, 1, 0)) / COUNT(1) AS `udid` FROM …
 
 在 `utils/dataops_quality_check.py` 的 `_BUILTIN_CHECKERS`
 追加一个 `QualityChecker`，并在实例 YAML 的
-`plugins.config.de-agent.dataops_validate_data.quality_check.checks` 里按名称启用。**编排层无需改动**。
+`de-agent/.plugin.yaml params.dataops_validate_data.quality_check.checks` 里按名称启用。**编排层无需改动**。
 
 ## 相关文档
 
@@ -480,7 +480,7 @@ SELECT SUM(IF(`udid` IS NOT NULL, 1, 0)) / COUNT(1) AS `udid` FROM …
 
 ## 工具业务配置
 
-在实例 YAML 的 `plugins.config.de-agent.dataops_validate_data` 独立设置 model、
+在实例 YAML 的 `de-agent/.plugin.yaml params.dataops_validate_data` 独立设置 model、
 enable_thinking 和 quality_check；完整默认值在 `.plugin.yaml` 同名段。
 内部初始试算和每轮修正复检沿用该配置，不切换到 trial_compute_table 的业务配置。
 MCP/环境参数继续共用 dataops；不新增探查工具配置段。默认不注册自动交付后校验，

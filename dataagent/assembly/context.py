@@ -31,7 +31,6 @@ from dataagent.bootstrap.config_files import expand_env, validate_against
 from dataagent.bootstrap.environment import selected_env_path
 from dataagent.bootstrap.paths import SessionPaths
 from dataagent.config.declarations import HITLConfig
-from dataagent.config.plugins import resolve_plugins
 from dataagent.config.settings import ModelSettings
 from dataagent.core.middleware.summarization import compute_summarization_defaults
 from dataagent.semantic_client import SemanticServiceClient
@@ -123,14 +122,16 @@ class AgentContext(BaseModel):
         """Retain startup model settings and an optional externally owned semantic client."""
         super().__init__()
         self._runtime = runtime
-        selected = resolve_plugins(runtime.settings.plugins, runtime.extensions.plugin_roots)
+        selected = runtime.selected_plugins()
         self._plugin_state_ids = frozenset(
             spec.id
             for _, spec in selected
             if spec.state is not None and not runtime.settings.dataagent.entry
         )
         self._plugin_hitl = {
-            spec.id: spec.hitl if "hitl" in spec.model_fields_set else HITLConfig(enabled=False)
+            spec.id: spec.hitl.model_copy(deep=True)
+            if "hitl" in spec.model_fields_set
+            else HITLConfig(enabled=False)
             for _, spec in selected
         }
         self._session = session or runtime.paths.for_session("sdk")
@@ -173,7 +174,7 @@ class AgentContext(BaseModel):
         """Return isolated effective parameters for an enabled plugin."""
         if plugin_id not in self._runtime.settings.plugins.enabled:
             raise ValueError(f"Plugin {plugin_id!r} is not enabled")
-        return deepcopy(self._runtime.settings.plugins.config.get(plugin_id, {}))
+        return deepcopy(self._runtime.plugin_params().get(plugin_id, {}))
 
     def get_plugin_hitl_config(self, plugin_id: str) -> HITLConfig:
         """Return an isolated snapshot of the selected plugin's HITL declaration."""

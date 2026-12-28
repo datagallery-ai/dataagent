@@ -123,26 +123,28 @@ def locate_extensions(
 
     Hooks come from the effective configuration, not from automatically importing hooks/.
     """
-    roots: list[Path] = []
-    categories: dict[Path, str] = {}
+    roots, categories = discover_plugin_roots(paths)
     skill_sources: list[tuple[str, str]] = []
-    for scope, root, label in (
-        ("builtin", paths.builtin_plugins, None),
-        ("user", paths.home, "User"),
-    ):
-        _collect_plugin_roots(scope, root, roots, categories)
-        if include_home:
-            _collect_skill_source(root, label, skill_sources)
-    origins = _plugin_origins(settings, roots, categories)
+    if include_home:
+        _collect_skill_source(paths.home, "User", skill_sources)
+    origins = plugin_origins(settings, roots, categories)
 
     locations = ExtensionLocations(
         plugin_roots=tuple(roots),
         skill_sources=tuple(skill_sources),
         hooks=_bind_hooks(layers, settings.dataagent.hooks),
-        run_hooks=_bind_run_hooks(layers),
         include_home=include_home,
     )
     return locations, origins
+
+
+def discover_plugin_roots(paths: RuntimePaths):
+    """Discover installed directories without parsing unrelated manifests."""
+    roots: list[Path] = []
+    categories: dict[Path, str] = {}
+    _collect_plugin_roots("builtin", paths.builtin_plugins, roots, categories)
+    _collect_plugin_roots("user", paths.home, roots, categories)
+    return roots, categories
 
 
 def _collect_plugin_roots(
@@ -258,7 +260,7 @@ def _collect_skill_source(
     walk(root / "skills", frozenset())
 
 
-def _plugin_origins(
+def plugin_origins(
     settings: Settings,
     roots: list[Path],
     categories: dict[Path, str],
@@ -283,24 +285,20 @@ def _bind_hooks(layers: tuple[Layer, ...], hooks: tuple[HookSpec, ...]) -> tuple
     )
 
 
-def _bind_run_hooks(layers: tuple[Layer, ...]) -> Mapping[str, tuple[RunHookBinding, ...]]:
+def bind_run_hooks(selected) -> Mapping[str, tuple[RunHookBinding, ...]]:
+    """Workflow hooks belong to the plugin whose params declare them."""
     bindings = {}
-    for layer in layers:
-        base = layer.base_dir or layer.path.parent.resolve()
-        for plugin_id, params in layer.data.get("plugins", {}).get("config", {}).items():
-            groups = params.get("run_hooks", {})
-            if not isinstance(groups, Mapping):
-                raise ValueError(
-                    f"{layer.path}: {plugin_id}.run_hooks must group before_run/after_run"
-                )
-            for event, entries in groups.items():
-                if event not in {"before_run", "after_run"} or not isinstance(
-                    entries, (tuple, list)
-                ):
-                    raise ValueError(f"{layer.path}: invalid workflow Hook group {event!r}")
-                for entry in entries:
-                    if not isinstance(entry, Mapping) or "event" in entry:
-                        raise ValueError(f"{layer.path}: workflow Hook group supplies its event")
-                    spec = RunHookSpec.model_validate({**entry, "event": event})
-                    bindings.setdefault(plugin_id, []).append(RunHookBinding(base, spec))
+    for root, plugin in selected:
+        groups = plugin.params.get("run_hooks", {})
+        source = root / ".plugin.yaml"
+        if not isinstance(groups, Mapping):
+            raise ValueError(f"{source}: params.run_hooks must group before_run/after_run")
+        for event, entries in groups.items():
+            if event not in {"before_run", "after_run"} or not isinstance(entries, (tuple, list)):
+                raise ValueError(f"{source}: invalid workflow Hook group {event!r}")
+            for entry in entries:
+                if not isinstance(entry, Mapping) or "event" in entry:
+                    raise ValueError(f"{source}: workflow Hook group supplies its event")
+                spec = RunHookSpec.model_validate({**entry, "event": event})
+                bindings.setdefault(plugin.id, []).append(RunHookBinding(root, spec))
     return MappingProxyType({key: tuple(value) for key, value in bindings.items()})

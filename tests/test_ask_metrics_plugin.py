@@ -35,6 +35,7 @@ import pytest
 from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from mcp.client import streamable_http
+from plugin_fixtures import prepare_plugin_runtime
 
 from dataagent import DataAgentError, SemanticServiceClient, check_read_only_sql
 from dataagent.bootstrap import LaunchOptions, prepare_runtime
@@ -961,12 +962,14 @@ async def test_compiled_entry_runs_ask_metrics_and_writes_the_session_file(tmp_p
                 "dataagent": {"entry": "ask-metrics"},
                 "plugins": {
                     "enabled": ["ask-metrics"],
-                    "config": {"ask-metrics": _plugin_params(db_path)},
                 },
             }
         )
     )
-    runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=config))
+    runtime = prepare_plugin_runtime(
+        LaunchOptions(cwd=tmp_path, config=config),
+        plugin_params={"ask-metrics": _plugin_params(db_path)},
+    )
     transport = httpx.MockTransport(
         lambda request: _ok(_compiled()) if requests.append(request) is None else None
     )
@@ -1555,7 +1558,7 @@ def test_the_shipped_example_loads(tmp_path, monkeypatch):
 
     settings = runtime.settings
     assert settings.plugins.enabled == ("ask-metrics",) and settings.dataagent.entry is None
-    database = settings.plugins.config["ask-metrics"]["database"]
+    database = runtime.plugin_params()["ask-metrics"]["database"]
     assert (database["dialect"], database["path"]) == ("sqlite", str(tmp_path / "app.db"))
     assert settings.semantic is not None
     assert settings.semantic.base_url == "http://semantic.invalid"
@@ -1664,13 +1667,17 @@ def _compile(params, *, config=None, semantic_client=None, outputs_dir=None, mod
             },
             "plugins": {
                 "enabled": list(config or {"ask-metrics": params}),
-                "config": config or {"ask-metrics": params},
             },
         }
     )
+    parameters = config or {"ask-metrics": params}
+    selected = [
+        (root, spec.model_copy(update={"params": parameters[spec.id]}))
+        for root, spec in select_plugins(settings.plugins, [PLUGIN_ROOT, BUILTIN_ROOT / "nl2sql"])
+    ]
     return compile_extensions(
-        select_plugins(settings.plugins, [PLUGIN_ROOT, BUILTIN_ROOT / "nl2sql"]),
-        plugin_params=dict(settings.plugins.config),
+        selected,
+        plugin_params=parameters,
         model_resolver=model_resolver or _no_model,
         semantic_client=semantic_client,
         outputs_dir=outputs_dir,

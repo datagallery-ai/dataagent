@@ -26,6 +26,7 @@ router = APIRouter(prefix="/api/v1/runtime")
 class ValidationInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     yaml: str = Field(max_length=2_000_000)
+    instance_manifests: dict[str, str] = Field(default_factory=dict, max_length=128)
     plugin_manifests: dict[str, str] = Field(default_factory=dict, max_length=128)
 
 
@@ -39,6 +40,7 @@ async def resolve_models(body: ValidationInput, request: Request):
             await asyncio.to_thread(
                 resolve_authoring_models,
                 body.yaml,
+                instance_manifests=body.instance_manifests,
                 home=instances.home,
                 user_id=instances.user_id,
                 env_file=instances.env_file,
@@ -53,7 +55,9 @@ async def resolve_models(body: ValidationInput, request: Request):
 async def resources(request: Request):
     instances = get_instances(request.app)
     try:
-        return success(await asyncio.to_thread(authoring_catalog, instances.home))
+        return success(
+            await asyncio.to_thread(authoring_catalog, instances.home, env_file=instances.env_file)
+        )
     except (ValueError, OSError):
         raise HTTPException(422, "Invalid preinstalled plugin catalog") from None
 
@@ -102,6 +106,7 @@ async def validate_config(body: ValidationInput, request: Request):
             validate_authoring_config,
             body.yaml,
             body.plugin_manifests,
+            instance_manifests=body.instance_manifests,
             home=instances.home,
             user_id=instances.user_id,
             env_file=instances.env_file,
@@ -115,10 +120,15 @@ class PluginValidationInput(BaseModel):
 
 
 @router.post("/validate-plugin")
-async def validate_plugin(body: PluginValidationInput):
+async def validate_plugin(body: PluginValidationInput, request: Request):
+    instances = get_instances(request.app)
     if (
         sum(len(value.encode("utf-8")) for value in body.files.values() if value is not None)
         > 32 * 1024 * 1024
     ):
         raise HTTPException(413, "Plugin validation text exceeds 32 MiB")
-    return success(await asyncio.to_thread(validate_plugin_package, body.files))
+    return success(
+        await asyncio.to_thread(
+            validate_plugin_package, body.files, home=instances.home, env_file=instances.env_file
+        )
+    )

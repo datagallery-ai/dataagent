@@ -28,7 +28,7 @@ nl2sql/                      插件根
 └── nl2sql/                  Python 包
     ├── graph.py             StateGraph 组装（节点链实例化、路由规则 → 普通边/条件边）
     ├── state.py             NL2SQLState（langgraph MessagesState 派生）+ Result
-    ├── config_manager.py    NL2SQLConfig（plugins.config.nl2sql 参数校验与点号路径读取）
+    ├── config_manager.py    NL2SQLConfig（nl2sql/.plugin.yaml params 参数校验与点号路径读取）
     ├── hooks.py             场景钩子位契约（点位常量、SchemaContext/HookContext）与 load_scenario 加载器
     ├── prompt_manager.py    PromptTemplate（包内相对路径解析）
     ├── errors.py / constants.py
@@ -44,7 +44,7 @@ nl2sql/                      插件根
 nl2sql 随 DataAgent 安装在 `dataagent/plugins/nl2sql/`。在配置中启用插件。
 
 1. Agent 配置 `plugins.enabled` 加入 `nl2sql`；
-2. 业务参数写入同一配置的 `plugins.config.nl2sql`（见下）；
+2. 业务参数写入插件自身 `.plugin.yaml` 的 `params`（见下）；
 3. 宿主代理通过 `task` 工具把数据问题委派给子代理 `nl2sql`，子代理
    返回一条 JSON `AIMessage`（`sql`、`confidence`、`columns`、`rows_preview`、
    `row_count`、`total_known`、`truncated`、`issues`、`error`，
@@ -64,22 +64,26 @@ dataagent:
 plugins:
   enabled:
   - nl2sql
-  config:
-    nl2sql:
-      model: primary
-      database:
-        db_id: mydb
-        dialect: sqlite
-        engine: sqlite
-        path: /data/app.db
 ```
 
-可复制的产品配置是 [examples/nl2sql-entry.yaml](../../../examples/nl2sql-entry.yaml)。这种模式下没有主代理可读 `prompts/routing.md` 或子代理描述，这些内容被忽略。`dataagent.hooks`、调用上限和 `workspaces` 留在配置里，不装进这张图。请用 `ainvoke` / `astream`；`run_task` 是 async，同步 `invoke` 可能失败。模型的 token 和推理按模型本身的流式设置发出，最终回复也在消息快照里。不要把 Deep Agents 根上的线程恢复到这张图。改 `entry` 要重启。
+`nl2sql/.plugin.yaml` — `params` fragment / 参数片段：
+
+```yaml
+params:
+  model: primary
+  database:
+    db_id: mydb
+    dialect: sqlite
+    engine: sqlite
+    path: /data/app.db
+```
+
+可复制的产品配置是 [examples/nl2sql-entry/config.yaml](../../../examples/nl2sql-entry/config.yaml)。这种模式下没有主代理可读 `prompts/routing.md` 或子代理描述，这些内容被忽略。`dataagent.hooks`、调用上限和 `workspaces` 留在配置里，不装进这张图。请用 `ainvoke` / `astream`；`run_task` 是 async，同步 `invoke` 可能失败。模型的 token 和推理按模型本身的流式设置发出，最终回复也在消息快照里。不要把 Deep Agents 根上的线程恢复到这张图。改 `entry` 要重启。
 
 | 旧版 | 现在 |
 | --- | --- |
 | `AGENT_CONFIG.type: "nl2sql"` | `dataagent.entry: "nl2sql"`，且 `plugins.enabled` 包含 `nl2sql` |
-| 独立 YAML 中的模型、库和节点参数 | 根级 `models`、`semantic`，以及 `plugins.config.nl2sql` |
+| 独立 YAML 中的模型、库和节点参数 | 根级 `models`、`semantic`，以及 `nl2sql/.plugin.yaml params` |
 | 主代理把问题派给 nl2sql | 入口图没有 Deep Agents 根；用户消息就是问题 |
 
 入口模式的其余限制见 [插件扩展 · 入口模式](../../../docs/zh/reference/2.2-Plugins.md#entry-mode)。
@@ -119,7 +123,7 @@ plugins:
 
 ## 配置
 
-插件参数写在宿主配置（如 schema_version 4 YAML）的 `plugins.config.nl2sql` 段。`model` 必须是同配置 `models` 里的别名。
+插件参数写在自身 `.plugin.yaml` 的 `params` 段。`model` 必须是主配置 `models` 中定义的别名。
 语义层服务在根级 `semantic` 段配置（由宿主创建客户端并注入，生命周期
 归宿主管理），不属于本插件参数：
 
@@ -138,15 +142,19 @@ semantic:
 plugins:
   enabled:
   - nl2sql
-  config:
-    nl2sql:
-      model: primary
-      model_call_budget: 64
-      database:
-        db_id: mydb
-        dialect: sqlite
-        engine: sqlite
-        path: /data/app.db
+```
+
+`nl2sql/.plugin.yaml` — `params` fragment / 参数片段：
+
+```yaml
+params:
+  model: primary
+  model_call_budget: 64
+  database:
+    db_id: mydb
+    dialect: sqlite
+    engine: sqlite
+    path: /data/app.db
 ```
 
 | 参数 | 说明 |
@@ -175,7 +183,7 @@ plugins:
 
 ### 选择工作流
 
-`plugins.config.nl2sql.nodes` 可显式选择以下链路。原六节点流程也支持截断为至少包含 Perceptor、Generator 的前缀。省略 `nodes` 时沿用原规则，根据已配置的节点段推断前缀；所有节点段均省略则运行完整六节点链。
+`nl2sql/.plugin.yaml params.nodes` 可显式选择以下链路。原六节点流程也支持截断为至少包含 Perceptor、Generator 的前缀。省略 `nodes` 时沿用原规则，根据已配置的节点段推断前缀；所有节点段均省略则运行完整六节点链。
 
 ```yaml
 # 原流程，保留原有的校验、执行和重试路由
@@ -183,7 +191,7 @@ nodes: [perceptor, generator, validator, reflector, executor, selector]
 ```
 
 ```yaml
-# BIRD 流程，以下字段均位于 plugins.config.nl2sql 下
+# BIRD 流程，以下字段均位于 nl2sql/.plugin.yaml params 下
 nodes: [perceptor, generator, bird-validator, selector]
 perceptor:
   schema_mode: bird
@@ -193,16 +201,16 @@ selector:
   shortcut: 1
 ```
 
-完整宿主配置见 [BIRD 工作流配置示例](../../../examples/nl2sql-bird-workflow.yaml)。`schema_mode: bird` 使用根级 `semantic` 客户端。启用 `icl` 策略时，Perceptor 按题召回一次 few-shot 示例，写入 `state["few_shot_examples"]`，供 Generator 的所有 ICL worker 共用。两条流程均可使用这些 Perceptor 和 Generator 配置。
+完整宿主配置见 [BIRD 工作流配置示例](../../../examples/nl2sql-bird-workflow/config.yaml)，业务参数见该场景的[插件清单](../../../examples/nl2sql-bird-workflow/plugins/nl2sql-bird/.plugin.yaml)。`schema_mode: bird` 使用根级 `semantic` 客户端。启用 `icl` 策略时，Perceptor 按题召回一次 few-shot 示例，写入 `state["few_shot_examples"]`，供 Generator 的所有 ICL worker 共用。两条流程均可使用这些 Perceptor 和 Generator 配置。
 
 #### 选择 BIRD checker 及执行顺序
 
-`nl2sql/nodes/checkers/` 下的 BIRD 校验实现使用 metavisor `BIRD_schema_link` 分支、提交 `6c0dcf4` 的八个 v2 checker。在 `plugins.config.nl2sql.bird-validator.checkers` 中按执行顺序列出要启用的 checker。省略此字段时，每条候选 SQL 默认只运行 `syntax → result`。可在列表中按需加入 `join`、`order_by_limit`、`time`、`select`、`max_min`、`order_by_null`。列表只接受这八个名称，每项最多出现一次；未知或重复名称会在加载配置时报错。
+`nl2sql/nodes/checkers/` 下的 BIRD 校验实现使用 metavisor `BIRD_schema_link` 分支、提交 `6c0dcf4` 的八个 v2 checker。在 `nl2sql/.plugin.yaml params.bird-validator.checkers` 中按执行顺序列出要启用的 checker。省略此字段时，每条候选 SQL 默认只运行 `syntax → result`。可在列表中按需加入 `join`、`order_by_limit`、`time`、`select`、`max_min`、`order_by_null`。列表只接受这八个名称，每项最多出现一次；未知或重复名称会在加载配置时报错。
 
 例如，下面的配置先修复语法，再让 `select` 先于 `join` 检查，最后检查执行结果。其余四项跳过。
 
 ```yaml
-# 位于 plugins.config.nl2sql 下
+# 位于 nl2sql/.plugin.yaml params 下
 bird-validator:
   checkers: [syntax, select, join, result]
 ```
@@ -217,7 +225,7 @@ BIRD 节点把每条最终 SQL 的完整执行结果交给原 Selector，同一�
 
 ### GaussVector 配置
 
-在 `plugins.config.nl2sql.database` 中分别指定 SQL 方言和执行引擎：
+在 `nl2sql/.plugin.yaml params.database` 中分别指定 SQL 方言和执行引擎：
 
 ```json
 {
@@ -241,7 +249,7 @@ BIRD 节点把每条最终 SQL 的完整执行结果交给原 Selector，同一�
 
 ### 通过 MCP 执行 SQL
 
-在 `plugins.config.nl2sql.database` 中设置 `engine: "mcp"`，连接参数直接放在
+在 `nl2sql/.plugin.yaml params.database` 中设置 `engine: "mcp"`，连接参数直接放在
 `database` 下，独立于[宿主工具的 `.mcp.yaml`](../../../docs/zh/administration/1.6-mcp-configuration.md)。例如：
 
 ```json
@@ -272,7 +280,7 @@ BIRD 节点把每条最终 SQL 的完整执行结果交给原 Selector，同一�
 ## 与旧版的差异
 
 - 接入方式：`nl2sql_run` 桥接工具 + 独立 YAML 配置，改为 compiled
-  SubAgent——宿主编译时调用图工厂，参数来自 `plugins.config.nl2sql`，
+  SubAgent——宿主编译时调用图工厂，参数来自 `nl2sql/.plugin.yaml params`，
   模型由宿主按别名解析注入（不再有插件内 `llm_manager`）。
 - 语义层客户端由宿主统一创建与关闭（根配置 `semantic`，经
   `services.semantic_client` 注入）。

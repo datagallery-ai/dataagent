@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 
 from pydantic import ValidationError
 
+from dataagent.bootstrap.config_files import ConfigurationFieldError, check_plugin_id, expand_env
 from dataagent.bootstrap.environment import load_env, selected_env_path
 from dataagent.bootstrap.instance_config import (
     InstanceConfigError,
@@ -32,7 +33,25 @@ def same_yaml_value(left, right):
     return left == right
 
 
-def authoring_catalog(home):
+def _structural_fields(raw, home, env, dotenv):
+    check_plugin_id(raw)
+    # Business parameters can reference secrets unavailable until the plugin is selected.
+    # Validate resource references with the deployment environment, never export its values.
+    return {
+        **expand_env(
+            {k: v for k, v in raw.items() if k != "params"},
+            env,
+            source=".plugin.yaml",
+            home=home,
+            dotenv=dotenv,
+        ),
+        **({"params": raw["params"]} if "params" in raw else {}),
+    }
+
+
+def authoring_catalog(home, *, env_file=None):
+    dotenv = selected_env_path(home, env_file)
+    env = load_env((dotenv,), env_file=env_file).values
     paths = RuntimePaths.resolve(home, ())
     roots = tuple(
         child
@@ -49,7 +68,7 @@ def authoring_catalog(home):
         try:
             manifest_text = contained_path(root, ".plugin.yaml").read_text(encoding="utf-8")
             raw = parse_yaml(manifest_text)
-            spec = PluginSpec.model_validate(raw)
+            spec = PluginSpec.model_validate(_structural_fields(raw, home, env, dotenv))
             if spec.id != root.name or sum(r.name == root.name for r in roots) != 1:
                 raise ValueError("Invalid plugin identity")
             # Discovery does not resolve dependencies of plugins the user has not selected.
@@ -99,9 +118,13 @@ def authoring_catalog(home):
     }
 
 
-def validate_authoring_config(yaml, plugin_manifests, *, home, user_id, env_file):
+def validate_authoring_config(
+    yaml, plugin_manifests, *, home, user_id, env_file, instance_manifests=None
+):
     try:
         config = parse_instance_config(yaml)
+        if instance_manifests:
+            config = config.bind_package(yaml, instance_manifests)
         runtime = config.prepare(
             config.agent_id or "validation-preview",
             host_home=home,
@@ -112,7 +135,7 @@ def validate_authoring_config(yaml, plugin_manifests, *, home, user_id, env_file
         # Preparation expands transitive dependencies into enabled. X may
         # submit workspace copies for plugins outside this Agent's package.
         enabled = runtime.settings.plugins.enabled
-        info = authoring_catalog(home)
+        info = authoring_catalog(home, env_file=env_file)
         declared = {p["id"]: p["files"][".plugin.yaml"] for p in info["plugins"]}
         for pid in enabled:
             if pid not in plugin_manifests:
@@ -144,9 +167,11 @@ def validate_authoring_config(yaml, plugin_manifests, *, home, user_id, env_file
         }
 
 
-def resolve_authoring_models(yaml, *, home, user_id, env_file):
+def resolve_authoring_models(yaml, *, home, user_id, env_file, instance_manifests=None):
     """Resolve public model labels without exposing credentials or endpoints."""
     config = parse_instance_config(yaml)
+    if instance_manifests:
+        config = config.bind_package(yaml, instance_manifests)
     environment = load_env((selected_env_path(home, env_file),), env_file=env_file).values
     agent = config.raw.get("dataagent", {})
     models = config.raw.get("models")
@@ -207,7 +232,7 @@ def _spec_errors(exc):
     ]
 
 
-def _validate_plugin_package(files):
+def _validate_plugin_package(files, home, env_file):
     declarations = [path for path in files if path == ".plugin.yaml"]
     if not declarations:
         raise ValidationError_(422, "插件包根目录必须包含 .plugin.yaml")
@@ -218,7 +243,10 @@ def _validate_plugin_package(files):
         raw = parse_yaml(files[".plugin.yaml"])
     except (ValueError, TypeError) as exc:
         raise ValidationError_(422, str(exc)) from None
-    identifier = raw.get("id")
+    dotenv = selected_env_path(home, env_file)
+    env = load_env((dotenv,), env_file=env_file).values
+    raw = _structural_fields(raw, home, env, dotenv)
+    identifier = raw["id"]
     if identifier in RESERVED_PLUGIN_IDS:
         raise ValidationError_(403, "插件 ID 为保留名: " + str(identifier))
     try:
@@ -232,9 +260,8 @@ def _validate_plugin_package(files):
             raise ValidationError_(422, f"缺少{label}: {target}")
         return target
 
-    for path in (spec.system_prompt_file, spec.defaults_file):
-        if path:
-            require(path, "插件文件")
+    if spec.system_prompt_file:
+        require(spec.system_prompt_file, "插件文件")
     for tool in spec.tools.values():
         require(tool.entrypoint.partition(":")[0], "工具入口")
     for path in spec.subagents:
@@ -264,17 +291,24 @@ def _validate_plugin_package(files):
                 raise ValidationError_(
                     422, f"Python 语法错误: {path}:{exc.lineno}: {exc.msg}"
                 ) from None
-    return {"id": spec.id, "tools": len(spec.tools), "skills": len(spec.skills)}
+    return {"id": identifier, "tools": len(spec.tools), "skills": len(spec.skills)}
 
 
-def validate_plugin_package(files):
+def validate_plugin_package(files, *, home, env_file=None):
     """Validate uploaded declarations and references without importing plugin code."""
     try:
         for path in files:
             _contained(path)
-        preview = _validate_plugin_package(files)
+        preview = _validate_plugin_package(files, home, env_file)
         return {"valid": True, "diagnostics": [], "preview": preview}
-    except (ValidationError_, ValueError, TypeError) as exc:
+    except ConfigurationFieldError as exc:
+        return {"valid": False, "diagnostics": [{"path": ".plugin.yaml", "message": str(exc)}]}
+    except (ValidationError_, ValueError, TypeError, OSError) as exc:
+        if "$env{" in (files.get(".plugin.yaml") or ""):
+            return {
+                "valid": False,
+                "diagnostics": [{"path": ".plugin.yaml", "message": "插件声明或环境变量无效"}],
+            }
         return {
             "valid": False,
             "diagnostics": getattr(exc, "diagnostics", [])

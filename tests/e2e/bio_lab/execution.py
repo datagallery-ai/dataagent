@@ -44,7 +44,7 @@ async def invoke_with_feedback(agent, query, thread_id, responses, transcript, *
         "messages": [
             (
                 "system",
-                "当需要向用户确认时，必须调用 `data-qa__request_human_feedback` 工具获取用户回复。仅在最终回答中提问无法完成确认。",
+                "当需要向用户确认时，必须调用 `data-qa-bio__request_human_feedback` 工具获取用户回复。仅在最终回答中提问无法完成确认。",
             ),
             ("user", query),
         ]

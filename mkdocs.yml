@@ -323,6 +323,7 @@ nav:
           - Sessions and outputs: en/administration/2.2-sessions-and-outputs.md
           - Session records and SQLite: en/administration/2.3-session-storage.md
           - Legacy migration: en/administration/2.4-main-legacy-migration.md
+          - Pkg configuration v5 migration: en/administration/2.5-pkg-northbound-migration.md
       - Troubleshooting and execution traces:
           - Troubleshooting: en/administration/3.1-troubleshooting.md
           - Logs and diagnostics: en/administration/3.2-logs.md

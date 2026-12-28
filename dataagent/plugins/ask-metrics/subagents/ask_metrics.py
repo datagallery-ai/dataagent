@@ -14,7 +14,7 @@
 
 The host compiles ``subagents/ask-metrics.yaml`` (``kind="compiled"``), calls
 ``build_subagent(params, services)`` with the Agent configuration's
-``plugins.config.ask-metrics`` mapping and host services
+``ask-metrics/.plugin.yaml params`` mapping and host services
 (``services.semantic_client`` is the host-owned semantic-service client), and
 passes the returned Runnable to the core as a native sub-agent, with a
 description supplement naming the bound database. The Runnable adapts the
@@ -128,7 +128,7 @@ def _error_reply(exc: Exception, question: str | None) -> dict[str, Any]:
 
 
 def build_subagent(params: dict[str, Any], services) -> dict[str, Any]:
-    """Build the ask-metrics sub-agent from ``plugins.config.ask-metrics`` parameters.
+    """Build the ask-metrics sub-agent from ``ask-metrics/.plugin.yaml params`` parameters.
 
     Returns the Runnable plus a description supplement naming the bound
     database, so the parent agent can answer "which database" without tools.

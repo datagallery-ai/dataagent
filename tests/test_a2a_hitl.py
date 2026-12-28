@@ -11,9 +11,11 @@ import pytest
 from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage
 from langgraph.types import Interrupt
+from plugin_fixtures import bind_test_plugins
 from test_a2a_server import client_for, message, rpc, stream_turn, task_of
 from test_api import client_for as rest_client_for
 
+from dataagent.bootstrap.startup import refresh_extensions
 from dataagent.server.a2a.agent_executor import HITLContextBuilder, _public_interrupt
 from dataagent.server.app import create_app
 
@@ -28,13 +30,17 @@ def test_a2a_does_not_publish_checkpoint_policy_plan():
 
 @pytest.fixture
 def feedback_runtime(runtime):
-    return replace(
-        runtime,
-        settings=runtime.settings.model_copy(
-            update={
-                "plugins": runtime.settings.plugins.model_copy(update={"enabled": ("data-qa",)}),
-            }
-        ),
+    return bind_test_plugins(
+        replace(
+            runtime,
+            settings=runtime.settings.model_copy(
+                update={
+                    "plugins": runtime.settings.plugins.model_copy(
+                        update={"enabled": ("data-qa",)}
+                    ),
+                }
+            ),
+        )
     )
 
 
@@ -284,6 +290,7 @@ async def test_a2a_policy_history_stays_redacted_in_rest(runtime, common_plugin,
 
     params = {"question": "Approve test-secret?", "options": ["Allow test-secret", "Cancel"]}
     enable_hitl(common_plugin, policies=[{"id": "review", "at": "before_model", "params": params}])
+    runtime = refresh_extensions(runtime)
     thread = "a2a-policy-history"
     model = ScriptedModel(responses=[AIMessage(content="done")])
     async with rest_client_for(runtime, model) as (client, app):
@@ -322,6 +329,7 @@ async def test_shared_hitl_feedback_resumes_through_its_original_entrypoint(runt
     from test_api_hitl import enable_hitl, pending_event
 
     enable_hitl(common_plugin)
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(
         responses=[
             call("request_human_feedback", {"question": "Which ID?"}, "a2a-ask"),

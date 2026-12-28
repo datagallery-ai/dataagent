@@ -146,6 +146,7 @@ def test_runtime_separates_settings_paths_extensions_and_report(tmp_path):
         "report",
         "model_environment",
         "model_name_sources",
+        "plugins",
         "a2a_auth_token",
         "plugin_entry",
         "refresh_registered",
@@ -209,7 +210,7 @@ def test_home_initialization_is_exclusive_and_non_overwriting(tmp_path):
     assert (home / ".env").read_text() == "USER_CONTENT=keep\n"
     (home / "config.yaml").unlink()
     initialize_home(home)
-    assert yaml.safe_load((home / "config.yaml").read_text())["schema_version"] == 4
+    assert yaml.safe_load((home / "config.yaml").read_text())["schema_version"] == 5
 
 
 def test_home_resolution_and_initialization_stay_separate(tmp_path):

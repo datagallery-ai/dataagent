@@ -12,6 +12,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.runtime import get_runtime
+from plugin_fixtures import prepare_plugin_runtime
 from test_output_directory import configured
 from test_traces import assert_collector_empty, attributes, root, spans, validate_file
 
@@ -257,7 +258,7 @@ async def test_shared_summary_history_uses_current_artifacts(runtime, tmp_path):
 async def test_shared_nl2sql_and_run_hooks_use_current_task(runtime, tmp_path, entry):
     from test_nl2sql_plugin import _PLUGIN_RESPONSES, _plugin_params, _sqlite_fixture
 
-    from dataagent import LaunchOptions, prepare_runtime
+    from dataagent import LaunchOptions
 
     db, schema = _sqlite_fixture(tmp_path)
     params = _plugin_params(db, schema)
@@ -276,11 +277,11 @@ async def test_shared_nl2sql_and_run_hooks_use_current_task(runtime, tmp_path, e
                     for name in ("primary", "sql")
                 },
                 "dataagent": {"entry": entry},
-                "plugins": {"enabled": ["nl2sql"], "config": {"nl2sql": params}},
+                "plugins": {"enabled": ["nl2sql"]},
             }
         )
     )
-    runtime = prepare_runtime(LaunchOptions(config=config))
+    runtime = prepare_plugin_runtime(LaunchOptions(config=config), plugin_params={"nl2sql": params})
     entered, counters = set(), {}
     ready = asyncio.Event()
 

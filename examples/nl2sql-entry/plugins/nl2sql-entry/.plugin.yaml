@@ -1,0 +1,13 @@
+schema_version: 3
+id: nl2sql-entry
+system_prompt_file: prompts/routing.md
+subagents:
+- subagents/nl2sql.yaml
+params:
+  model: primary
+  model_call_budget: 64
+  database:
+    db_id: mydb
+    dialect: sqlite
+    engine: sqlite
+    path: $env{NL2SQL_DATABASE_PATH}

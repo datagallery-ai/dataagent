@@ -1,7 +1,7 @@
 """Read, validate and merge configuration layers into effective Settings.
 
 The product file is Home `config.yaml`, or the explicit `--config` file when
-that flag is set. Plugin `plugins.config` is merged underneath the chosen file.
+that flag is set. Plugin manifests are loaded separately from product settings.
 Dictionaries merge by field; independent Hooks accumulate in layer order. Other
 lists and scalars replace earlier values. Defaults fill only missing fields.
 """
@@ -17,7 +17,7 @@ from typing import Annotated, Literal
 from pydantic import ValidationError, create_model
 
 from dataagent.bootstrap.paths import absolute, output_directory, read_home_template
-from dataagent.config.declarations import StrictModel, normalize_hooks
+from dataagent.config.declarations import NAME_PATTERN, StrictModel, normalize_hooks
 from dataagent.config.settings import (
     SECTION_MODELS,
     ModelSettings,
@@ -97,6 +97,13 @@ class ConfigurationFieldError(ValueError):
     def __init__(self, detail, location):
         super().__init__(detail)
         self.location = location
+
+
+def check_plugin_id(raw) -> None:
+    """The ID names a directory and must be stable before environment expansion."""
+    identifier = raw.get("id")
+    if not isinstance(identifier, str) or not re.fullmatch(NAME_PATTERN, identifier):
+        raise ConfigurationFieldError("插件 ID 必须是合法的固定名称，不能引用环境变量", "id")
 
 
 def validate_against(model, value, source):
@@ -219,12 +226,7 @@ def merge(layers: tuple[Layer, ...]) -> Settings:
                 if not isinstance(target.get(key), dict):
                     target[key] = {}
                 overlay(target.get(key), value, source, location)
-            elif location == ("dataagent", "hooks") or (
-                len(location) == 5
-                and location[:2] == ("plugins", "config")
-                and location[3] == "run_hooks"
-                and location[4] in {"before_run", "after_run"}
-            ):
+            elif location == ("dataagent", "hooks"):
                 # Each registration keeps its position; repeated events/functions are valid.
                 if not isinstance(value, (tuple, list)):
                     raise ValueError(f"{source.path}: {'.'.join(location)} must be a list")
@@ -234,7 +236,7 @@ def merge(layers: tuple[Layer, ...]) -> Settings:
                 target[key] = value
                 field_sources[location] = source
 
-    # Callers supply plugin defaults first, then the one selected product file.
+    # Merge only product configuration layers.
     for layer in layers:
         overlay(merged, layer.data, layer)
 
@@ -284,12 +286,14 @@ def _load_layer(
 
 def layer_from_mapping(scope, path, raw, *, env, home, dotenv, relative_output_root=False):
     """Validate and resolve an already parsed configuration against its trusted base."""
-    if scope == "plugin" and (
-        set(raw) - {"plugins"}
-        or not isinstance(raw.get("plugins", {}), dict)
-        or set(raw.get("plugins", {})) - {"config"}
-    ):
-        raise ValueError(f"{path}: plugin defaults may only contribute plugins.config")
+    if isinstance(raw.get("plugins"), dict) and "config" in raw["plugins"]:
+        raise ValueError(
+            f"{path}: plugins.config was removed; move each plugin's parameters to its .plugin.yaml params"
+        )
+    if raw.get("schema_version") == 4:
+        raise ValueError(
+            f"{path}: schema_version 4 is no longer supported; migrate plugins.config to .plugin.yaml and set schema_version: 5"
+        )
 
     data = {}
     for key, value in raw.items():

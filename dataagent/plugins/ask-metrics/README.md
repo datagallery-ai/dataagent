@@ -13,7 +13,7 @@
 SQL，把语义层的响应返回给主 Agent，由主 Agent 决定下一步。
 
 子代理以 `kind="compiled"` SubAgent 形式接入：宿主编译插件时调用工厂
-`subagents/ask_metrics.py:build_subagent`，注入 `plugins.config.ask-metrics` 参数和
+`subagents/ask_metrics.py:build_subagent`，注入 `ask-metrics/.plugin.yaml params` 参数和
 宿主持有的语义层客户端（根配置 `semantic` 段，经 `services.semantic_client` 注入）。
 数据库连接来自 Agent 配置。设计说明见 [docs/design.md](docs/design.md)。
 
@@ -38,7 +38,7 @@ ask-metrics/                   插件根
 │                              向描述追加已绑定数据库摘要（db_id/dialect/engine，不含连接参数）
 ├── docs/design.md             设计文档
 └── ask_metrics/               Python 包
-    ├── config.py              AskMetricsConfig（plugins.config.ask-metrics 参数校验）
+    ├── config.py              AskMetricsConfig（ask-metrics/.plugin.yaml params 参数校验）
     ├── dialects.py            方言映射，以及每种执行引擎能运行的方言
     ├── settings.py            分步工具共用的部分：从运行时读取插件参数和语义层客户端，
     │                          把异常转成 {error, source, component}
@@ -61,7 +61,7 @@ ask-metrics 随 DataAgent 安装在 `dataagent/plugins/ask-metrics/`。
 1. 在 Agent 配置中填写根级 `semantic` 段。宿主据此创建语义层客户端并注入插件；
    没有这一段时，启用 ask-metrics 会在装配时报配置错误。
 2. `plugins.enabled` 加入 `ask-metrics`。
-3. 业务参数写入同一配置的 `plugins.config.ask-metrics`（见下）。
+3. 业务参数写入本插件 `.plugin.yaml` 的顶层 `params`（见下）。
 4. 主代理通过 `task` 工具把一个完整的指标问题委派给子代理 `ask-metrics`，
    子代理返回一条 JSON `AIMessage`（见「回复」）。
 5. 子代理描述末尾带有已绑定数据库摘要（`db_id`、`dialect`、`engine`，不含连接参数）。
@@ -298,10 +298,11 @@ dataagent:
 
 ## 配置
 
-插件参数写在宿主配置（schema_version 4 YAML）的 `plugins.config.ask-metrics` 段。
+主配置使用 schema_version 5，只选择插件；业务参数写在 `ask-metrics/.plugin.yaml` 的顶层 `params`。
 语义层服务在根级 `semantic` 段配置，由宿主创建客户端并注入，不属于本插件参数：
 
 ```yaml
+schema_version: 5
 models:
   primary:
     provider: openai
@@ -315,16 +316,20 @@ semantic:
 plugins:
   enabled:
   - ask-metrics
-  config:
-    ask-metrics:
-      database:
-        db_id: mydb
-        dialect: sqlite
-        path: /data/app.db
-      business_context: 销量 = 已支付订单数
 ```
 
-可复制的产品配置是 [examples/ask-metrics.yaml](../../../examples/ask-metrics.yaml)。
+修改本插件现有清单的 `params`，保留其他声明：
+
+```yaml
+params:
+  database:
+    db_id: mydb
+    dialect: sqlite
+    path: /data/app.db
+  business_context: 销量 = 已支付订单数
+```
+
+可复制的产品配置是 [examples/ask-metrics.yaml](../../../examples/ask-metrics.yaml)。内置清单通过 `$env{ASK_METRICS_DATABASE_PATH}` 读取 SQLite 路径；其他数据库连接请直接修改该清单。
 
 | 参数 | 说明 |
 | --- | --- |
@@ -364,7 +369,7 @@ plugins:
 
 ### 通过 MCP 执行 SQL
 
-在 `plugins.config.ask-metrics.database` 中设置 `engine: "mcp"`，连接参数直接放在
+在 `ask-metrics/.plugin.yaml params.database` 中设置 `engine: "mcp"`，连接参数直接放在
 `database` 下，独立于[宿主工具的 `.mcp.yaml`](../../../docs/zh/administration/1.6-mcp-configuration.md)。
 `clickhouse`、`trino`、`starrocks` 没有直连引擎，只能这样执行：
 
@@ -391,24 +396,22 @@ plugins:
 
 ## Hook
 
-`plugins.config.ask-metrics.run_hooks` 的声明方式与 `nl2sql` 相同，见
+`ask-metrics/.plugin.yaml params.run_hooks` 的声明方式与 `nl2sql` 相同，见
 [编译工作流 Hook](../../../docs/zh/administration/1.5-extension-schema.md#compiled-workflow-hook)：
 
 ```yaml
-plugins:
-  config:
-    ask-metrics:
-      database:
-        dialect: sqlite
-        path: /data/app.db
-      run_hooks:
-        before_run:
-        - entrypoint: hooks/ask_metrics.py:rewrite_question
-        after_run:
-        - entrypoint: hooks/ask_metrics.py:annotate_reply
+params:
+  database:
+    dialect: sqlite
+    path: /data/app.db
+  run_hooks:
+    before_run:
+    - entrypoint: hooks/ask_metrics.py:rewrite_question
+    after_run:
+    - entrypoint: hooks/ask_metrics.py:annotate_reply
 ```
 
-上面的 `hooks/ask_metrics.py` 是自己的 Hook 文件，路径相对于声明它的插件根或用户配置
+上面的 `hooks/ask_metrics.py` 是自己的 Hook 文件，路径相对于本插件根
 目录；ask-metrics 不自带 Hook 文件。
 
 - `before_run` 接收 `{question, business_context}`，可以返回其中一个或两个字段的新值，

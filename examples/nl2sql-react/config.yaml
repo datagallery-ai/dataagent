@@ -1,0 +1,21 @@
+schema_version: 5
+dataagent:
+  model: primary
+  limits:
+    model_calls_per_agent: 32
+    tool_calls_per_agent: 64
+models:
+  primary:
+    provider: openai
+    name: $env{LLM_MODEL}
+    base_url: $env{LLM_BASE_URL}
+    api_key: $env{LLM_API_KEY}
+    temperature: 0
+    max_retries: 2
+plugins:
+  enabled:
+  - nl2sql-react-example
+  paths:
+  - plugins/nl2sql-react-example
+server:
+  run_timeout_seconds: 1800

@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from plugin_fixtures import prepare_plugin_runtime
 
 from dataagent.assembly.context import AgentContext
 from dataagent.extensions.loading import PythonLoader
@@ -345,6 +346,7 @@ def test_session_context_copies_share_clients_but_not_plugin_state(tmp_path):
             ),
         ),
         extensions=SimpleNamespace(plugin_roots=()),
+        selected_plugins=lambda: [],
     )
     first = AgentContext(
         runtime, session=SimpleNamespace(root=tmp_path / "a", outputs=tmp_path / "oa")
@@ -369,7 +371,7 @@ async def test_native_graph_runs_hooks_across_two_turns_without_todos(
     from langgraph.checkpoint.memory import InMemorySaver
 
     from dataagent.assembly.graph import build_graph
-    from dataagent.bootstrap import LaunchOptions, prepare_runtime
+    from dataagent.bootstrap import LaunchOptions
 
     config = tmp_path / "config.yaml"
     config.write_text(
@@ -382,19 +384,19 @@ async def test_native_graph_runs_hooks_across_two_turns_without_todos(
                         "api_key": "unused",
                     }
                 },
-                "plugins": {
-                    "enabled": ["de-agent"],
-                    "config": {
-                        "de-agent": {
-                            "data_task_ir": {"enabled": True},
-                            "dataops": {"enabled": False},
-                        }
-                    },
-                },
+                "plugins": {"enabled": ["de-agent"]},
             }
         )
     )
-    runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=config))
+    runtime = prepare_plugin_runtime(
+        LaunchOptions(cwd=tmp_path, config=config),
+        plugin_params={
+            "de-agent": {
+                "data_task_ir": {"enabled": True},
+                "dataops": {"enabled": False},
+            }
+        },
+    )
     model = ScriptedModel(
         responses=[
             call("de-agent__read_ir", {}),
@@ -405,6 +407,13 @@ async def test_native_graph_runs_hooks_across_two_turns_without_todos(
     )
     paths, _ = runtime.paths.open_session("ir-graph", create=True)
     context = AgentContext(runtime, model=model, session=paths)
+    # The SQL plan tests import the repository plugin's utils package at collection.
+    # This graph must import the independent copy beside its fixture manifest.
+    for name, module in tuple(sys.modules.items()):
+        if name == "utils" or name.startswith("utils."):
+            origin = getattr(module, "__file__", None)
+            if origin and Path(origin).resolve().is_relative_to(PLUGIN):
+                monkeypatch.delitem(sys.modules, name)
     before_modules = set(sys.modules)
     graph = build_graph(
         runtime, model=model, context=context, session=paths, checkpointer=InMemorySaver()
@@ -413,7 +422,8 @@ async def test_native_graph_runs_hooks_across_two_turns_without_todos(
     cores = [
         module
         for module in loaded
-        if Path(getattr(module, "__file__", "") or "") == PLUGIN / "utils/data_task_ir/core.py"
+        if Path(getattr(module, "__file__", "") or "")
+        == runtime.paths.builtin_plugins / "de-agent/utils/data_task_ir/core.py"
     ]
     assert cores
     fill = AsyncMock(

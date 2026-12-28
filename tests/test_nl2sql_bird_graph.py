@@ -8,12 +8,21 @@ import pytest
 import yaml
 from conftest import ScriptedModel
 from langchain_core.messages import AIMessage, HumanMessage
+from plugin_fixtures import prepare_plugin_runtime
 from test_nl2sql_plugin import _compile, _plugin_params, _sqlite_fixture
 
-from dataagent.bootstrap import LaunchOptions, prepare_runtime
+from dataagent.bootstrap import LaunchOptions
 from dataagent.client import create_agent
 
 NODES = ["perceptor", "generator", "bird-validator", "selector"]
+
+
+def test_bird_config_checker_names_match_implemented_registry():
+    from nl2sql.constants import BIRD_AVAILABLE_CHECKERS, BIRD_DEFAULT_CHECKERS
+    from nl2sql.nodes.checkers.checkers import AVAILABLE_CHECKERS, DEFAULT_CHECKERS
+
+    assert BIRD_AVAILABLE_CHECKERS == AVAILABLE_CHECKERS
+    assert BIRD_DEFAULT_CHECKERS == DEFAULT_CHECKERS
 
 
 def bird_config(db, schema):
@@ -25,7 +34,7 @@ def bird_config(db, schema):
 
 def bird_runtime(tmp_path, params):
     settings = {
-        "schema_version": 4,
+        "schema_version": 5,
         "models": {
             "primary": {
                 "name": "test-model",
@@ -34,11 +43,13 @@ def bird_runtime(tmp_path, params):
             }
         },
         "dataagent": {"entry": "nl2sql"},
-        "plugins": {"enabled": ["nl2sql"], "config": {"nl2sql": params}},
+        "plugins": {"enabled": ["nl2sql"]},
     }
     config_path = tmp_path / "config.yaml"
     config_path.write_text(yaml.safe_dump(settings))
-    return prepare_runtime(LaunchOptions(cwd=tmp_path, config=config_path))
+    return prepare_plugin_runtime(
+        LaunchOptions(cwd=tmp_path, config=config_path), plugin_params={"nl2sql": params}
+    )
 
 
 @pytest.mark.parametrize(

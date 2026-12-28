@@ -11,7 +11,6 @@ from langchain_core.tools import ToolException
 
 from dataagent import AgentContext, LaunchOptions, prepare_runtime
 from dataagent.extensions.compiler import compile_extensions
-from dataagent.extensions.loading import select_plugins
 from dataagent.semantic_client import SemanticServiceClient
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,13 +34,11 @@ def semantic_example(tmp_path, monkeypatch):
     runtime = prepare_runtime(
         LaunchOptions(
             cwd=ROOT,
-            config=ROOT / "examples/semantic-service.yaml",
+            config=ROOT / "examples/semantic-service/config.yaml",
             env_file=env_file,
         )
     )
-    compiled = compile_extensions(
-        select_plugins(runtime.settings.plugins, runtime.extensions.plugin_roots)
-    )
+    compiled = compile_extensions(runtime.selected_plugins())
     tools = {tool.name.removeprefix(PREFIX): tool for tool in compiled["tools"]}
     return runtime, tools
 
@@ -53,7 +50,7 @@ def tool_runtime(runtime, client):
 def test_semantic_example_loads_only_its_read_only_tools(semantic_example):
     runtime, tools = semantic_example
     assert runtime.settings.plugins.enabled == ("semantic-service",)
-    assert runtime.settings.plugins.config["semantic-service"]["database"] == "demo_db"
+    assert runtime.plugin_params()["semantic-service"]["database"] == "demo_db"
     assert runtime.settings.semantic.base_url == "https://semantic.invalid"
     assert set(tools) == {
         "list_semantic_layer_tables",
@@ -198,10 +195,10 @@ async def test_semantic_example_rejects_invalid_paging_before_request(
 @pytest.mark.asyncio
 async def test_semantic_example_rejects_blank_database_before_request(semantic_example):
     runtime, tools = semantic_example
-    plugins = runtime.settings.plugins.model_copy(
-        update={"config": {"semantic-service": {"database": "  "}}}
+    root, spec = runtime.selected_plugins()[0]
+    invalid = replace(
+        runtime, plugins=((root, spec.model_copy(update={"params": {"database": "  "}})),)
     )
-    invalid = replace(runtime, settings=runtime.settings.model_copy(update={"plugins": plugins}))
     requests = []
 
     def respond(request):

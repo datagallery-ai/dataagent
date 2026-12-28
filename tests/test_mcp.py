@@ -500,3 +500,43 @@ def test_missing_mcp_tools_error_names_the_called_entry(tmp_path, entry):
     factory = dataagent.create_agent if entry == "create_agent" else dataagent.lowlevel.build_graph
     with pytest.raises(ValueError, match=f"pass mcp_tools to {entry}"):
         factory(runtime, model=ScriptedModel(responses=[]))
+
+
+async def test_mcp_reuses_environment_expanded_plugin_snapshot_until_refresh(tmp_path, monkeypatch):
+    from langchain_mcp_adapters.client import MultiServerMCPClient
+
+    from dataagent.bootstrap.startup import refresh_extensions
+
+    home = tmp_path / "home"
+    plugin = home / "plugins/analytics"
+    manifest = plugin / ".plugin.yaml"
+    config(manifest, {"id": "analytics", "requires": ["$env{PLUGIN_DEPENDENCY}"]})
+    for name in ("dep-one", "dep-two"):
+        config(home / "plugins" / name / ".plugin.yaml", {"id": name})
+        config(home / "plugins" / name / ".mcp.yaml", {"mcpServers": {"calc": stdio()}})
+    explicit = config(tmp_path / "config.yaml", {**MODEL, "plugins": {"enabled": ["analytics"]}})
+    monkeypatch.setenv("PLUGIN_DEPENDENCY", "dep-one")
+    runtime = prepare(tmp_path, config=explicit)
+    connected = []
+
+    async def discover(client, *, server_name):
+        connected.append(server_name)
+        return []
+
+    monkeypatch.setattr(MultiServerMCPClient, "get_tools", discover)
+    # Neither changed environment nor an invalid on-disk manifest may affect this runtime.
+    monkeypatch.setenv("PLUGIN_DEPENDENCY", "dep-two")
+    config(manifest, {"id": "analytics", "requires": ["missing"]})
+    await load_mcp_tools(runtime)
+    assert connected == ["mcp__dep-one__calc"]
+    assert [spec.id for _, spec in runtime.selected_plugins()] == ["dep-one", "analytics"]
+    with pytest.raises(ValueError, match="not found"):
+        refresh_extensions(runtime)
+    assert connected == ["mcp__dep-one__calc"]  # Validation precedes external connections.
+    config(manifest, {"id": "analytics", "requires": ["$env{PLUGIN_DEPENDENCY}"]})
+    fresh = refresh_extensions(runtime)
+    await load_mcp_tools(fresh)
+    assert connected == ["mcp__dep-one__calc", "mcp__dep-two__calc"]
+    assert [spec.id for _, spec in fresh.selected_plugins()] == ["dep-two", "analytics"]
+    await load_mcp_tools(runtime)
+    assert connected[-1] == "mcp__dep-one__calc"

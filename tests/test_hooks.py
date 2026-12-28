@@ -8,6 +8,7 @@ import pytest
 from conftest import RecordingCallback, ScriptedModel, call
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from plugin_fixtures import bind_test_plugins
 
 from dataagent.assembly.graph import build_graph
 
@@ -61,15 +62,17 @@ def configured_hooks(runtime, tmp_path, *, child=None, events=EVENTS):
         )
         spec["subagents"] = ["child.yaml"]
     (root / ".plugin.yaml").write_text(json.dumps(spec))
-    runtime = replace(
-        runtime,
-        settings=runtime.settings.model_copy(
-            update={
-                "plugins": runtime.settings.plugins.model_copy(
-                    update={"enabled": ["common", "trace"], "paths": [root]}
-                ),
-            }
-        ),
+    runtime = bind_test_plugins(
+        replace(
+            runtime,
+            settings=runtime.settings.model_copy(
+                update={
+                    "plugins": runtime.settings.plugins.model_copy(
+                        update={"enabled": ["common", "trace"], "paths": [root]}
+                    ),
+                }
+            ),
+        )
     )
     return runtime, output
 

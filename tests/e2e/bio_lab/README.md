@@ -3,22 +3,39 @@
 评测入口通过原有 SDK 与插件加载机制使用 `nl2sql` 子 Agent 和 `data-qa` 插件，不新增工具注册机制。
 评测启用 `data-qa` 后，框架会把插件的 `prompts/routing.md` 加入主 Agent 的系统提示词。评测入口只提交用户问题并处理反馈。
 
-评测生成的 `config.yaml` 包含以下插件配置（完整配置还包含模型和 NL2SQL 数据库参数）：
+每题生成完整、独立的插件副本；`config.yaml` 只启用插件并指定发现路径，不覆盖插件参数（模型连接仍在主配置中）：
 
 ```yaml
 plugins:
   enabled:
-  - nl2sql
-  - data-qa
-  config:
-    data-qa:
-      database: bio_lab
+  - nl2sql-bio                  # 该题的 SQL 工作流副本
+  - data-qa-bio                 # 该题的问数插件副本
+  paths:
+  - /absolute/case/plugins/nl2sql-bio
+  - /absolute/case/plugins/data-qa-bio
 ```
 
-工具名称为 `data-qa__get_ontology_description_tool` 和 `data-qa__request_human_feedback`，由 `.plugin.yaml` 声明并通过框架自动加前缀。数据库名来自插件配置，不暴露为模型参数。
+`plugins/data-qa-bio/.plugin.yaml` 包含以下声明：
+
+```yaml
+schema_version: 3
+id: data-qa-bio
+system_prompt_file: prompts/routing.md
+tools:
+  get_ontology_description_tool:
+    entrypoint: tools/ontology.py:get_ontology_description_tool
+  request_human_feedback:
+    entrypoint: tools/feedback.py:request_human_feedback
+params:
+  database: bio_lab             # 本插件自己拥有的数据库参数
+```
+
+SQL 工作流的模型别名、SQLite 路径、节点选项和规则路径在该题的 `plugins/nl2sql-bio/.plugin.yaml` 的 `params` 中。插件实现由 `examples/copy_plugin.py` 复制，固定的工具名和配置访问引用随副本 ID 更新；已编译 SQL 子 Agent 仍叫 `nl2sql`。
+
+工具名称为 `data-qa-bio__get_ontology_description_tool` 和 `data-qa-bio__request_human_feedback`，由 `.plugin.yaml` 声明并通过框架自动加前缀。数据库名来自插件配置，不暴露为模型参数。
 反馈工具通过 `interrupt` 暂停，宿主须提供 checkpointer 并用同一 thread_id 恢复；评测已处理。
 题目、反馈队列和 system prompt 注入方式保持不变；证据判分已修正：只读 TC 仍回放 SQL，TC-W 使用查询执行时的工具结果，避免后续合法写入改变历史查询的行数。
-TC20 按 schema 证据核验：要求实际成功的 ontology 调用及非空表列信息，再检查原有答案规则，不强制执行 SQL；反馈报告记录带 `data-qa__` 前缀的实际调用。
+TC20 按 schema 证据核验：要求实际成功的 ontology 调用及非空表列信息，再检查原有答案规则，不强制执行 SQL；反馈报告记录带 `data-qa-bio__` 前缀的实际调用。
 
 ## 运行
 

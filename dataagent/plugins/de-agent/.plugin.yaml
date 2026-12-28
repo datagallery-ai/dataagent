@@ -4,7 +4,6 @@ state:
   schema: state.py:DeAgentState
 requires:
 - nl2sql
-defaults_file: config.yaml
 system_prompt_file: prompts/agent.md
 skills:
 - skills
@@ -46,6 +45,8 @@ tools:
     entrypoint: tools/sql_checkers.py:check_and_repair_sql
 hooks:
   after_tool:
+  - entrypoint: hooks/nl2sql.py:after_task
+    matcher: task
   - entrypoint: hooks/word_roots.py:check_word_roots
     matcher: write_file
   - entrypoint: hooks/word_roots.py:check_word_roots
@@ -67,14 +68,16 @@ hooks:
   - entrypoint: hooks/ir.py:record_ir_diagnostics
     matcher: de-agent__read_ir
   before_tool:
+  - entrypoint: hooks/ir.py:ensure_ir_ready
+    matcher: task
+  - entrypoint: hooks/nl2sql.py:before_task
+    matcher: task
   - entrypoint: hooks/history_sql.py:prepare_search
     matcher: task
   - entrypoint: hooks/metadata.py:prepare_recall
     matcher: task
   - entrypoint: hooks/files.py:guard_insert
     matcher: write_file
-  - entrypoint: hooks/ir.py:ensure_ir_ready
-    matcher: task
   - entrypoint: hooks/ir.py:ensure_ir_ready
     matcher: de-agent__read_ir
   - entrypoint: hooks/ir.py:ensure_ir_ready
@@ -134,6 +137,8 @@ hitl:
     params:
       conditions: []
 params:
+  model: primary
+  allowed_databases: []
   word_roots:
     english_name_column: 词根英文名
     abbreviation_column: 词根简称

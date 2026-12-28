@@ -12,7 +12,7 @@ from dataagent.bootstrap.manifest_prompt import ManifestResourceError, load_mani
 from dataagent.bootstrap.runtime import PluginEntry, PreparedRuntime
 from dataagent.bootstrap.startup import SandboxPolicyError, _prepare_layers
 from dataagent.config.declarations import NAME_PATTERN, OPAQUE_ID_PATTERN
-from dataagent.config.plugins import contained_path, load_declared_subagents, resolve_plugins
+from dataagent.config.plugins import contained_path, load_declared_subagents
 from dataagent.config.strict_yaml import parse_yaml
 
 # Only preinstalled plugin roots inside immutable build packages launched by
@@ -40,6 +40,50 @@ class InstanceConfig:
     agent_id: str | None
     digest: str | None
     raw: dict = field(repr=False)
+    manifests: dict[str, str] = field(default_factory=dict, repr=False)
+    package: bytes | None = field(default=None, repr=False)
+
+    def bind_package(self, text, manifests):
+        """Bind a separate, immutable set of instance manifests to this source identity."""
+        if (
+            not isinstance(manifests, dict)
+            or len(manifests) > 128
+            or any(not isinstance(k, str) or not isinstance(v, str) for k, v in manifests.items())
+        ):
+            raise InstanceConfigError("Invalid instance manifests")
+        package = json.dumps(
+            {"yaml": text, "instance_manifests": manifests}, sort_keys=True
+        ).encode()
+        digest = hashlib.sha256(self.digest.encode() + b"\0" + package).hexdigest()
+        return replace(self, digest=digest, manifests=manifests, package=package)
+
+    def restore_package(self, body, expected_digest):
+        if hashlib.sha256(self.digest.encode() + b"\0" + body).hexdigest() != expected_digest:
+            raise InstanceConfigError("Saved instance package identity mismatch")
+        try:
+            data = json.loads(body)
+            if parse_instance_config(data["yaml"]).digest != self.digest:
+                raise InstanceConfigError("Saved configuration does not match registration")
+            return self.bind_package(data["yaml"], data["instance_manifests"])
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise InstanceConfigError("Saved instance package is invalid") from None
+
+    def _manifest(self, pid, original):
+        if pid not in self.manifests:
+            return original
+        submitted = parse_yaml(self.manifests[pid])
+
+        def structure(raw):
+            result = dict(raw)
+            params = result.pop("params", {})
+            if not isinstance(params, dict):
+                raise InstanceConfigError("Invalid plugin parameters")
+            # No registration may supply executable hooks or change installed declarations.
+            return json.dumps([result, params.get("run_hooks")], sort_keys=True)
+
+        if structure(original) != structure(submitted):
+            raise InstanceConfigError("Instance manifest differs from the installed plugin")
+        return submitted
 
     def prepare(
         self, agent_id: str, *, host_home: Path, user_id: str, env_file: Path | None = None
@@ -51,6 +95,8 @@ class InstanceConfig:
             user_id,
             env_file,
             named=self.agent_id is not None,
+            manifest_transform=self._manifest if self.manifests else None,
+            required_manifests=self.manifests.keys(),
         )
 
 
@@ -60,6 +106,15 @@ def parse_instance_config(text: str) -> InstanceConfig:
     except ValueError as error:
         # strict_yaml emits fixed categories and line/column, never source snippets.
         raise InstanceConfigError(str(error)) from None
+    if document.get("schema_version") == 4:
+        raise InstanceConfigError(
+            "schema_version 4 is no longer supported; migrate plugin parameters to .plugin.yaml "
+            "and set schema_version: 5"
+        )
+    if isinstance(document.get("plugins"), dict) and "config" in document["plugins"]:
+        raise InstanceConfigError(
+            "plugins.config was removed; move each plugin's parameters to its .plugin.yaml params"
+        )
     if "agentId" not in document:
         canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
         return InstanceConfig(None, hashlib.sha256(canonical.encode()).hexdigest(), document)
@@ -101,13 +156,6 @@ def _registration_values(raw):
                 raise InstanceConfigError(
                     "plugins.paths must reference preinstalled plugins in the Runtime Home or a build package"
                 )
-        params = plugins.get("config")
-        if isinstance(params, dict) and any(
-            isinstance(value, dict) and "run_hooks" in value for value in params.values()
-        ):
-            raise InstanceConfigError(
-                "plugins.config run_hooks must be supplied by a preinstalled plugin"
-            )
     return raw
 
 
@@ -135,7 +183,9 @@ def _select_package_entry(selected, owner: str) -> PluginEntry:
     )
 
 
-def _prepare_registered(raw, agent_id, home, user_id, env_file, *, named):
+def _prepare_registered(
+    raw, agent_id, home, user_id, env_file, *, named, manifest_transform=None, required_manifests=()
+):
     home = home.resolve()
     source = home / "registration.yaml"
     dotenv = selected_env_path(home, env_file)
@@ -165,8 +215,19 @@ def _prepare_registered(raw, agent_id, home, user_id, env_file, *, named):
             ):
                 raise InstanceConfigError("dataagent.entry must name an explicitly enabled plugin")
             runtime, selected = _prepare_layers(
-                home, user_id, None, (layer,), environment, dotenv, env_file, None, registered=True
+                home,
+                user_id,
+                None,
+                (layer,),
+                environment,
+                dotenv,
+                env_file,
+                None,
+                registered=True,
+                manifest_transform=manifest_transform,
             )
+            if set(required_manifests).difference(spec.id for _, spec in selected):
+                raise InstanceConfigError("Instance manifests must belong to selected plugins")
             if not named and owner is not None:
                 entry = _select_package_entry(selected, owner)
                 runtime = replace(runtime, plugin_entry=entry)
@@ -192,11 +253,7 @@ def _prepare_registered(raw, agent_id, home, user_id, env_file, *, named):
 def check_static_agent_configuration(runtime, *, plugins=None, subagents=None):
     """Shared registration/preflight checks; never import plugin code or open a model."""
     try:
-        selected = (
-            resolve_plugins(runtime.settings.plugins, runtime.extensions.plugin_roots)
-            if plugins is None
-            else plugins
-        )
+        selected = runtime.selected_plugins() if plugins is None else plugins
         children = (
             [
                 (root, spec.id, child)

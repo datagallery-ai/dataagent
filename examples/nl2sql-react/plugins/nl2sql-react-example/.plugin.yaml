@@ -1,0 +1,62 @@
+schema_version: 3
+id: nl2sql-react-example
+subagents:
+- subagents/react.yaml
+tools:
+  review_query:
+    entrypoint: nl2sql_react/tools/review.py:review_query
+    scope: subagents
+  update_query_state:
+    entrypoint: nl2sql_react/tools/control.py:update_query_state
+    scope: subagents
+  finish_query:
+    entrypoint: nl2sql_react/tools/control.py:finish_query
+    scope: subagents
+  search_objects:
+    entrypoint: nl2sql_react/tools/database.py:search_objects
+    scope: subagents
+  execute_sql:
+    entrypoint: nl2sql_react/tools/database.py:execute_sql
+    scope: subagents
+  db_explore:
+    entrypoint: nl2sql_react/tools/database.py:db_explore
+    scope: subagents
+  select_result:
+    entrypoint: nl2sql_react/hooks/parent.py:select_result
+hooks:
+  after_tool:
+  - matcher: task
+    entrypoint: nl2sql_react/hooks/parent.py:after_tool
+  before_tool:
+  - entrypoint: nl2sql_react/hooks/parent.py:before_tool
+  after_agent:
+  - entrypoint: nl2sql_react/hooks/parent.py:after_agent
+  before_agent:
+  - entrypoint: nl2sql_react/tools/database.py:validate_config
+system_prompt_file: prompts/routing.md
+params:
+  max_rows: 1000
+  query_timeout_seconds: 30
+  control:
+    ambiguity: clarify
+    max_probes_per_issue: 4
+    max_total_probes: 8
+    max_issues: 6
+    max_contract_revisions: 1
+    max_answer_attempts: 3
+  dbexplore:
+    max_steps: 8
+    max_tool_calls: 24
+    max_parallel_tools: 8
+    prefetch_schema: true
+    max_tables: 8
+    max_rows: 20
+    max_context_chars: 48000
+    timeout_seconds: 90
+    query_timeout_seconds: 5
+  database:
+    engine: sqlite
+    dialect: sqlite
+    db_id: $env{BIRD_DB_ID}
+    description: BIRD SQLite database
+    path: $env{NL2SQL_DATABASE_PATH}

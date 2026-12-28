@@ -387,3 +387,69 @@ def test_compiled_factory_receives_the_session_output_directory(tmp_path, output
     expected = None if outputs_dir is None else tmp_path / outputs_dir
     child = compile_factory(tmp_path, "outputs", outputs_dir=expected)
     assert child["description"] == f"Declared.\nWrites to {expected}."
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_task_input_stays_with_its_call_and_never_returns_to_parent(tmp_path, asynchronous):
+    # A before_tool hook prepares evidence. A later hook may reroute the call.
+    (tmp_path / "worker.py").write_text(
+        """from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
+from dataagent import SubagentServices
+
+def prepare(request, *, params):
+    call = request.tool_call
+    if call["id"] == "plain":
+        return
+    if call["id"] == "stale":
+        request = request.override(tool_call={**call, "id": "previous"})
+    staged = SubagentServices.with_task_input(request, {"evidence": call["id"]})
+    return staged.override(tool_call=call)
+
+def reroute(request, *, params):
+    call = request.tool_call
+    if call["id"] == "reroute":
+        args = {**call["args"], "subagent_type": "other"}
+        return request.override(tool_call={**call, "args": args})
+
+def check_reply(request, result, *, params):
+    assert "__dataagent_task_input" not in result.update
+
+def build(params, services):
+    def run(state):
+        # Even an echo of the full child state must not return private inputs.
+        data = services.read_task_input(state, "worker")
+        return {**state, "messages": [AIMessage(content=data.get("evidence", "none"))]}
+    return RunnableLambda(run)
+"""
+    )
+    for name in ("worker", "other"):
+        (tmp_path / f"{name}.yaml").write_text(
+            f"kind: compiled\nname: {name}\ndescription: Test\nentrypoint: worker.py:build\n"
+        )
+    spec = PluginSpec.model_validate(
+        {
+            "id": "workflows",
+            "subagents": ["worker.yaml", "other.yaml"],
+            "hooks": {
+                "before_tool": [
+                    {"entrypoint": f"worker.py:{fn}", "matcher": "task"}
+                    for fn in ("prepare", "reroute")
+                ],
+                "after_tool": [{"entrypoint": "worker.py:check_reply", "matcher": "task"}],
+            },
+        }
+    )
+    args = {"subagent_type": "worker", "description": "same question"}
+    expected = {"a": "a", "b": "b", "stale": "none", "reroute": "none", "plain": "none"}
+    calls = [call("task", args, key).tool_calls[0] for key in expected]
+    model = ScriptedModel(
+        responses=[AIMessage(content="", tool_calls=calls), AIMessage(content="done")]
+    )
+    graph = create_deep_agent(
+        model=model, backend=StateBackend(), **compile_extensions([(tmp_path, spec)])
+    )
+    inputs = {"messages": [HumanMessage(content="Delegate")]}
+    result = await graph.ainvoke(inputs) if asynchronous else graph.invoke(inputs)
+    replies = [message for message in result["messages"] if message.type == "tool"]
+    assert {reply.tool_call_id: reply.content for reply in replies} == expected

@@ -45,7 +45,7 @@ class BaseNL2SQLNode:
 
         Args:
             name: Node name for prompts and routing.
-            config: Validated plugin parameters (``plugins.config.nl2sql``).
+            config: Validated plugin parameters (``nl2sql/.plugin.yaml params``).
             **kwargs: Remaining node-specific options (exposed as ``self.config``).
         """
         self.name = name

@@ -16,7 +16,7 @@ Self-contained implementation of the ask-metrics plugin, which is a compiled
 sub-agent plus three step-by-step tools:
 
 - parameters: :mod:`ask_metrics.config` (the Agent configuration's
-  ``plugins.config.ask-metrics`` section) and the dialects it accepts
+  ``ask-metrics/.plugin.yaml params`` section) and the dialects it accepts
   (:mod:`ask_metrics.dialects`)
 - semantic layer: :mod:`ask_metrics.retrieve` (``POST metrics/query/retrieve``)
 - bind parameters: :mod:`ask_metrics.bind`

@@ -1,4 +1,4 @@
-schema_version: 4
+schema_version: 5
 dataagent:
   model: primary
   limits:
@@ -45,7 +45,6 @@ plugins:
   enabled:
   - common
   paths: []
-  config: {}
 semantic: null
 a2a:
   card:

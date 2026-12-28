@@ -16,7 +16,7 @@ Self-contained NL2SQL workflow with all ``dataagent`` core dependencies
 replaced by plugin-local modules:
 
 - parameters: :mod:`nl2sql.config_manager` (the Agent configuration's
-  ``plugins.config.nl2sql`` JSON section)
+  ``nl2sql/.plugin.yaml params`` JSON section)
 - workflow: langgraph-native :mod:`nl2sql.graph` over
   :class:`~nl2sql.nodes.BaseNL2SQLNode` objects, with the chat model and
   semantic client injected by the compiled-subagent factory

@@ -8,6 +8,7 @@ from conftest import RecordingCallback, ScriptedModel, call
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
+from plugin_fixtures import bind_test_plugins
 
 from dataagent.assembly.context import AgentContext
 from dataagent.assembly.graph import build_graph
@@ -547,18 +548,20 @@ async def test_compiled_hook_exceptions_propagate_without_swallowing_or_retry(
             }
         )
     )
-    runtime = replace(
-        runtime,
-        settings=runtime.settings.model_copy(
-            update={
-                "plugins": runtime.settings.plugins.model_copy(
-                    update={
-                        "enabled": ["common", "policy"],
-                        "paths": [root],
-                    }
-                )
-            }
-        ),
+    runtime = bind_test_plugins(
+        replace(
+            runtime,
+            settings=runtime.settings.model_copy(
+                update={
+                    "plugins": runtime.settings.plugins.model_copy(
+                        update={
+                            "enabled": ["common", "policy"],
+                            "paths": [root],
+                        }
+                    )
+                }
+            ),
+        )
     )
     hooks = RecordingCallback()
     model = ScriptedModel(
@@ -688,11 +691,15 @@ def _select_home(runtime, tmp_path, body):
 def _runtime_with_entry(runtime, tmp_path, entry):
     _write_direct_plugin(tmp_path / "home" / "plugins" / "direct")
     evidence = tmp_path / "evidence.json"
+    manifest = tmp_path / "home/plugins/direct/.plugin.yaml"
+    spec = json.loads(manifest.read_text())
+    spec["params"] = {"evidence": str(evidence)}
+    manifest.write_text(json.dumps(spec))
     prepared = _select_home(
         runtime,
         tmp_path,
         {
-            "plugins": {"enabled": ["direct"], "config": {"direct": {"evidence": str(evidence)}}},
+            "plugins": {"enabled": ["direct"]},
             "dataagent": {"entry": entry},
         },
     )
@@ -702,6 +709,10 @@ def _runtime_with_entry(runtime, tmp_path, entry):
 async def test_entry_leaves_root_settings_unmounted(runtime, tmp_path):
     _write_direct_plugin(tmp_path / "home" / "plugins" / "direct")
     evidence = tmp_path / "evidence.json"
+    manifest = tmp_path / "home/plugins/direct/.plugin.yaml"
+    spec = json.loads(manifest.read_text())
+    spec["params"] = {"evidence": str(evidence)}
+    manifest.write_text(json.dumps(spec))
     marker = tmp_path / "hook-ran"
     workspace = tmp_path / "input"
     workspace.mkdir()
@@ -718,7 +729,7 @@ async def test_entry_leaves_root_settings_unmounted(runtime, tmp_path):
         runtime,
         tmp_path,
         {
-            "plugins": {"enabled": ["direct"], "config": {"direct": {"evidence": str(evidence)}}},
+            "plugins": {"enabled": ["direct"]},
             "dataagent": {
                 "entry": "direct",
                 "limits": {"model_calls_per_agent": 3, "tool_calls_per_agent": 4},

@@ -13,8 +13,9 @@ import pytest
 from conftest import ScriptedModel, call
 from langchain.agents.middleware.types import ToolCallRequest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from plugin_fixtures import prepare_plugin_runtime
 
-from dataagent import LaunchOptions, create_agent, prepare_runtime
+from dataagent import LaunchOptions, create_agent
 from dataagent.cli import main as dataagent_main
 from dataagent.config.declarations import SubAgentSpec
 from dataagent.config.strict_yaml import read_yaml
@@ -280,7 +281,8 @@ def test_history_reference_is_explicit_bounded_and_excluded_from_ir(tmp_path):
 
 def test_cli_disabled_skips_client_and_corpus_creation(tmp_path, monkeypatch, capsys):
     rt = SimpleNamespace(
-        settings=SimpleNamespace(plugins=SimpleNamespace(config={}), semantic=None),
+        settings=SimpleNamespace(semantic=None),
+        plugin_params=lambda: {},
         paths=SimpleNamespace(home=tmp_path),
     )
     monkeypatch.setattr(cli, "prepare_runtime", lambda _: rt)
@@ -300,6 +302,7 @@ def test_cli_downloads_native_config_and_explicit_output_wins(tmp_path, monkeypa
             semantic=object(),
         ),
         paths=SimpleNamespace(home=tmp_path),
+        plugin_params=lambda: {"de-agent": {"history_sql": {"enabled": True}}},
         redaction_secrets=(),
     )
     monkeypatch.setattr(cli, "prepare_runtime", lambda _: rt)
@@ -352,21 +355,21 @@ async def test_native_task_reads_corpus_without_semantic_calls(tmp_path, is_enab
                         "api_key": "offline",
                     }
                 },
-                "plugins": {
-                    "enabled": ["de-agent"],
-                    "config": {
-                        "de-agent": {
-                            "history_sql": {"enabled": is_enabled, "corpus_path": str(root)},
-                            "dataops": {"enabled": False},
-                            # This script covers history retrieval only, not IR extraction.
-                            "data_task_ir": {"enabled": False},
-                        }
-                    },
-                },
+                "plugins": {"enabled": ["de-agent"]},
             }
         )
     )
-    rt = prepare_runtime(LaunchOptions(cwd=tmp_path, config=cfg))
+    rt = prepare_plugin_runtime(
+        LaunchOptions(cwd=tmp_path, config=cfg),
+        plugin_params={
+            "de-agent": {
+                "history_sql": {"enabled": is_enabled, "corpus_path": str(root)},
+                "dataops": {"enabled": False},
+                # This script covers history retrieval only, not IR extraction.
+                "data_task_ir": {"enabled": False},
+            }
+        },
+    )
     child_responses = (
         [
             call(
@@ -501,6 +504,7 @@ def test_cli_verified_only_flag_filters_the_snapshot(tmp_path, monkeypatch, caps
             semantic=object(),
         ),
         paths=SimpleNamespace(home=tmp_path),
+        plugin_params=lambda: {"de-agent": {"history_sql": {"enabled": True}}},
         redaction_secrets=(),
     )
     monkeypatch.setattr(cli, "prepare_runtime", lambda _: rt)

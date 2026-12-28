@@ -41,7 +41,7 @@ async def main():
         question += "\n\nEvidence: " + case["evidence"]
     runtime = prepare_runtime(
         LaunchOptions(
-            config=directory / "config.example.yaml",
+            config=directory / "config.yaml",
             env_file=directory / ".env",
         )
     )

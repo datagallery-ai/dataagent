@@ -1,4 +1,4 @@
-schema_version: 4
+schema_version: 5
 dataagent:
   model: primary
   entry: nl2sql
@@ -16,23 +16,9 @@ semantic:
   semantic_scenario: business_twin
 plugins:
   enabled:
-  - nl2sql
-  paths: []
-  config:
-    nl2sql:
-      model: primary
-      scenario: udn.business_twin
-      database:
-        db_id: business_twin
-        dialect: postgres
-      perceptor: {}
-      generator:
-        strategies:
-        - prompt
-      validator:
-        sql_security_enabled: true
-      reflector:
-        threshold: 0.9
+  - nl2sql-udn
+  paths:
+  - plugins/nl2sql-udn
 server:
   host: 127.0.0.1
   port: 8790

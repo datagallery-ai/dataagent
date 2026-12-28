@@ -14,7 +14,7 @@ description: 指导将 DataAgent 原生 Plugin 迁移为 Claude Code 插件，�
 2. 从 `.plugin.yaml` 开始读取实际声明，不靠目录名猜测功能。当前 DataAgent 使用
    `schema_version: 3`；以源项目的声明版本及解析实现为准。
 3. 读取 `system_prompt_file`、`skills`、`subagents`、`tools`、`hooks`，以及
-   `requires`、`defaults_file`、`params`、`state`、`hitl`。这些文件引用按源插件根目录解析。
+   `requires`、`params`、`state`、`hitl`。这些文件引用按源插件根目录解析。
 4. 对每项能力标记“直接迁移 / 需要适配 / 暂不支持”，并检查其引用的依赖插件、文件和服务。
    工具的 `entrypoint` 指向 Python 实现，参数结构应从函数或工具定义读取，不能从名字推断。
 

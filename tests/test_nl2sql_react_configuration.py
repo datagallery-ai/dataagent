@@ -9,6 +9,7 @@ import pytest
 import yaml
 from conftest import ScriptedModel
 from langchain_core.messages import AIMessage
+from plugin_fixtures import prepare_plugin_runtime
 
 from dataagent import LaunchOptions, build_sql_service, create_agent, prepare_runtime
 from dataagent.assembly.context import AgentContext
@@ -26,24 +27,24 @@ def configured(tmp_path, *, database=None, enabled=True):
                 "api_key": "unused",
             }
         },
-        "plugins": {
-            "enabled": ["nl2sql-react"] if enabled else [],
-            "config": {
-                "nl2sql-react": {
-                    "database": database
-                    or {
-                        "engine": "sqlite",
-                        "dialect": "sqlite",
-                        "db_id": "fixture",
-                        "path": str(tmp_path / "fixture.sqlite"),
-                    }
-                }
-            },
-        },
+        "plugins": {"enabled": ["nl2sql-react"] if enabled else []},
     }
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(data))
-    return prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
+    return prepare_plugin_runtime(
+        LaunchOptions(cwd=tmp_path, config=path),
+        plugin_params={
+            "nl2sql-react": {
+                "database": database
+                or {
+                    "engine": "sqlite",
+                    "dialect": "sqlite",
+                    "db_id": "fixture",
+                    "path": str(tmp_path / "fixture.sqlite"),
+                }
+            }
+        },
+    )
 
 
 def test_plugin_database_uses_existing_context_without_host_datasources(tmp_path):
@@ -85,16 +86,24 @@ def test_local_example_loads_without_host_configuration_extensions(tmp_path, mon
         "NL2SQL_DATABASE_PATH": str(tmp_path / "fixture.sqlite"),
     }.items():
         monkeypatch.setenv(name, value)
-    runtime = prepare_runtime(
-        LaunchOptions(
-            cwd=tmp_path, config=PLUGIN.parents[2] / "examples/nl2sql-react/config.example.yaml"
-        )
-    )
-    _, source = PythonLoader().load(PLUGIN, "nl2sql_react/tools/database.py:configuration")(
+    import shutil
+
+    from examples.copy_plugin import copy_plugin
+
+    example = PLUGIN.parents[2] / "examples/nl2sql-react"
+    local = tmp_path / "example"
+    target = local / "plugins/nl2sql-react-example"
+    target.mkdir(parents=True)
+    shutil.copyfile(example / "config.yaml", local / "config.yaml")
+    shutil.copyfile(example / "plugins/nl2sql-react-example/.plugin.yaml", target / ".plugin.yaml")
+    copy_plugin(PLUGIN, target)
+    runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=local / "config.yaml"))
+    root, _ = runtime.selected_plugins()[0]
+    _, source = PythonLoader().load(root, "nl2sql_react/tools/database.py:configuration")(
         AgentContext(runtime)
     )
     assert source["db_id"] == "fixture"
-    assert runtime.settings.plugins.enabled == ("nl2sql-react",)
+    assert runtime.settings.plugins.enabled == ("nl2sql-react-example",)
 
 
 async def test_disabled_local_does_not_import_plugin_or_legacy_driver(tmp_path, monkeypatch):
@@ -152,6 +161,8 @@ from dataagent.extensions.loading import PythonLoader
 
 plugins, workdir = map(Path, sys.argv[1:])
 PythonLoader().load(plugins / "de-agent", "hooks/nl2sql.py:prepare_input")
+from dataagent.bootstrap import paths
+paths.builtin_plugins_path = lambda: workdir / ".fixture-plugins"
 runtime = prepare_runtime(LaunchOptions(cwd=workdir, config=workdir / "config.yaml"))
 compiled = load_extensions(runtime)
 local = next(child for child in compiled["subagents"] if child["name"] == "nl2sql-react")
@@ -177,12 +188,14 @@ def test_both_plugins_can_compile_and_use_the_shared_sqlite_driver(tmp_path):
     path = tmp_path / "config.yaml"
     config = yaml.safe_load(path.read_text())
     config["plugins"]["enabled"] = ["nl2sql", "nl2sql-react"]
-    config["plugins"]["config"]["nl2sql"] = {
+    nl2sql_params = {
         "model": "primary",
-        "database": dict(config["plugins"]["config"]["nl2sql-react"]["database"]),
+        "database": dict(runtime.plugin_params()["nl2sql-react"]["database"]),
     }
     path.write_text(yaml.safe_dump(config))
-    runtime = prepare_runtime(LaunchOptions(cwd=tmp_path, config=path))
+    runtime = prepare_plugin_runtime(
+        LaunchOptions(cwd=tmp_path, config=path), plugin_params={"nl2sql": nl2sql_params}
+    )
     model = ScriptedModel(responses=[])
     context = AgentContext(runtime, model=model)
     compiled = load_extensions(runtime, model_resolver=context.get_model, context=context)

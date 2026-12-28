@@ -10,8 +10,10 @@ import pytest
 from conftest import RecordingCallback, ScriptedModel, call
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
+from plugin_fixtures import bind_test_plugins
 
 from dataagent.bootstrap import LaunchOptions, prepare_runtime
+from dataagent.bootstrap.startup import refresh_extensions
 from dataagent.server.app import _persist_partial_text, create_app
 
 
@@ -690,6 +692,7 @@ hitl:
       handler: review.py:Review
 """
             )
+        runtime = refresh_extensions(runtime)
 
     recorder = RecordingCallback()
     monkeypatch.setattr(
@@ -966,18 +969,20 @@ async def test_configured_hook_error_reaches_http_without_false_success_or_retry
             }
         )
     )
-    runtime = replace(
-        runtime,
-        settings=runtime.settings.model_copy(
-            update={
-                "plugins": runtime.settings.plugins.model_copy(
-                    update={
-                        "enabled": ["common", "policy"],
-                        "paths": [root],
-                    }
-                )
-            }
-        ),
+    runtime = bind_test_plugins(
+        replace(
+            runtime,
+            settings=runtime.settings.model_copy(
+                update={
+                    "plugins": runtime.settings.plugins.model_copy(
+                        update={
+                            "enabled": ["common", "policy"],
+                            "paths": [root],
+                        }
+                    )
+                }
+            ),
+        )
     )
     model = ScriptedModel(
         responses=[

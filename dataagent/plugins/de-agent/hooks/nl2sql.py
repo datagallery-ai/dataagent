@@ -19,6 +19,7 @@ from pathlib import Path
 
 import sqlglot
 from hooks.history_sql import reference_context
+from langchain_core.messages import ToolMessage
 from sqlglot import exp
 from utils.checks import _validate_ddl_comprehensive
 from utils.data_task_ir.core import get_ir_context
@@ -27,6 +28,8 @@ from utils.evidence import model_evidence
 from utils.schema_ddl import ddl_to_schema_ir, source_schemas_to_ddl
 from utils.sql_checker_static import parse_artifact
 from utils.sql_identifiers import target_table_parts
+
+from dataagent import SubagentServices
 
 logger = logging.getLogger(__name__)
 
@@ -254,3 +257,77 @@ def _select_ddl(context, question):
     if selected[0] in errors:
         raise errors[selected[0]]
     return selected[0]
+
+
+def _is_task(call):
+    return call["name"] == "task" and call.get("args", {}).get("subagent_type") == "nl2sql"
+
+
+def before_task(request, *, params):
+    """Supply evidence as task input; never configure the NL2SQL plugin."""
+    if not _is_task(request.tool_call):
+        return None
+    try:
+        inputs = prepare_input(
+            {"question": request.tool_call["args"].get("description", "")},
+            request.runtime,
+            params=params,
+        )
+    except (ValueError, OSError, sqlglot.errors.SqlglotError) as exc:
+        return ToolMessage(
+            content=f"NL2SQL task input: {exc}. Correct the task input and retry.",
+            name=request.tool_call["name"],
+            tool_call_id=request.tool_call["id"],
+            status="error",
+        )
+    return SubagentServices.with_task_input(request, inputs)
+
+
+def after_task(request, result, *, params):
+    """Register the generated INSERT while retaining native tool/state correlation."""
+    from dataclasses import replace
+
+    from langchain_core.messages import ToolMessage
+    from langgraph.types import Command
+
+    if not _is_task(request.tool_call):
+        return None
+    if isinstance(result, list):
+        # Preserve reducer deltas, including both approval records, in their original order.
+        return [
+            after_task(request, item, params=params)
+            if isinstance(item, Command) and isinstance(item.update, dict)
+            else item
+            for item in result
+        ]
+    if isinstance(result, Command) and "messages" not in result.update:
+        return result
+    messages = result.update.get("messages", []) if isinstance(result, Command) else [result]
+    updated = []
+    for message in messages:
+        if not isinstance(message, ToolMessage) or message.tool_call_id != request.tool_call["id"]:
+            updated.append(message)
+            continue
+        try:
+            payload = json.loads(message.text)
+        except (ValueError, TypeError):
+            updated.append(message)
+            continue
+        if not isinstance(payload, dict) or payload.get("error"):
+            updated.append(message)
+            continue
+        try:
+            payload = finish_output(payload, request.runtime, params=params)
+        except (ValueError, OSError, sqlglot.errors.SqlglotError) as exc:
+            payload = {**payload, "error": str(exc)}
+        updated.append(
+            message.model_copy(
+                update={
+                    "content": json.dumps(payload, ensure_ascii=False),
+                    "status": "error" if payload.get("error") else message.status,
+                }
+            )
+        )
+    if isinstance(result, Command):
+        return replace(result, update={**result.update, "messages": updated})
+    return updated[0]

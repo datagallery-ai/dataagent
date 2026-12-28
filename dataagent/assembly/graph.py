@@ -35,7 +35,7 @@ from dataagent.config.declarations import PluginSpec, SubAgentSpec
 from dataagent.config.settings import Limits, LoopDetectionSettings
 from dataagent.core.graph import _RECURSION_LIMIT, DeepAgentState, create_deep_agent
 from dataagent.core.middleware.filesystem.filesystem import FilesystemMiddleware
-from dataagent.extensions import compile_extensions, select_plugins
+from dataagent.extensions import compile_extensions
 from dataagent.extensions.compiler import ROOT_AGENT_NAME
 from dataagent.extensions.context_usage import ContextUsageCallback, ContextUsageMiddleware
 from dataagent.extensions.filesystem_backend import build_filesystem_backend
@@ -118,7 +118,7 @@ def check_agent_configuration(
     plugin_entry = runtime.plugin_entry
     if plugin_entry is not None and plugin_entry.kind == "manifest":
         return None
-    plugins = select_plugins(runtime.settings.plugins, runtime.extensions.plugin_roots)
+    plugins = runtime.selected_plugins()
     subagents: list[tuple[Path, str, SubAgentSpec]] = []
     agent_names = {ROOT_AGENT_NAME}
     for root, spec in plugins:
@@ -151,7 +151,7 @@ def load_extensions(
     settings, extensions = runtime.settings, runtime.extensions
     if declarations is None:
         _check_extension_inputs(runtime, mcp_tools)
-        plugins = select_plugins(settings.plugins, extensions.plugin_roots)
+        plugins = runtime.selected_plugins()
         subagents = None
     else:
         plugins, subagents = declarations.plugins, declarations.subagents
@@ -167,7 +167,7 @@ def load_extensions(
         hook_entries=tuple((binding.base_dir, binding.spec) for binding in extensions.hooks),
         mcp_tools=mcp_tools or (),
         a2a_tools=a2a_tools,
-        plugin_params=dict(settings.plugins.config),
+        plugin_params=runtime.plugin_params(),
         model_resolver=model_resolver
         if model_resolver is not None
         else AgentContext(runtime).get_model,

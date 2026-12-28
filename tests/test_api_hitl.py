@@ -9,6 +9,7 @@ from langgraph.types import interrupt
 from test_api import client_for, query, sse, terminal
 
 from dataagent import read_yaml
+from dataagent.bootstrap.startup import refresh_extensions
 from dataagent.extensions import hitl
 from dataagent.server.app import _public_hitl_history, _public_messages, _session_hitl_history
 
@@ -101,6 +102,7 @@ def test_history_without_message_ids_uses_delivered_and_deferred_feedback():
 
 async def test_pause_restart_resume_and_replay(runtime, common_plugin):
     enable_hitl(common_plugin)
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(
         responses=[
             call("request_human_feedback", {"question": "Which ID?", "options": ["user_id"]}, "ask")
@@ -212,6 +214,7 @@ async def test_reused_tool_call_id_keeps_answers_on_their_own_messages(
         name = "common__summarize_numbers"
         enable_hitl(common_plugin, policies=[{"id": "review", "at": stage, "matcher": name}])
         calls = [call(name, {"numbers": [n, n + 1]}, "call_0") for n in (1, 3)]
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(
         responses=[calls[0], AIMessage(content="first"), calls[1], AIMessage(content="second")]
     )
@@ -252,6 +255,7 @@ async def test_reused_tool_call_id_keeps_answers_on_their_own_messages(
 
 async def test_invalid_answer_reinterrupts_and_stale_ids_are_rejected(runtime, common_plugin):
     enable_hitl(common_plugin)
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(
         responses=[
             call("request_human_feedback", {"question": "Which ID?"}, "ask"),
@@ -299,6 +303,7 @@ async def test_native_plugin_interrupt_resumes_without_hitl_middleware(runtime, 
     spec = read_yaml(manifest)
     spec["tools"]["ask"] = {"entrypoint": "tools/ask.py:ask"}
     manifest.write_text(json.dumps(spec))
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(responses=[call("common__ask", {}, "ask"), AIMessage(content="done")])
     async with client_for(runtime, model) as (client, _):
         events = sse(await client.post("/api/v1/runs", json=query()))
@@ -318,6 +323,7 @@ async def test_rest_rejects_incompatible_checkpoint_before_start(runtime, common
     policy = {"id": "review", "at": "before_model", "params": {"question": "Old question"}}
     model_question = change == "disable_model"
     enable_hitl(common_plugin, policies=[] if model_question else [policy])
+    runtime = refresh_extensions(runtime)
     responses = (
         [call("request_human_feedback", {"question": "Old question"}, "old-question")]
         if model_question
@@ -355,6 +361,7 @@ async def test_legacy_hitl_plan_prompts_for_new_session_on_resume(
 ):
     policy = {"id": "review", "at": "before_model", "params": {"question": "Continue?"}}
     enable_hitl(common_plugin, policies=[policy])
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(responses=[AIMessage(content="should not run")])
 
     async def legacy_interact(self, event, policies, state, runtime):
@@ -399,6 +406,7 @@ async def test_rest_preflights_later_policies_before_resuming_first(
     first = {"id": "first", "at": "before_model", "params": {"question": "A"}}
     second = {"id": "second", "at": "before_model", "params": {"question": "B"}}
     enable_hitl(common_plugin, policies=[first, second])
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(responses=[AIMessage(content="should not run")])
     async with client_for(runtime, model) as (client, _):
         (pending,) = pending_event(sse(await client.post("/api/v1/runs", json=query())))
@@ -444,6 +452,7 @@ async def test_rest_resume_preserves_question_and_priority_order(runtime, common
         for name, priority in (("first", 10), ("second", 20), ("third", 30))
     ]
     enable_hitl(common_plugin, policies=policies)
+    runtime = refresh_extensions(runtime)
     async with client_for(runtime, ScriptedModel(responses=[AIMessage(content="done")])) as (
         client,
         _,
@@ -474,6 +483,7 @@ async def test_after_tool_preflight_includes_replayed_before_tool_plan(
         for stage in ("before_tool", "after_tool")
     ]
     enable_hitl(common_plugin, policies=[before, after])
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(responses=[call(tool, {"numbers": [1, 3]}, "stats")])
     async with client_for(runtime, model) as (client, _):
         (first,) = pending_event(sse(await client.post("/api/v1/runs", json=query())))
@@ -510,6 +520,7 @@ async def test_streaming_tool_guards_allow_partial_parallel_resumes(runtime, com
             }
         ],
     )
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(
         responses=[
             AIMessage(
@@ -634,6 +645,7 @@ async def test_public_history_keeps_policy_guidance_model_only(
             }
         ],
     )
+    runtime = refresh_extensions(runtime)
     responses = [AIMessage(content="done")]
     if stage in {"after_model", "before_tool", "after_tool"}:
         responses.insert(0, call("common__summarize_numbers", {"numbers": [1, 2]}, "compute"))
@@ -710,6 +722,7 @@ class Service:
         answer_service="internal.py:Service",
         policies=[{"id": "check", "at": "before_model", "handler": "internal.py:Handler"}],
     )
+    runtime = refresh_extensions(runtime)
     model = ScriptedModel(responses=[AIMessage(content="root-answer")])
     async with client_for(runtime, model) as (client, app):
         events = sse(await client.post("/api/v1/runs", json=query()))
