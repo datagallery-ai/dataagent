@@ -13,6 +13,7 @@ from dataagent.bootstrap.config_files import (
     ENV_REFERENCE,
     ConfigSource,
     ConfigurationFieldError,
+    ConfigurationLoadError,
     Layer,
     _load_layer,
     expand_env,
@@ -39,6 +40,10 @@ from dataagent.bootstrap.runtime import PreparedRuntime, StartupReport
 from dataagent.config.plugins import contained_path, resolve_plugins
 from dataagent.config.settings import ServerSettings
 from dataagent.config.strict_yaml import check_yaml_path, read_yaml
+
+
+class SandboxPolicyError(ConfigurationLoadError):
+    """Fixed deployment policy diagnostics safe to return during registration."""
 
 
 def prepare_runtime(
@@ -82,6 +87,15 @@ def _prepare_layers(
 ):
     settings = merge(layers)
 
+    # The deployment grants permission. Only the instance chooses its backend.
+    allowed = environment.values.get("DATAAGENT_SANDBOX_ENABLED", "false").strip().lower()
+    if allowed not in {"true", "false"}:
+        raise SandboxPolicyError("DATAAGENT_SANDBOX_ENABLED must be true or false")
+    if settings.dataagent.sandbox.enabled and allowed != "true":
+        raise SandboxPolicyError(
+            "dataagent.sandbox.enabled requires DATAAGENT_SANDBOX_ENABLED=true in the service process"
+        )
+
     # Step2. Defaults come from YAML; opening an existing session reads its saved binding.
     workspaces = tuple(
         WorkspaceInput(item.name, item.path) for item in settings.dataagent.input_workspaces
@@ -99,6 +113,7 @@ def _prepare_layers(
             workspaces,
             user_id=user_id,
             output_root=settings.dataagent.output_root,
+            sandbox_enabled=settings.dataagent.sandbox.enabled,
         )
     except (ValueError, OSError):
         if registered:
@@ -106,6 +121,10 @@ def _prepare_layers(
                 "Invalid instance paths", "dataagent.input_workspaces or dataagent.output_root"
             ) from None
         raise
+
+    if paths.sandbox_enabled:
+        private_files = (home / "config.yaml", home / ".env", dotenv, cli_config)
+        paths = replace(paths, private_files=tuple(dict.fromkeys(p for p in private_files if p)))
 
     # Step3. Ordinary agents share automatic Home Skills and MCP. Only local
     # configurations can register source-bound Hooks.

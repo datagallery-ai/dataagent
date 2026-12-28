@@ -36,6 +36,7 @@ from dataagent.server.a2a.request_context import (
     route_path,
 )
 from dataagent.server.a2a.task_store import create_task_store
+from dataagent.server.agents import abort_sandbox_run
 from dataagent.server.sessions import SessionTurn, continuation_configurable, home_lock
 
 _FOREIGN_SESSION = (
@@ -155,8 +156,14 @@ class AgentHost:
                 config["recursion_limit"] = graph.config["recursion_limit"]
             if invocation:
                 invocation.stage = "agent_invoke"
-            async with asyncio.timeout(self.runtime.settings.server.run_timeout_seconds):
-                result = await handle.ainvoke(graph_input, config)
+            try:
+                async with asyncio.timeout(self.runtime.settings.server.run_timeout_seconds):
+                    result = await handle.ainvoke(graph_input, config)
+            except (Exception, asyncio.CancelledError):
+                await abort_sandbox_run(
+                    self.runtime, config["metadata"]["dataagent_root_run_id"], thread_id
+                )
+                raise
             if turn is not None:
                 if invocation:
                     invocation.stage = "checkpoint_settle"

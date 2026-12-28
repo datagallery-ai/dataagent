@@ -242,7 +242,11 @@ async def test_a2a_response_interruption_is_not_logged_as_a_completed_request(ca
     assert record["http_status"] == 200
 
 
-async def test_a2a_anonymous_nonblocking_query_list_cancel(runtime, caplog):
+async def test_a2a_anonymous_nonblocking_query_list_cancel(runtime, caplog, monkeypatch):
+    stopped = []
+    monkeypatch.setattr(
+        "dataagent.server.a2a.agent_executor.stop_run_commands", lambda *ids: stopped.append(ids)
+    )
     caplog.set_level(logging.INFO)
     entered, release = asyncio.Event(), asyncio.Event()
     model = _GatedModel(
@@ -276,6 +280,7 @@ async def test_a2a_anonymous_nonblocking_query_list_cancel(runtime, caplog):
         canceled = canceled_response.json()["result"]
         assert canceled["status"]["state"] == "TASK_STATE_CANCELED"
         assert metadata(canceled)["error"]["code"] == "CANCELLED"
+        assert stopped == [(metadata(canceled)["rootRunId"], "cancel-session")]
         assert metadata(canceled)["requestId"] == response.headers["X-Request-ID"]
         assert canceled_response.headers["X-Request-ID"] != response.headers["X-Request-ID"]
         assert any(

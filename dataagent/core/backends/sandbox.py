@@ -427,8 +427,8 @@ for open_path, display_path in targets:
                     sys.stdout.write(display_path + chr(0) + str(i) + ':' + line.rstrip(chr(10)) + chr(10))
                     match_count += 1
                     # Emit one record past the cap (match_count > max_count, not
-                    # >=) so the parser can tell "exactly at the cap" (complete)
-                    # from "capped early" (truncated). Mirrors the head -n
+                    # >=) so the parser can tell 'exactly at the cap' (complete)
+                    # from 'capped early' (truncated). Mirrors the head -n
                     # max_count+1 route in _build_grep_cmd.
                     if max_count is not None and match_count > max_count:
                         sys.exit(0)
@@ -747,28 +747,49 @@ _EXECUTE_CAPTURE_CMD_TEMPLATE = """# ===== deepagents capture-at-source offload 
 # the sandbox: returned inline when small, or as a head/tail preview when large
 # (the full result stays at the path for read_file). Disable this wrapping with
 # BaseSandbox.enable_capture_offload = False.
-__da_f=__PATH_Q__
+__da_dst=__PATH_Q__
+__da_dir=$(dirname -- "$__da_dst") || exit 1
+mkdir -p -- "$__da_dir" || exit 1
+# Stage regular files next to the destination. Named pipes are streams, never replace them.
+if [ -p "$__da_dst" ]; then
+  __da_f="$__da_dst"
+else
+  __da_f=$(mktemp "$__da_dir/.capture.XXXXXXXX") || exit 1
+  trap 'rm -f -- "$__da_f" "$__da_ecf"' EXIT
+fi
 __da_ecf="$__da_f.ec"
-mkdir -p "$(dirname "$__da_f")" 2>/dev/null
 # ----- requested command (verbatim, between the heredoc markers) -----
 __da_cmd=$(cat <<'__DELIM__'
 __COMMAND__
 __DELIM__
 )
 # ----- end requested command; everything below is offload machinery -----
-{ ( eval "$__da_cmd" ); echo "$?" > "$__da_ecf"; } 2>&1 | { head -c __MAXBYTES__ > "$__da_f"; cat > /dev/null; }
-__da_ec=$(cat "$__da_ecf" 2>/dev/null)
+{ ( eval "$__da_cmd" ); echo "$?" > "$__da_ecf"; } 2>&1 | { head -c $((__MAXBYTES__ + 1)) > "$__da_f" && cat > /dev/null; } || exit 1
+__da_ec=$(cat "$__da_ecf") || exit 1
 : "${__da_ec:=1}"
 rm -f "$__da_ecf"
 __da_bytes=$(wc -c < "$__da_f" 2>/dev/null | tr -d ' ')
 : "${__da_bytes:=0}"
 __da_capped=0
-[ "$__da_bytes" -ge __MAXBYTES__ ] && __da_capped=1
+if [ "$__da_bytes" -gt __MAXBYTES__ ]; then
+  # Remove the lookahead byte. At exactly the limit the file is complete.
+  dd if=/dev/null of="$__da_f" bs=1 seek=__MAXBYTES__ 2>/dev/null || exit 1
+  __da_bytes=__MAXBYTES__
+  __da_capped=1
+fi
 if [ "$__da_bytes" -le __BUDGET__ ]; then
-  printf '%s %s %s %s\\n' '__SENTINEL__' "$__da_ec" 0 0
+  printf '%s %s %s %s\\n' '__SENTINEL__' "$__da_ec" 0 "$__da_capped"
   cat "$__da_f"
-  rm -f "$__da_f"
 else
+  if [ "$__da_f" != "$__da_dst" ]; then
+    if [ -e "$__da_dst" ] && { [ ! -f "$__da_dst" ] || [ ! -w "$__da_dst" ]; }; then
+      echo 'Capture target is not a writable file' >&2
+      exit 1
+    fi
+    mv -f -- "$__da_f" "$__da_dst" || exit 1
+    trap - EXIT
+    __da_f="$__da_dst"
+  fi
   __da_lines=$(wc -l < "$__da_f" 2>/dev/null | tr -d ' ')
   : "${__da_lines:=0}"
   __da_omitted=$((__da_lines - __HEADLINES__ - __TAILLINES__))

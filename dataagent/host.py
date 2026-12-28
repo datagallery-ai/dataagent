@@ -126,6 +126,31 @@ def model_context_limits(runtime, model=None) -> dict | None:
     return limits
 
 
+def check_session_sandbox(runtime) -> None:
+    """Refuse to serve when the session sandbox is enabled and cannot hold."""
+    from dataagent.sandbox.startup import check_session_sandbox as check
+
+    check(runtime.settings.dataagent.sandbox, runtime.paths)
+
+
+def remove_session_sandbox(runtime, thread_id: str) -> None:
+    """Stop this host's sandbox commands and clear private runtime files only.
+
+    The session owner must stop dispatching new work first. This call waits for
+    in-flight operations, so async hosts should invoke it in a worker thread.
+    """
+    from dataagent.sandbox.environment import remove_session_sandbox as cleanup
+
+    cleanup(runtime.paths, thread_id)
+
+
+def stop_run_commands(run_id, thread_id, *, wait=False) -> int:
+    """End the sandboxed commands of a stopped run; its later tool calls start none."""
+    from dataagent.sandbox.backend import stop_run_commands as stop
+
+    return stop(run_id, thread_id, wait=wait)
+
+
 @dataclass(frozen=True)
 class SkillEntry:
     name: str
@@ -317,6 +342,9 @@ __all__ = [
     "checkpoint_messages",
     "check_agent_configuration",
     "model_context_limits",
+    "check_session_sandbox",
+    "remove_session_sandbox",
+    "stop_run_commands",
     "ServerSettings",
     "opaque_id",
     "log_event",

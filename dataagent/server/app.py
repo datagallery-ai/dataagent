@@ -36,14 +36,21 @@ from dataagent.host import (
     AGENT_ID_PATTERN,
     ERROR_CODES,
     OPAQUE_ID_PATTERN,
+    check_session_sandbox,
     diagnostic_traceback,
     log_context,
     model_context_limits,
+    stop_run_commands,
     summarize_session_title,
 )
 from dataagent.server.a2a.agent_card import JSONRPC_PATH
 from dataagent.server.a2a.request_context import route_path
-from dataagent.server.agents import ExtensionReloadError, SessionAgents, open_session_agents
+from dataagent.server.agents import (
+    ExtensionReloadError,
+    SessionAgents,
+    abort_sandbox_run,
+    open_session_agents,
+)
 from dataagent.server.envelopes import ApiError, register_error_handlers, success
 from dataagent.server.instances import (
     DEFAULT_AGENT,
@@ -249,9 +256,17 @@ def agentkit_health_body(runtime: PreparedRuntime, instance_id: str, model=None)
     }
 
 
+class _SandboxStartupError(ValueError):
+    """Isolation is mandatory when requested, even for a degraded REST server."""
+
+
 @asynccontextmanager
 async def conversation_lifespan(app, runtime: PreparedRuntime, *, model=None):
     """Attach the single Agent and its host-owned session index to serve and A2A."""
+    try:
+        await asyncio.to_thread(check_session_sandbox, runtime)
+    except (ValueError, OSError) as error:
+        raise _SandboxStartupError(str(error)) from error
     async with (
         open_session_agents(runtime, model=model) as agents,
         Sessions(runtime.paths.sessions_db) as sessions,
@@ -318,7 +333,8 @@ class _RunCancelled(Exception):
 
 
 class _ActiveRun:
-    def __init__(self, agent_id: str, instance: ActiveInstance | None) -> None:
+    def __init__(self, agent_id: str, instance: ActiveInstance | None, thread_id: str) -> None:
+        self.thread_id = thread_id
         self.agent_id = agent_id
         self.instance = instance
         self.event = asyncio.Event()
@@ -329,7 +345,7 @@ _STREAM_END = object()
 
 
 async def _register_run(
-    app: FastAPI, run_id: str, agent_id: str | None
+    app: FastAPI, run_id: str, agent_id: str | None, thread_id: str
 ) -> tuple[SessionAgents, _ActiveRun]:
     instance = await get_instances(app).acquire_run(agent_id) if agent_id is not None else None
     agents = instance.agents if instance is not None else active_agents(app)
@@ -340,7 +356,7 @@ async def _register_run(
         if instance is not None:
             instance.release_run()
         raise HTTPException(409, "A run with this runId is already active")
-    handle = _ActiveRun(agent_id or DEFAULT_AGENT, instance)
+    handle = _ActiveRun(agent_id or DEFAULT_AGENT, instance, thread_id)
     runs[run_id] = handle
     return agents, handle
 
@@ -362,6 +378,8 @@ def cancel_active_run(app, run_id: str, agent_id: str | None = None) -> bool:
     if handle is None or handle.finished or (agent_id is not None and handle.agent_id != agent_id):
         return False
     handle.event.set()
+    # Sandboxed commands of this run end now; later tool calls of the same run start none.
+    stop_run_commands(run_id, handle.thread_id)
     return True
 
 
@@ -936,7 +954,7 @@ def register_conversation_routes(
 
     async def start_stream(body, agent_id):
         thread_id = body.thread_id
-        agents, handle = await _register_run(app, body.run_id, agent_id)
+        agents, handle = await _register_run(app, body.run_id, agent_id, thread_id)
         sessions = app.state.sessions
         try:
             if body.edit_message_id is not None and await sessions.get(user_id, thread_id) is None:
@@ -1116,6 +1134,10 @@ def register_conversation_routes(
             }
         )
 
+        async def abort_commands():
+            # Reap before publishing the terminal event, even for a slow SSE reader.
+            await abort_sandbox_run(run_runtime, body.run_id, thread_id)
+
         async def events():
             encoder = EventEncoder()
             started = time.monotonic()
@@ -1208,6 +1230,7 @@ def register_conversation_routes(
                     )
                 if terminal.type == EventType.RUN_ERROR:
                     turn.status = "error"
+                    await abort_commands()
                     public = _public_run_error(terminal, secrets)
                     turn.error_code = public.code
                     logger.error(
@@ -1250,14 +1273,17 @@ def register_conversation_routes(
                 # immediately (and one that closes the stream here still gets
                 # the persist, which used to be cancelled alongside this task).
                 turn.error_code = "CANCELLED"
+                await abort_commands()
                 await _persist_partial_text(graph, thread_id, partial_text)
                 await _settle(turn, graph)
                 settled = True
                 yield encoder.encode(RunErrorEvent(code="CANCELLED", message="Run was cancelled."))
             except (asyncio.CancelledError, GeneratorExit):
+                await abort_commands()
                 raise
             except Exception as error:
                 turn.status = "error"
+                await abort_commands()
                 details = safe_error(error, secrets)
                 turn.error_code = details["code"]
                 logger.error(
@@ -1344,7 +1370,7 @@ def create_app(
                     started = True
                     yield
             except Exception as exc:
-                if started:
+                if started or isinstance(exc, _SandboxStartupError):
                     raise
                 logger.warning(
                     "Conversation engine failed during startup: %s",

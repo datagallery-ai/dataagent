@@ -10,7 +10,7 @@ from dataagent.bootstrap.config_files import ConfigurationFieldError, layer_from
 from dataagent.bootstrap.environment import load_env, selected_env_path
 from dataagent.bootstrap.manifest_prompt import ManifestResourceError, load_manifest_prompt
 from dataagent.bootstrap.runtime import PluginEntry, PreparedRuntime
-from dataagent.bootstrap.startup import _prepare_layers
+from dataagent.bootstrap.startup import SandboxPolicyError, _prepare_layers
 from dataagent.config.declarations import NAME_PATTERN, OPAQUE_ID_PATTERN
 from dataagent.config.plugins import contained_path, load_declared_subagents, resolve_plugins
 from dataagent.config.strict_yaml import parse_yaml
@@ -178,6 +178,8 @@ def _prepare_registered(raw, agent_id, home, user_id, env_file, *, named):
             return replace(runtime, paths=runtime.paths.for_instance(agent_id))
         except InstanceConfigError:
             raise
+        except SandboxPolicyError as error:
+            raise InstanceConfigError(str(error)) from None
         except ConfigurationFieldError as error:
             raise InstanceConfigError(f"Invalid {error.location}") from None
         except (OSError, ValueError, TypeError, KeyError):

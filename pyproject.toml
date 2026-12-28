@@ -47,7 +47,13 @@ video = ["av>=16,<17", "pillow>=12,<13"]
 dataagent = "dataagent.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "pytest-xdist>=3,<4", "ruff>=0.12"]
+dev = [
+    "pip>=26.3.1",
+    "pytest>=8,<10",
+    "pytest-asyncio>=1,<2",
+    "pytest-xdist>=3,<4",
+    "ruff>=0.12",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["dataagent"]
