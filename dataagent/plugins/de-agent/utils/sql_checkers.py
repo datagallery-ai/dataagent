@@ -22,21 +22,44 @@ import logging
 import os
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import sqlglot
+
 from dataagent import AgentContext, DataAgentError, collect_model_stream
 from utils import dataops_validate_tool
 from utils.dataops_constants import DEFAULT_DATAOPS_VALIDATION_ATTEMPTS
-from utils.dataops_mcp import dataops_settings
+from utils.dataops_mcp import dataops_settings, table_suffix_for
 from utils.delivery_contract import (
     check_contract,
     check_static_semantics,
     load_contract,
 )
+from utils.sql_identifiers import parse_target_table
 from utils.sql_query_checks import load_schema_evidence
 from utils.sql_rule_detectors import COVERAGE, SCOPES, RuleDetector
+from utils.sql_validation_plan import (
+    MODE_SCHEMA_ONLY,
+    build_plan,
+    discover_units,
+    find_duplicate_targets,
+    partition_columns,
+    unit_has_session_upstream,
+)
+from utils.sql_validation_plan_runner import (
+    STATUS_FAILED,
+    STATUS_NOT_EXECUTED,
+    STATUS_PASSED,
+    UnitOutcome,
+    build_source_replacements,
+    rewrite_unit_artifacts,
+    scratch_table_for,
+    scratch_tables_for_plan,
+)
+from utils.sql_validation_state import Ledger, UnitLedger, digest_text
 from utils.validation_model import thinking_enabled_from_config, validation_llm_kwargs
 
 logger = logging.getLogger(__name__)
@@ -182,6 +205,25 @@ class SQLCheckerPipeline:
 
     async def run(self, ddl_path: str, dml_path: str, repair: bool = True) -> dict[str, Any]:
         """Publish only code-verified local changes and state the uncovered business scope."""
+        return await self.run_plan(ddl_path=ddl_path, dml_path=dml_path, repair=repair)
+
+    async def run_plan(
+        self,
+        ddl_path: str = "",
+        dml_path: str = "",
+        repair: bool = True,
+    ) -> dict[str, Any]:
+        """Check one delivery, or every delivery in the workspace.
+
+        With no paths, the workspace is scanned for CREATE/INSERT pairs and the
+        units run in dependency order. With paths, the single pair runs as
+        before.
+
+        A pair that reads a table this session produced is checked as a chain
+        even when paths were given. The production table does not exist yet,
+        so a single-pair run would fail on a table that the session is about
+        to create — the very failure the chain mode exists to prevent.
+        """
         self.report = {
             "status": "RUNNING",
             "mode": "rules",
@@ -197,86 +239,667 @@ class SQLCheckerPipeline:
             if not self.report_dir.resolve().is_relative_to(self.workspace):
                 raise ValueError("Report directory must remain inside the workspace")
             self.report_dir.mkdir(parents=True, exist_ok=False)
-            paths = {"ddl": self._sql_path(ddl_path), "dml": self._sql_path(dml_path)}
-            if paths.get("ddl") == paths.get("dml"):
-                raise ValueError("DDL and DML must be separate files")
-            original = {kind: path.read_text(encoding="utf-8") for kind, path in paths.items()}
-            for kind, sql in original.items():
-                (self.report_dir / f"original_{kind}.sql").write_text(sql, encoding="utf-8")
-            schema, schema_evidence = load_schema_evidence(self.workspace)
-            detector = RuleDetector(self.rules, self.config.get("disabled_rules", []), schema)
-            self.report.update(schema_evidence=schema_evidence)
-            self.report.update(
-                rules_sha256=detector.rules_hash,
-                rule_sources=list(detector.sources),
-                disabled_rules=sorted(detector.disabled_rules),
-            )
-            candidate = dict(original)
-            for scope in SCOPES:
-                findings = detector.detect(candidate)
-                scoped = [item for item in findings if item.scope == scope]
-                errors = scoped
-                self.report.get("steps").append(
-                    {
-                        "scope": scope,
-                        "phase": "detect",
-                        "model_calls": 0,
-                        "sql_sha256": _sql_digest(candidate),
-                        "issues": [item.to_dict() for item in scoped],
-                    }
+            if ddl_path or dml_path:
+                if bool(ddl_path) != bool(dml_path):
+                    raise ValueError(
+                        "ddl_path 和 dml_path 必须同时提供，或都不提供以校验全部交付单元"
+                    )
+                request = self._resolve_explicit_request(ddl_path, dml_path)
+                if request is None:
+                    return await self._run_single_pair(ddl_path, dml_path, repair)
+                unit_id, unit_override = request
+                return await self._run_plan(
+                    repair,
+                    explicit_units=[unit_id],
+                    unit_overrides={unit_id: unit_override},
                 )
-                self._write_report()
-                while errors:
-                    issue = errors[0]
-                    if not repair:
-                        return self._blocked(
-                            candidate, detector, "检测到未解决问题；repair=false，未调用修复模型。"
-                        )
-                    updated = await self._repair_issue(candidate, issue, detector)
-                    if updated is None:
-                        return self._blocked(
-                            candidate, detector, "模型未在预算内提供满足约束的修复。"
-                        )
-                    candidate = updated
-                    self._save_candidate(candidate)
-                    errors = [item for item in detector.detect(candidate) if item.scope == scope]
-            remaining = detector.detect(candidate)
-            self.report.update(
-                issues=[item.to_dict() for item in remaining],
-                final_sql_sha256=_sql_digest(candidate),
-            )
-            if remaining:
-                return self._blocked(candidate, detector, "最终全量程序复检存在未解决问题。")
-            static_findings = check_static_semantics(
-                candidate.get("ddl", ""), candidate.get("dml", ""), self.workspace
-            )
-            if static_findings:
-                return self._blocked_contract(candidate, static_findings)
-            contract = load_contract(self.workspace)
-            if contract is not None:
-                contract_findings = check_contract(
-                    candidate.get("ddl", ""), candidate.get("dml", ""), contract
-                )
-                if contract_findings:
-                    return self._blocked_contract(candidate, contract_findings)
-            self._save_candidate(candidate)
-            if not await self._validate_dataops(candidate, paths):
-                return self._finish("BLOCKED", self._dataops_failure_summary())
-            self._publish(paths, original, candidate)
-            summary = (
-                "程序规则和 DataOps 校验通过。"
-                if self.config.get("dataops_validation_enabled", True)
-                else ("程序规则检查通过；DataOps 校验已由配置关闭，未执行。")
-            )
-            return self._finish("PASS", summary)
+            return await self._run_plan(repair)
         except asyncio.CancelledError:
             self._finish("ERROR", "修复被取消，候选 SQL 未发布。")
             raise
         except Exception as exc:
+            # Only the exception type is recorded. The message can carry
+            # provider credentials, and the report must never leak them.
             self.report.update(error_type=type(exc).__name__)
             return self._finish(
                 "ERROR", f"程序检查/修复未完成（{type(exc).__name__}），原 SQL 未发布。"
             )
+
+    @staticmethod
+    def _sql_target_table(sql: str) -> str:
+        """Return a parsed CREATE/INSERT target, or ``""`` when unparsable."""
+        try:
+            return ".".join(parse_target_table(sql, dialect="spark"))
+        except (ValueError, sqlglot.errors.SqlglotError):
+            return ""
+
+    def _resolve_explicit_request(self, ddl_path: str, dml_path: str) -> tuple[str, Any] | None:
+        """Validate an explicit pair and decide whether it must run as a chain.
+
+        Both paths are validated and read before any mode decision. When the
+        pair belongs to a discovered unit that reads another unit of this
+        session, the returned override locks the plan to these exact files
+        instead of the newest same-named files a workspace scan may find.
+        """
+        ddl_file = self._sql_path(ddl_path)
+        dml_file = self._sql_path(dml_path)
+        if ddl_file == dml_file:
+            raise ValueError("DDL and DML must be separate files")
+        ddl_sql = ddl_file.read_text(encoding="utf-8")
+        dml_sql = dml_file.read_text(encoding="utf-8")
+        ddl_target = self._sql_target_table(ddl_sql)
+        dml_target = self._sql_target_table(dml_sql)
+        if not ddl_target or not dml_target:
+            raise ValueError(
+                "ddl_path 与 dml_path 必须分别是可解析的 CREATE TABLE 与 INSERT 交付件"
+            )
+        if ddl_target.lower() != dml_target.lower():
+            raise ValueError("ddl_path 与 dml_path 的目标表不一致，不能作为一对交付校验")
+        target = ddl_target.lower()
+        try:
+            units = discover_units(self.workspace)
+        except OSError:
+            return None
+        if len(units) < 2:
+            return None
+        unit_id = next(
+            (item.id for item in units.values() if item.target_table.lower() == target),
+            None,
+        )
+        if unit_id is None:
+            return None
+        unit = units[unit_id]
+        override = replace(
+            unit,
+            ddl_path=ddl_file,
+            dml_path=dml_file,
+            ddl_sql=ddl_sql,
+            dml_sql=dml_sql,
+        )
+        probe_units = dict(units)
+        probe_units[unit_id] = override
+        if not unit_has_session_upstream(probe_units, unit_id):
+            return None
+        return unit_id, override
+
+    async def _run_plan(
+        self,
+        repair: bool,
+        *,
+        explicit_units: list[str] | None = None,
+        unit_overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Check every delivery unit in the plan, in dependency order."""
+        plan = build_plan(
+            self.workspace,
+            explicit_units=explicit_units,
+            unit_overrides=unit_overrides,
+        )
+        self.report["mode"] = "plan"
+        self.report["units"] = []
+        if not plan.units:
+            return self._finish(
+                "BLOCKED",
+                "工作区里没有找到 create_*.sql 与 insert_*.sql 交付件，无法校验。",
+            )
+
+        duplicates = find_duplicate_targets(plan.units)
+        if duplicates:
+            return self._finish(
+                "BLOCKED",
+                f"交付单元的目标表名冲突（{', '.join(duplicates)}）：临时表名只保留最后一段，"
+                "冲突的单元会互相覆盖。请先消除重名。",
+            )
+
+        schema, schema_evidence = load_schema_evidence(self.workspace)
+        detector = RuleDetector(self.rules, self.config.get("disabled_rules", []), schema)
+        self.report.update(
+            schema_evidence=schema_evidence,
+            rules_sha256=detector.rules_hash,
+            rule_sources=list(detector.sources),
+            disabled_rules=sorted(detector.disabled_rules),
+        )
+
+        partition_date = self._plan_partition_date()
+        user_account = self._exec_user()
+        table_suffix = table_suffix_for(self.context)
+        round_namespace = uuid4().hex[:8]
+        self.report["round_namespace"] = round_namespace
+        scratch_tables = scratch_tables_for_plan(
+            plan,
+            user_account=user_account,
+            partition_date=partition_date,
+            table_suffix=table_suffix,
+            namespace=round_namespace,
+        )
+        replacements = build_source_replacements(
+            plan,
+            user_account=user_account,
+            partition_date=partition_date,
+            table_suffix=table_suffix,
+            namespace=round_namespace,
+            scratch_tables=scratch_tables,
+        )
+
+        outcomes: list[UnitOutcome] = []
+        failed_upstream: set[str] = set()
+        published: list[tuple[dict[str, Path], dict[str, str], dict[str, str]]] = []
+        unit_dataops: dict[str, dict[str, Any]] = {}
+        created_tables: list[str] = []
+
+        # The upstream DDL is the source of truth for which columns are
+        # partitions. Without it a business filter like status='A' would be
+        # compared against the validation partition date and rejected.
+        partition_columns_by_table: dict[str, set[str]] = {}
+        for unit in plan.units.values():
+            if not unit.target_table:
+                continue
+            cols = partition_columns(unit.ddl_sql)
+            full = unit.target_table.lower()
+            last = full.rsplit(".", 1)[-1]
+            partition_columns_by_table[full] = cols
+            partition_columns_by_table[last] = cols
+
+        contract = load_contract(self.workspace)
+        leaf_ids = {
+            unit_id
+            for unit_id in plan.units
+            if not any(unit_id in other.upstream for other in plan.units.values())
+        }
+
+        # A scratch table only lives as long as the round that created it. A
+        # verdict reused from an earlier round creates no table, so a unit
+        # that a consumer reads must be submitted again — otherwise the
+        # consumer would read a table that was never created.
+        to_execute = plan.units_to_execute()
+        consumed = {
+            parent
+            for unit_id, unit in plan.units.items()
+            if unit_id in to_execute
+            for parent in unit.upstream
+        }
+
+        try:
+            for unit_id in plan.order:
+                unit = plan.units[unit_id]
+                scratch = scratch_tables.get(unit_id) or scratch_table_for(
+                    unit,
+                    user_account=user_account,
+                    partition_date=partition_date,
+                    table_suffix=table_suffix,
+                    namespace=round_namespace,
+                )
+                if not unit.is_complete:
+                    outcomes.append(
+                        UnitOutcome(
+                            id=unit_id,
+                            target_table=unit.target_table,
+                            mode=unit.mode,
+                            status=STATUS_NOT_EXECUTED,
+                            note=unit.note,
+                            upstream=list(unit.upstream),
+                            scratch_table=scratch,
+                        )
+                    )
+                    unit_dataops[unit_id] = {"status": "NOT_EXECUTED", "results": []}
+                    failed_upstream.add(unit_id)
+                    continue
+                blocked_by = [name for name in unit.upstream if name in failed_upstream]
+                if blocked_by:
+                    outcomes.append(
+                        UnitOutcome(
+                            id=unit_id,
+                            target_table=unit.target_table,
+                            mode=unit.mode,
+                            status=STATUS_NOT_EXECUTED,
+                            note=f"上游单元 {', '.join(blocked_by)} 未完成或未通过，本单元未提交",
+                            upstream=list(unit.upstream),
+                            scratch_table=scratch,
+                        )
+                    )
+                    unit_dataops[unit_id] = {"status": "NOT_EXECUTED", "results": []}
+                    failed_upstream.add(unit_id)
+                    continue
+
+                unit_contract = (
+                    contract
+                    if contract is not None and len(leaf_ids) == 1 and unit_id in leaf_ids
+                    else None
+                )
+                try:
+                    outcome, published_pair = await self._run_unit(
+                        unit,
+                        replacements=replacements.get(unit_id, {}),
+                        partition_date=partition_date,
+                        user_account=user_account,
+                        table_suffix=table_suffix,
+                        detector=detector,
+                        repair=repair,
+                        cleanup=False,
+                        reuse=unit_id not in consumed,
+                        partition_columns=partition_columns_by_table,
+                        upstream_fingerprint=self._upstream_fingerprint(plan, unit),
+                        contract=unit_contract,
+                        scratch_table=scratch,
+                        created_tables=created_tables,
+                    )
+                except (asyncio.CancelledError, Exception):
+                    # The unit may have created its scratch table before it
+                    # raised. Its name is unique to this round, so a
+                    # best-effort DROP cannot hit another session's table.
+                    if scratch and scratch not in created_tables:
+                        created_tables.append(scratch)
+                    raise
+                outcomes.append(outcome)
+                unit_dataops[unit_id] = json.loads(json.dumps(self.report.get("dataops") or {}))
+                if published_pair is not None:
+                    published.append(published_pair)
+                if outcome.status != STATUS_PASSED:
+                    failed_upstream.add(unit_id)
+        finally:
+            # The scratch tables are dropped once the whole round is done.
+            # Dropping them per unit would take the upstream's table away
+            # before the downstream unit had read it. Only tables this round
+            # actually created are cleaned, in reverse creation order; a
+            # disabled run, a cache hit, a static failure or a unit whose
+            # upstream failed never created anything. The cleanup must also
+            # run when a unit raises or the run is cancelled, or scratch
+            # tables leak.
+            await self._cleanup_plan_temp_tables(created_tables)
+
+        cleanup_job_ids = (self.report.get("dataops") or {}).get("cleanup_job_ids")
+        aggregated = self._aggregate_plan_dataops(unit_dataops)
+        if cleanup_job_ids:
+            aggregated["cleanup_job_ids"] = cleanup_job_ids
+        self.report["dataops"] = aggregated
+
+        self.report["units"] = [outcome.to_dict() for outcome in outcomes]
+        self._write_report()
+
+        self._record_ledger(outcomes, plan)
+
+        failures = [item for item in outcomes if item.status == STATUS_FAILED]
+        if failures:
+            names = ", ".join(item.id for item in failures)
+            return self._finish("BLOCKED", f"交付单元校验未通过：{names}。")
+        not_executed = [item for item in outcomes if item.status == STATUS_NOT_EXECUTED]
+        if not_executed:
+            names = ", ".join(item.id for item in not_executed)
+            return self._finish("BLOCKED", f"以下交付单元未执行：{names}。")
+
+        for paths, original, candidate in published:
+            self._publish(paths, original, candidate)
+        summary = self._plan_summary(outcomes)
+        return self._finish("PASS", summary)
+
+    def _upstream_fingerprint(self, plan: Any, unit: Any) -> str:
+        """Digest the upstream SQL that determines this unit's scratch schema."""
+        parts: list[dict[str, Any]] = []
+        for parent_id in sorted(unit.upstream):
+            parent = plan.units.get(parent_id)
+            if parent is None:
+                continue
+            parts.append(
+                {
+                    "id": parent_id,
+                    "ddl": digest_text(parent.ddl_sql),
+                    "dml": digest_text(parent.dml_sql) if parent.mode == "full" else "",
+                    "mode": parent.mode,
+                }
+            )
+        if not parts:
+            return ""
+        return digest_text(json.dumps(parts, sort_keys=True))
+
+    def _aggregate_plan_dataops(self, unit_dataops: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        """Combine every unit's DataOps result into one top-level report."""
+        if not unit_dataops:
+            return {"status": "NOT_RUN", "results": []}
+        statuses = {str((item or {}).get("status") or "NOT_RUN") for item in unit_dataops.values()}
+        if "ERROR" in statuses:
+            status = "ERROR"
+        elif "BLOCKED" in statuses:
+            status = "BLOCKED"
+        elif "NOT_RUN" in statuses:
+            status = "NOT_RUN"
+        elif "PASS" in statuses:
+            status = "PASS"
+        elif statuses == {"DISABLED"}:
+            status = "DISABLED"
+        else:
+            status = "NOT_RUN"
+        results: list[dict[str, Any]] = []
+        for unit_id, item in unit_dataops.items():
+            for record in item.get("results") or []:
+                if isinstance(record, dict):
+                    results.append({"unit_id": unit_id, **record})
+        aggregated: dict[str, Any] = {
+            "status": status,
+            "results": results,
+            "units": unit_dataops,
+        }
+        reasons = {item.get("reason") for item in unit_dataops.values() if item.get("reason")}
+        for reason in ("attempts_exhausted", "validation_skipped", "validation_failed"):
+            if reason in reasons:
+                aggregated["reason"] = reason
+                break
+        return aggregated
+
+    async def _cleanup_plan_temp_tables(self, table_names: list[str]) -> None:
+        """Drop the scratch tables this round actually created, downstream first.
+
+        ``table_names`` is appended in topological creation order, so reversing
+        it drops a consumer's table before its source's. A disabled DataOps run
+        skips cleanup entirely: it created nothing, and dropping names derived
+        from the plan could remove a table another session still uses.
+        """
+        if not table_names:
+            return
+        if not self.config.get("dataops_validation_enabled", True):
+            return
+        names: list[str] = []
+        for name in reversed(table_names):
+            if (name or "").strip() and name not in names:
+                names.append(name)
+        if not names:
+            return
+        try:
+            with dataops_settings(self.context):
+                job_ids = await dataops_validate_tool.cleanup_temp_tables(
+                    [],
+                    context=self.context,
+                    context_label="sql_checkers.plan",
+                    table_names=names,
+                )
+            if job_ids:
+                self.report.setdefault("dataops", {})["cleanup_job_ids"] = job_ids
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("[sql_checkers] plan cleanup failed (ignored): %s", exc)
+
+    def _record_ledger(self, outcomes: list[Any], plan: Any) -> None:
+        """Write what was validated into the cross-turn ledger.
+
+        The ledger is what lets the next turn know that a unit was already
+        checked, and that a change to an upstream unit invalidated its
+        consumers.
+        """
+        ledger = Ledger.load(self.workspace, turn=0)
+        ledger.turn += 1
+        for outcome in outcomes:
+            unit = plan.units.get(outcome.id)
+            if unit is None:
+                continue
+            digest = {
+                "ddl": digest_text(unit.ddl_sql),
+                "dml": digest_text(unit.dml_sql),
+            }
+            entry = ledger.entry(outcome.id) or UnitLedger(
+                id=outcome.id, target_table=unit.target_table
+            )
+            entry.target_table = unit.target_table
+            entry.ddl = unit.ddl_path.name if unit.ddl_path else ""
+            entry.dml = unit.dml_path.name if unit.dml_path else ""
+            entry.digest = digest
+            entry.mode = outcome.mode
+            entry.upstream = list(unit.upstream)
+            entry.status = outcome.status
+            if outcome.status == STATUS_PASSED:
+                entry.last_validated_turn = ledger.turn
+                entry.last_validated_digest = dict(digest)
+            ledger.record(entry)
+        ledger.save()
+
+    def _plan_partition_date(self) -> str:
+        """Return the partition date every statement in this plan uses.
+
+        The date is computed once. Recomputing it per statement would let a
+        session that crosses midnight build the DDL under one date and the
+        INSERT under another, and the INSERT would not find its table.
+        """
+        return dataops_validate_tool.partition_date_for_validation()
+
+    def _exec_user(self) -> str:
+        """Return the account the scratch tables are named after."""
+        try:
+            return dataops_validate_tool._get_user_account(self.context)
+        except Exception:  # noqa: BLE001
+            return "anonymous"
+
+    async def _run_unit(
+        self,
+        unit: Any,
+        *,
+        replacements: dict[str, str],
+        partition_date: str,
+        user_account: str,
+        table_suffix: str,
+        detector: RuleDetector,
+        repair: bool,
+        cleanup: bool = True,
+        reuse: bool = True,
+        partition_columns: dict[str, set[str]] | None = None,
+        upstream_fingerprint: str = "",
+        contract: dict[str, Any] | None = None,
+        scratch_table: str = "",
+        created_tables: list[str] | None = None,
+    ) -> tuple[Any, tuple[dict[str, Path], dict[str, str], dict[str, str]] | None]:
+        """Check one unit: static rules first, then DataOps."""
+        scratch = scratch_table or scratch_table_for(
+            unit,
+            user_account=user_account,
+            partition_date=partition_date,
+            table_suffix=table_suffix,
+        )
+        outcome = UnitOutcome(
+            id=unit.id,
+            target_table=unit.target_table,
+            mode=unit.mode,
+            status=STATUS_FAILED,
+            upstream=list(unit.upstream),
+            scratch_table=scratch,
+        )
+        self.report["dataops"] = {"status": "NOT_RUN", "results": []}
+
+        original = {"ddl": unit.ddl_sql, "dml": unit.dml_sql or ""}
+        candidate = dict(original)
+
+        # Chain mode applies the same bounded repair loop as the single-pair
+        # path: a rule finding is repaired and re-verified before submission.
+        # The repaired SQL is what gets rewritten, submitted and published.
+        for scope in SCOPES:
+            findings = detector.detect(candidate)
+            scoped = [item for item in findings if item.scope == scope]
+            self.report.get("steps").append(
+                {
+                    "unit_id": unit.id,
+                    "scope": scope,
+                    "phase": "detect",
+                    "model_calls": 0,
+                    "sql_sha256": _sql_digest(candidate),
+                    "issues": [item.to_dict() for item in scoped],
+                }
+            )
+            self._write_report()
+            errors = scoped
+            while errors:
+                issue = errors[0]
+                if not repair:
+                    self.report.update(issues=[item.to_dict() for item in findings])
+                    outcome.note = "检测到未解决问题；repair=false，未调用修复模型。"
+                    return outcome, None
+                updated = await self._repair_issue(candidate, issue, detector)
+                if updated is None:
+                    self.report.update(
+                        issues=[item.to_dict() for item in detector.detect(candidate)]
+                    )
+                    outcome.note = "模型未在预算内提供满足约束的修复。"
+                    return outcome, None
+                candidate = updated
+                self._save_candidate(candidate)
+                errors = [item for item in detector.detect(candidate) if item.scope == scope]
+        remaining = detector.detect(candidate)
+        self.report.update(issues=[item.to_dict() for item in remaining])
+        if remaining:
+            outcome.note = "最终全量程序复检存在未解决问题。"
+            return outcome, None
+
+        contract_findings = check_static_semantics(
+            candidate["ddl"], candidate["dml"], self.workspace
+        )
+        if not contract_findings and contract is not None:
+            contract_findings = check_contract(candidate["ddl"], candidate["dml"], contract)
+        if contract_findings:
+            self._record_contract_findings(unit.id, contract_findings)
+            outcome.note = self._contract_failure_message(contract_findings)
+            return outcome, None
+
+        repaired_unit = replace(
+            unit,
+            ddl_sql=candidate["ddl"],
+            dml_sql=candidate["dml"],
+        )
+        rewritten, applied, problems = rewrite_unit_artifacts(
+            repaired_unit,
+            replacements=replacements,
+            partition_date=partition_date,
+            partition_columns=partition_columns,
+            scratch_table=scratch,
+        )
+        outcome.rewrites = applied
+        if problems:
+            outcome.note = "；".join(problems)
+            return outcome, None
+
+        # The DDL is rewritten too: a CTAS / CREATE TABLE ... LIKE reads its
+        # source inside the CREATE, so submitting the original DDL would read
+        # the production table instead of the upstream scratch table.
+        submitted = {
+            "ddl": rewritten.get("ddl") or candidate["ddl"],
+            "dml": rewritten.get("dml") if candidate["dml"] else "",
+        }
+        self._save_candidate(candidate)
+        kinds = ("ddl",) if unit.mode == MODE_SCHEMA_ONLY else ("ddl", "dml")
+        paths = {"ddl": unit.ddl_path, "dml": unit.dml_path}
+        passed = await self._validate_dataops(
+            submitted,
+            paths,
+            kinds,
+            partition_date=partition_date,
+            cleanup=cleanup,
+            reuse=reuse,
+            upstream_fingerprint=upstream_fingerprint,
+            logical_candidate=candidate,
+            created_table=scratch,
+            created_tables=created_tables,
+        )
+        if not passed:
+            outcome.note = self._dataops_failure_summary()
+            return outcome, None
+
+        outcome.status = STATUS_PASSED
+        if unit.mode == MODE_SCHEMA_ONLY:
+            outcome.note = "DML 未执行（无下游引用其新增列）"
+        return outcome, (paths, original, candidate)
+
+    def _record_contract_findings(self, unit_id: str, findings: list[dict[str, Any]]) -> None:
+        """Attach one unit's static-contract findings to the plan report."""
+        bucket = self.report.setdefault("contract_issues", [])
+        for item in findings:
+            bucket.append({"unit_id": unit_id, **item})
+
+    @staticmethod
+    def _contract_failure_message(findings: list[dict[str, Any]]) -> str:
+        """Render contract findings the same way the single-pair path does."""
+        detail = "；".join(f"{item.get('code')}: {item.get('message')}" for item in findings)
+        return f"交付契约检查未通过：{detail}"
+
+    def _plan_summary(self, outcomes: list[Any]) -> str:
+        """Build the summary a multi-unit run reports to the agent."""
+        passed = [item for item in outcomes if item.status == STATUS_PASSED]
+        skipped = [item for item in outcomes if item.status == STATUS_NOT_EXECUTED]
+        parts = [f"{len(passed)} 个交付单元校验通过"]
+        if skipped:
+            names = ", ".join(item.id for item in skipped)
+            parts.append(f"未执行：{names}")
+        modes = {item.mode for item in passed if item.mode != "full"}
+        if modes:
+            parts.append("部分上游单元只执行了 DDL（语法校验取一年之后的分区，不校验数据）")
+        return "；".join(parts)
+
+    async def _run_single_pair(self, ddl_path: str, dml_path: str, repair: bool) -> dict[str, Any]:
+        """Check one CREATE/INSERT pair, as the checker has always done."""
+        paths = {"ddl": self._sql_path(ddl_path), "dml": self._sql_path(dml_path)}
+        if paths.get("ddl") == paths.get("dml"):
+            raise ValueError("DDL and DML must be separate files")
+        original = {kind: path.read_text(encoding="utf-8") for kind, path in paths.items()}
+        for kind, sql in original.items():
+            (self.report_dir / f"original_{kind}.sql").write_text(sql, encoding="utf-8")
+        schema, schema_evidence = load_schema_evidence(self.workspace)
+        detector = RuleDetector(self.rules, self.config.get("disabled_rules", []), schema)
+        self.report.update(schema_evidence=schema_evidence)
+        self.report.update(
+            rules_sha256=detector.rules_hash,
+            rule_sources=list(detector.sources),
+            disabled_rules=sorted(detector.disabled_rules),
+        )
+        candidate = dict(original)
+        for scope in SCOPES:
+            findings = detector.detect(candidate)
+            scoped = [item for item in findings if item.scope == scope]
+            errors = scoped
+            self.report.get("steps").append(
+                {
+                    "scope": scope,
+                    "phase": "detect",
+                    "model_calls": 0,
+                    "sql_sha256": _sql_digest(candidate),
+                    "issues": [item.to_dict() for item in scoped],
+                }
+            )
+            self._write_report()
+            while errors:
+                issue = errors[0]
+                if not repair:
+                    return self._blocked(
+                        candidate, detector, "检测到未解决问题；repair=false，未调用修复模型。"
+                    )
+                updated = await self._repair_issue(candidate, issue, detector)
+                if updated is None:
+                    return self._blocked(candidate, detector, "模型未在预算内提供满足约束的修复。")
+                candidate = updated
+                self._save_candidate(candidate)
+                errors = [item for item in detector.detect(candidate) if item.scope == scope]
+        remaining = detector.detect(candidate)
+        self.report.update(
+            issues=[item.to_dict() for item in remaining],
+            final_sql_sha256=_sql_digest(candidate),
+        )
+        if remaining:
+            return self._blocked(candidate, detector, "最终全量程序复检存在未解决问题。")
+        static_findings = check_static_semantics(
+            candidate.get("ddl", ""), candidate.get("dml", ""), self.workspace
+        )
+        if static_findings:
+            return self._blocked_contract(candidate, static_findings)
+        contract = load_contract(self.workspace)
+        if contract is not None:
+            contract_findings = check_contract(
+                candidate.get("ddl", ""), candidate.get("dml", ""), contract
+            )
+            if contract_findings:
+                return self._blocked_contract(candidate, contract_findings)
+        self._save_candidate(candidate)
+        if not await self._validate_dataops(candidate, paths):
+            return self._finish("BLOCKED", self._dataops_failure_summary())
+        self._publish(paths, original, candidate)
+        summary = (
+            "程序规则和 DataOps 校验通过。"
+            if self.config.get("dataops_validation_enabled", True)
+            else ("程序规则检查通过；DataOps 校验已由配置关闭，未执行。")
+        )
+        return self._finish("PASS", summary)
 
     def _dataops_failure_summary(self) -> str:
         """Build the model-visible summary for a failed DataOps validation.
@@ -415,7 +1038,60 @@ class SQLCheckerPipeline:
                 self._write_report()
         return None
 
-    async def _validate_dataops(self, candidate: dict[str, str], paths: dict[str, Path]) -> bool:
+    async def _validate_dataops(
+        self,
+        candidate: dict[str, str],
+        paths: dict[str, Path],
+        kinds: tuple[str, ...] = ("ddl", "dml"),
+        partition_date: str | None = None,
+        cleanup: bool = True,
+        reuse: bool = True,
+        upstream_fingerprint: str = "",
+        *,
+        logical_candidate: dict[str, str] | None = None,
+        created_table: str = "",
+        created_tables: list[str] | None = None,
+    ) -> bool:
+        """Submit the candidate statements to DataOps and report the verdict.
+
+        ``kinds`` narrows what is submitted. A unit whose consumers read only
+        the columns its DDL declares runs its DDL alone: the syntax-check
+        chain reads a partition one year ahead and therefore never sees rows,
+        so the upstream DML cannot change the downstream result.
+
+        ``partition_date`` is the date the plan side already computed. It is
+        passed down so the scratch table names agree on both sides: the plan
+        side derives the upstream's scratch name from it, and the submit side
+        derives the same name from the date it would otherwise recompute.
+        A recomputation could straddle midnight and name two different tables.
+
+        ``cleanup`` drops this unit's scratch table when the submission ends.
+        A multi-unit run turns it off: an upstream unit's scratch table must
+        outlive its own submission, because the downstream unit reads it.
+        The round cleans up in reverse topological order instead.
+
+        ``reuse`` allows a previous round's verdict to stand in for this one.
+        It is only safe when nothing depends on this unit's scratch table
+        existing right now. The cached verdict says "this SQL's syntax is
+        fine"; the scratch table from that round was dropped when that round
+        ended. So a unit that a consumer reads must be submitted again, or the
+        consumer would read a table that was never created. That re-submission
+        only materializes the scratch table: when the SQL and its upstream
+        fingerprint are unchanged it does not spend attempt budget. If the
+        materialization fails, the cached verdict is dropped and the failure
+        does count against the budget.
+
+        ``upstream_fingerprint`` digests the upstream DDL (and DML when the
+        upstream runs fully) that decides this unit's scratch schema. A cached
+        verdict is only valid while both the SQL and that fingerprint match.
+        The cache digest is computed from ``logical_candidate`` (the SQL the
+        user wrote, before the per-round scratch rewrite) so a fresh round
+        namespace does not invalidate an otherwise unchanged verdict.
+
+        ``created_table``/``created_tables`` record a scratch table only when
+        its DDL is actually submitted. A disabled run, a cache reuse, a static
+        failure or a skipped unit creates nothing and must not enter cleanup.
+        """
         enabled = self.config.get("dataops_validation_enabled", True)
         if not isinstance(enabled, bool):
             raise ValueError("dataops_validation_enabled must be a boolean")
@@ -427,61 +1103,121 @@ class SQLCheckerPipeline:
 
         # Persist the per-SQL attempt budget for this DDL/DML pair across tool calls,
         # including calls after the Agent changes the SQL. Concurrent calls fail closed.
-        identity = _sql_digest({kind: str(path) for kind, path in paths.items()})
+        # The kinds are part of the identity: a unit validated with its DDL alone
+        # and the same unit validated with its DML are different results, and
+        # reusing one for the other would report a stale verdict.
+        identity = _sql_digest(
+            {kind: str(path) for kind, path in paths.items()} | {"kinds": ",".join(kinds)}
+        )
         state_path = self.report_dir.parent / f"dataops_{identity}.json"
         lock_path = state_path.with_suffix(".lock")
         with lock_path.open("x", encoding="utf-8"):
             pass
         dataops: dict[str, Any] = {"status": "RUNNING", "results": []}
         self.report.update(dataops=dataops)
+        sql_digest = _sql_digest(candidate if logical_candidate is None else logical_candidate)
         try:
             state = (
                 json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
             )
-            if state.get("passed_sql_sha256") == _sql_digest(candidate):
+            cached_pass = (
+                state.get("passed_sql_sha256") == sql_digest
+                and state.get("passed_upstream_sha256", "") == upstream_fingerprint
+            )
+            if reuse and cached_pass:
+                # The cached verdict is about the SQL, not about the scratch
+                # table. Reusing it is only correct when nothing reads this
+                # unit's scratch table in this round.
                 dataops.update(status="PASS", reused=True, source_report=state.get("report_path"))
                 return True
-            for kind in ("ddl", "dml"):
+            # A consumed unit with an unchanged verdict still has to be
+            # submitted to recreate its scratch table. That is a pure
+            # materialization: it must not spend any of the validation budget.
+            materialize = (not reuse) and cached_pass
+            for kind in kinds:
                 previous = state.get(kind, {})
-                attempt = previous.get("attempt", 0) + 1
-                if attempt > self._max_dataops_attempts:
-                    attempts_used = {
-                        "ddl": int((state.get("ddl") or {}).get("attempt", 0)),
-                        "dml": int((state.get("dml") or {}).get("attempt", 0)),
-                    }
-                    attempt_history = {
-                        file_kind: list((state.get(file_kind) or {}).get("attempts") or [])
-                        for file_kind in ("ddl", "dml")
-                    }
-                    dataops.update(
-                        _describe_attempt_budget(
-                            exhausted_file=kind,
-                            max_attempts=self._max_dataops_attempts,
-                            attempts_used=attempts_used,
-                            attempt_history=attempt_history,
+                previous_attempt = int(previous.get("attempt", 0) or 0)
+                previous_attempts = list(previous.get("attempts") or [])
+                if materialize:
+                    # Re-run as the same already-validated attempt. The budget
+                    # record is only updated if this re-submission fails.
+                    attempt = max(1, min(previous_attempt, self._max_dataops_attempts))
+                    record_attempt = previous_attempt + 1
+                else:
+                    attempt = previous_attempt + 1
+                    record_attempt = attempt
+                    if attempt > self._max_dataops_attempts:
+                        attempts_used = {
+                            "ddl": int((state.get("ddl") or {}).get("attempt", 0)),
+                            "dml": int((state.get("dml") or {}).get("attempt", 0)),
+                        }
+                        attempt_history = {
+                            file_kind: list((state.get(file_kind) or {}).get("attempts") or [])
+                            for file_kind in ("ddl", "dml")
+                        }
+                        dataops.update(
+                            _describe_attempt_budget(
+                                exhausted_file=kind,
+                                max_attempts=self._max_dataops_attempts,
+                                attempts_used=attempts_used,
+                                attempt_history=attempt_history,
+                            )
                         )
-                    )
-                    dataops["status"] = "BLOCKED"
-                    return False
-                record = {"file": kind, "attempt": attempt, "status": "RUNNING"}
+                        dataops["status"] = "BLOCKED"
+                        return False
+                record = {"file": kind, "attempt": record_attempt, "status": "RUNNING"}
                 dataops.get("results", []).append(record)
-                state.update({kind: {**previous, "attempt": attempt}})
-                state_path.write_text(
-                    json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
-                )
+                if not materialize:
+                    state.update({kind: {**previous, "attempt": attempt}})
+                    state_path.write_text(
+                        json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
+                    )
                 self._write_report()
+                if kind == "ddl" and created_table and created_tables is not None:
+                    if created_table not in created_tables:
+                        created_tables.append(created_table)
                 try:
                     with dataops_settings(self.context, "sql_checkers"):
+                        # The partition date is passed only when the plan side
+                        # computed one. A single-pair run lets the submit side
+                        # derive its own, so the call keeps its previous shape.
+                        extra = {"_partition_date": partition_date} if partition_date else {}
+                        if not cleanup:
+                            # A multi-unit chain: this unit's scratch table is
+                            # the source its downstream unit reads. The wrapper
+                            # drops it as soon as this submission ends, so the
+                            # wrapper is told to keep it. The chain's own round
+                            # cleanup drops every table in reverse dependency
+                            # order once every unit is done.
+                            extra["_keep_scratch_table"] = True
                         result = await dataops_validate_tool.dataops_validate_sql_with_log_analysis(
                             candidate.get(kind, ""),
                             attempt=attempt,
-                            prior_attempts=previous.get("attempts", []),
+                            prior_attempts=previous_attempts,
                             context=self.context,
                             _enable_thinking=self._enable_thinking,
+                            **extra,
                         )
                 except Exception as exc:
                     record.update(status="ERROR", error_type=type(exc).__name__)
                     dataops.update(status="ERROR")
+                    if materialize:
+                        # The materialization consumed a submission after all.
+                        state.update(
+                            {
+                                kind: {
+                                    "attempt": record_attempt,
+                                    "attempts": previous_attempts + [record],
+                                }
+                            }
+                        )
+                        state.pop("passed_sql_sha256", None)
+                        state.pop("passed_upstream_sha256", None)
+                        state_path.write_text(
+                            json.dumps(state, ensure_ascii=False, indent=2),
+                            encoding="utf-8",
+                        )
+                        self._write_report()
                     return False
                 skipped = bool(result.get("skipped"))
                 passed = result.get("passed") is True and not skipped
@@ -502,11 +1238,35 @@ class SQLCheckerPipeline:
                 record.update(
                     status="SKIPPED" if skipped else "PASS" if passed else "BLOCKED", detail=detail
                 )
+                if materialize:
+                    if passed:
+                        # Keep the existing attempt records untouched: a
+                        # successful re-materialization spends no budget.
+                        continue
+                    state.update(
+                        {
+                            kind: {
+                                "attempt": record_attempt,
+                                "attempts": previous_attempts + [record],
+                            }
+                        }
+                    )
+                    state.pop("passed_sql_sha256", None)
+                    state.pop("passed_upstream_sha256", None)
+                    state_path.write_text(
+                        json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
+                    )
+                    dataops.update(
+                        status="BLOCKED",
+                        reason="validation_skipped" if skipped else "validation_failed",
+                    )
+                    self._write_report()
+                    return False
                 state.update(
                     {
                         kind: {
                             "attempt": attempt,
-                            "attempts": previous.get("attempts", []) + [record],
+                            "attempts": previous_attempts + [record],
                         }
                     }
                 )
@@ -522,14 +1282,16 @@ class SQLCheckerPipeline:
                     return False
             dataops.update(status="PASS")
             state.update(
-                passed_sql_sha256=_sql_digest(candidate),
+                passed_sql_sha256=sql_digest,
+                passed_upstream_sha256=upstream_fingerprint,
                 report_path=str(self.report_dir / "report.json"),
             )
             state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
             return True
         finally:
             try:
-                await self._cleanup_round_temp_tables(candidate)
+                if cleanup:
+                    await self._cleanup_round_temp_tables(candidate)
             finally:
                 lock_path.unlink()
 
@@ -616,7 +1378,13 @@ class SQLCheckerPipeline:
             for kind in written:
                 paths.get(kind).write_text(original.get(kind, ""), encoding="utf-8")
             raise
-        self.report.update(changed_files=[str(paths.get(kind)) for kind in written])
+        if written:
+            changed = list(self.report.get("changed_files") or [])
+            for kind in written:
+                item = str(paths.get(kind))
+                if item not in changed:
+                    changed.append(item)
+            self.report.update(changed_files=changed)
 
     def _finish(self, status: str, summary: str) -> dict[str, Any]:
         self.report.update(

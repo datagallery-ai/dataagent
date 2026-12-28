@@ -95,11 +95,11 @@ def test_artifact_paths_hide_runtime_and_reject_escape(tmp_path):
     """The checker only accepts visible SQL artifacts within the session workspace."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / "create.sql").write_text(DDL)
+    (workspace / "create.sql").write_text(DDL, encoding="utf-8")
     hidden = workspace / ".runtime"
     hidden.mkdir()
-    (hidden / "config.sql").write_text(DDL)
-    (tmp_path / "outside.sql").write_text(DDL)
+    (hidden / "config.sql").write_text(DDL, encoding="utf-8")
+    (tmp_path / "outside.sql").write_text(DDL, encoding="utf-8")
     pipeline = SQLCheckerPipeline(workspace, None, RULES)
     assert pipeline._sql_path("create.sql") == workspace / "create.sql"
     for name in (".runtime/config.sql", "../outside.sql"):
@@ -113,16 +113,16 @@ def test_outer_join_filter_is_preserved_without_repair(tmp_path):
 SELECT f.user_id, COUNT(*) AS cnt
 FROM src f LEFT JOIN dim d ON f.user_id = d.user_id
 WHERE d.user_id IS NOT NULL GROUP BY f.user_id"""
-    (tmp_path / "create.sql").write_text(DDL)
-    (tmp_path / "insert.sql").write_text(dml)
+    (tmp_path / "create.sql").write_text(DDL, encoding="utf-8")
+    (tmp_path / "insert.sql").write_text(dml, encoding="utf-8")
     pipeline = SQLCheckerPipeline(tmp_path, None, RULES, {"dataops_validation_enabled": False})
     report = asyncio.run(pipeline.run("create.sql", "insert.sql", repair=False))
     assert report.get("status") == "PASS"
     assert report.get("issues") == []
     assert report.get("model_calls") == 0
     assert not report.get("changed_files")
-    assert (tmp_path / "create.sql").read_text() == DDL
-    assert (tmp_path / "insert.sql").read_text() == dml
+    assert (tmp_path / "create.sql").read_text(encoding="utf-8") == DDL
+    assert (tmp_path / "insert.sql").read_text(encoding="utf-8") == dml
 
 
 def _patch(issue, file, old_text, new_text):
@@ -205,7 +205,7 @@ def _dataops_pipeline(workspace, enabled=True, **extra_config):
     for kind, sql in (("create", DDL), ("insert", DML)):
         path = workspace / f"{kind}.sql"
         if not path.exists():
-            path.write_text(sql)
+            path.write_text(sql, encoding="utf-8")
     context = SimpleNamespace(
         session=SimpleNamespace(outputs=workspace), get_plugin_config=lambda _: {"dataops": {}}
     )
@@ -293,7 +293,9 @@ def test_dataops_order_and_persistent_retry_budget(tmp_path, monkeypatch, failin
         report = asyncio.run(_dataops_pipeline(tmp_path).run("create.sql", "insert.sql"))
         if failing_kind:
             # An Agent editing the SQL must not silently get a fresh retry budget.
-            (tmp_path / "insert.sql").write_text(DML + f" -- revision {attempt_index}")
+            (tmp_path / "insert.sql").write_text(
+                DML + f" -- revision {attempt_index}", encoding="utf-8"
+            )
     if failing_kind is None:
         assert calls == [("ddl", 1, 0), ("dml", 1, 0)]
         assert report.get("status") == "PASS"
@@ -305,8 +307,8 @@ def test_dataops_order_and_persistent_retry_budget(tmp_path, monkeypatch, failin
         ]
         assert report.get("status") == "BLOCKED"
         assert report.get("dataops", {}).get("reason") == "attempts_exhausted"
-    assert (tmp_path / "create.sql").read_text() == DDL
-    assert (tmp_path / "insert.sql").read_text() == (
+    assert (tmp_path / "create.sql").read_text(encoding="utf-8") == DDL
+    assert (tmp_path / "insert.sql").read_text(encoding="utf-8") == (
         DML + f" -- revision {max_attempts}" if failing_kind else DML
     )
 

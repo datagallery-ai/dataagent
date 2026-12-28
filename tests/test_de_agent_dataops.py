@@ -23,6 +23,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from dataagent.extensions.loading import PythonLoader
+from dataagent.extensions.tools import collect_tools
 
 PLUGIN = Path(__file__).resolve().parents[1] / "dataagent/plugins/de-agent"
 
@@ -291,6 +292,45 @@ async def test_probe_validation_and_disabled_tools(tmp_path):
     ] == "dataops_disabled"
 
 
+async def test_probe_reports_real_cause_when_mcp_transport_fails(tmp_path, monkeypatch):
+    """An MCP transport failure must not surface as "unhandled errors in a TaskGroup"."""
+    function, module = load("utils/dataops_probe_tool.py:dataops_probe_table")
+
+    async def submit_job(**kwargs):
+        # The MCP transport runs inside a task group, so a connection failure
+        # arrives as an exception group whose str() is opaque.
+        async def boom():
+            raise ConnectionRefusedError("connection refused")
+
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(boom())
+        except BaseExceptionGroup as group:
+            raise group
+
+    class Client:
+        async def submit_job(self, **kwargs):
+            return await submit_job(**kwargs)
+
+    monkeypatch.setattr(module, "_check_skip_conditions", lambda sql, context: (None, Client()))
+    monkeypatch.setattr(module, "_get_dataops_env", lambda: "integration")
+
+    result = await function("db.t", ["id"], sample_size=5, context=runtime(tmp_path).context)
+    assert result["ok"] is False
+    assert result["reason"] == "execute_failed"
+    assert "TaskGroup" not in result["error"]
+    assert "connection refused" in result["error"]
+
+
+def test_describe_exception_unwraps_nested_exception_groups():
+    describe, _ = load("utils/dataops_log_utils.py:describe_exception")
+    inner = ConnectionRefusedError("connection refused")
+    nested = BaseExceptionGroup("outer", [BaseExceptionGroup("inner", [inner])])
+    assert "TaskGroup" not in describe(nested)
+    assert "connection refused" in describe(nested)
+    assert describe(ValueError("bad")) == "ValueError: bad"
+
+
 def test_quality_config_and_three_registered_checkers(tmp_path):
     resolve, _ = load("utils/dataops_quality_check.py:resolve_config")
     config = resolve(
@@ -315,6 +355,38 @@ async def test_static_failure_never_executes_dataops(tmp_path, monkeypatch):
     result = await function(str(ddl), str(dml), rt, repair=False)
     assert result["status"] == "BLOCKED"
     remote.assert_not_awaited()
+
+
+def test_every_plugin_tool_has_a_generatable_call_schema(tmp_path):
+    """Token counting builds a JSON schema per tool; one bad schema kills the run.
+
+    ``ToolRuntime | None`` hides the parameter from LangChain's injected-arg
+    detection, so it stays in the tool-call schema and a runtime object has no
+    JSON schema — schema generation then raises and the whole agent run dies.
+    """
+    from langchain_core.messages import HumanMessage
+    from langchain_core.messages.utils import count_tokens_approximately
+
+    from dataagent.config.declarations import PluginSpec
+    from dataagent.config.strict_yaml import read_yaml
+
+    plugin_root = PLUGIN
+    spec = PluginSpec.model_validate(read_yaml(plugin_root / ".plugin.yaml"))
+    registry = {}
+    collect_tools(plugin_root, spec, PythonLoader(), registry)
+    assert registry
+
+    for name, tool in registry.items():
+        try:
+            tool.tool_call_schema.model_json_schema()
+        except Exception as exc:  # pragma: no cover - only on regression
+            raise AssertionError(f"{name} has an ungeneratable schema: {exc}") from exc
+
+    # The real crash path: counting tokens with the tool schemas attached.
+    total = count_tokens_approximately(
+        [HumanMessage(content="hello")], tools=list(registry.values())
+    )
+    assert total > 0
 
 
 async def test_quality_checks_run_concurrently_and_preserve_partial_metrics(tmp_path, monkeypatch):

@@ -49,9 +49,14 @@ from utils.dataops_log_utils import (
     bound_error_excerpt,
     bound_error_fields,
     bound_text,
+    describe_exception,
 )
 from utils.dataops_mcp import IntegrationClient, dataops_options, getenv, invoke_model_text
 from utils.dataops_prod_adapter import prod_collect_result, prod_execute_sql, prod_get_query_result
+from utils.sql_temp_names import (
+    build_temp_table_name,
+    sanitize_table_name,
+)
 from utils.validation_model import resolve_thinking, validation_llm_kwargs
 
 logger = logging.getLogger(__name__)
@@ -248,8 +253,11 @@ def _sanitize_table_name(name: str) -> str:
        残留表永远删不掉。
 
     统一收敛成 ``[A-Za-z0-9_]``，建表侧和清理闸门用同一套字符集，两边永远对得上。
+
+    实现见 :mod:`utils.sql_temp_names` —— 临时表名的推导规则只有那一份，
+    提交侧和 plan 侧共用，避免两边算法漂移。
     """
-    return re.sub(r"[^A-Za-z0-9_]", "_", name or "")
+    return sanitize_table_name(name)
 
 
 _MAX_FULL_TABLE_LEN = 100
@@ -259,16 +267,12 @@ _CLEANUP_DROP_TIMEOUT_SEC = 300
 def _get_temp_table_name(
     original_table: str, user_account: str, today: str, table_suffix: str
 ) -> str:
-    """Build the adhoctemp.tmp_{user}_{date}_{table} name, truncated to _MAX_FULL_TABLE_LEN."""
-    sanitized = _sanitize_table_name(original_table)
-    if "." in original_table:
-        sanitized = sanitized.split("_")[-1]
-    prefix = f"adhoctemp.tmp_{_sanitize_table_name(user_account)}_{today}_"
-    max_suffix = _MAX_FULL_TABLE_LEN - len(prefix)
-    if len(sanitized) > max_suffix:
-        sanitized = sanitized[:max_suffix]
-    suffix = _sanitize_table_name(table_suffix) if table_suffix else ""
-    return f"{prefix}{sanitized}" if not suffix else f"{prefix}{sanitized}_{suffix}"
+    """Build the adhoctemp.tmp_{user}_{date}_{table} name, truncated to _MAX_FULL_TABLE_LEN.
+
+    The rule itself lives in :mod:`utils.sql_temp_names` so the submit side and
+    the plan side cannot drift apart.
+    """
+    return build_temp_table_name(original_table, user_account, today, table_suffix)
 
 
 _INSERT_RE = re.compile(r"\binsert\s+(?:overwrite\s+|into\s+)?(?:table\s+)?", re.IGNORECASE)
@@ -464,10 +468,20 @@ def _replace_target_table(
             )
         )
 
-        table_name = _last_identifier_segment(create_match.group("ref"))
-        if not table_name:
-            return full_match
-        temp_table = _get_temp_table_name(table_name, user_account, partition_date, table_suffix)
+        table_ref = create_match.group("ref")
+        plain_ref = table_ref.replace("`", "").strip()
+        if _is_adhoctemp_temp_table(plain_ref):
+            # The plan side already rewrote the target to the exact scratch
+            # table name. Re-prefixing it would create a different table from
+            # the one downstream units read.
+            temp_table = plain_ref
+        else:
+            table_name = _last_identifier_segment(table_ref)
+            if not table_name:
+                return full_match
+            temp_table = _get_temp_table_name(
+                table_name, user_account, partition_date, table_suffix
+            )
 
         # Find parentheses content
         paren_start = full_match.find("(", create_match.end())
@@ -494,16 +508,21 @@ def _replace_target_table(
         if not insert_match:
             return full_match
 
-        table_name = _last_identifier_segment(insert_match.group("ref"))
-        if not table_name:
-            return full_match
-        temp_table = _get_temp_table_name(table_name, user_account, partition_date, table_suffix)
+        original = insert_match.group("ref")
+        plain_ref = original.replace("`", "").strip()
+        if _is_adhoctemp_temp_table(plain_ref):
+            temp_table = plain_ref
+        else:
+            table_name = _last_identifier_segment(original)
+            if not table_name:
+                return full_match
+            temp_table = _get_temp_table_name(
+                table_name, user_account, partition_date, table_suffix
+            )
 
         # Replace original table name — 替换的是**整段表引用**（含库前缀和
         # 反引号），不是只替换最后一段，否则 `biads`.`ads_x` 这种写法会留下
         # 半截原名。
-        original = insert_match.group("ref")
-
         return full_match.replace(original, temp_table, 1)
 
     result = sql
@@ -1110,7 +1129,7 @@ async def _submit_and_poll(
         return result_status, job_id, result
 
     except Exception as exc:  # noqa: BLE001
-        return "error", None, {"error": f"dataops MCP call failed: {exc}"}
+        return "error", None, {"error": f"dataops MCP call failed: {describe_exception(exc)}"}
 
 
 # ============================================================================
@@ -1515,6 +1534,7 @@ async def dataops_validate_sql_with_log_analysis(
     prior_attempts: list[dict[str, Any]] | None = None,
     _partition_date: str | None = None,
     _enable_thinking: bool | None = None,
+    _keep_scratch_table: bool = False,
     context: AgentContext,
 ) -> dict[str, Any]:
     """Validate SQL and fetch + analyze OBS log on failure in a single tool call.
@@ -1522,6 +1542,14 @@ async def dataops_validate_sql_with_log_analysis(
     This is a convenience wrapper that combines ``dataops_validate_sql`` with
     in-process log analysis. Use this when you want structured error analysis
     without polluting the main context with raw log content.
+
+    ``_keep_scratch_table`` keeps the scratch table alive after this call.
+
+    A multi-unit chain needs it: an upstream unit's scratch table is the
+    source its downstream unit reads, so dropping it as soon as the upstream
+    submission ends would leave the downstream reading a table that no longer
+    exists. The chain's own round cleanup drops every table in reverse
+    dependency order once every unit is done.
 
     The in-process analyzer handles:
     1. Fetching OBS log using log_file_info
@@ -1633,7 +1661,11 @@ async def dataops_validate_sql_with_log_analysis(
     # DDL（CREATE TABLE）的临时表**不**在这里删：同一对的 INSERT OVERWRITE
     # 要写进这张表，它必须活到 DML 跑完。DDL 那一侧的清理由调用方在
     # 一轮结束后统一做（见 ``cleanup_temp_tables``）。
-    needs_cleanup = not _is_create_sql(sql)
+    #
+    # 多单元链路里，上游单元的 DML 目标表是**下游要读的那张表** —— 提交完就
+    # 删掉，下游只能读到「表不存在」。所以这条链路由调用方显式要求保留，
+    # 由链路的轮次收尾统一按逆拓扑顺序清理。
+    needs_cleanup = not _is_create_sql(sql) and not _keep_scratch_table
 
     async def _cleanup_scratch_table() -> str | None:
         """Drop the DML scratch table; never raises, never affects the verdict.
@@ -3283,6 +3315,7 @@ async def cleanup_temp_tables(
     context: AgentContext,
     partition_date: str | None = None,
     context_label: str = "cleanup_temp_tables",
+    table_names: list[str] | tuple[str, ...] = (),
 ) -> list[str]:
     """Drop every adhoctemp scratch table the given SQLs could have created.
 
@@ -3298,6 +3331,9 @@ async def cleanup_temp_tables(
     - DML → 写入用的那张临时表（与 DDL 通常同名，``DROP ... IF EXISTS``
       天然幂等）。
 
+    ``table_names`` 接受**已经推导好的临时表名**，用于多单元链路：那种场景下
+    调用方知道每个单元的临时表名，不必再从 SQL 文本反推。
+
     只删 ``adhoctemp.tmp_*``（见 ``_is_adhoctemp_temp_table``）—— 解析出岔时
     宁可留着，也绝不能删到业务库的真实表。
 
@@ -3306,6 +3342,21 @@ async def cleanup_temp_tables(
     """
     job_ids: list[str] = []
     seen: set[str] = set()
+
+    for name in table_names:
+        if not (name or "").strip():
+            continue
+        try:
+            job_id = await _cleanup_temp_table_by_name(
+                name, context=context, context_label=context_label
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[{context_label}] cleanup failed (ignored): {exc}")
+            continue
+        if job_id and job_id not in seen:
+            seen.add(job_id)
+            job_ids.append(job_id)
+
     for sql in sqls:
         if not (sql or "").strip():
             continue
@@ -3320,6 +3371,56 @@ async def cleanup_temp_tables(
             seen.add(job_id)
             job_ids.append(job_id)
     return job_ids
+
+
+async def _cleanup_temp_table_by_name(
+    table_name: str,
+    *,
+    context: AgentContext,
+    context_label: str = "cleanup_temp_tables",
+) -> str | None:
+    """Drop one scratch table whose name is already known.
+
+    The name is checked against the ``adhoctemp.tmp_*`` pattern before it is
+    used: a name that does not match is left alone rather than dropped, so a
+    derivation mistake can never reach a business table.
+    """
+    name = (table_name or "").strip().strip("`").strip()
+    if not name:
+        return None
+    if not _is_adhoctemp_temp_table(name):
+        logger.warning(
+            f"[{context_label}] cleanup skipped: {name!r} is not an adhoctemp scratch table"
+        )
+        return None
+    if _is_temp_cleanup_disabled():
+        logger.debug(
+            f"[{context_label}] cleanup skipped: DATAOPS_DISABLE_TEMP_CLEANUP is set "
+            f"(preserving adhoctemp table for inspection)"
+        )
+        return None
+
+    if _get_dataops_env() == "prod":
+        return await _drop_one_temp_table_prod(
+            name,
+            60 * 60,
+            context_label=context_label,
+        )
+
+    options = _integration_config(context)
+    if options is None:
+        logger.debug(f"[{context_label}] cleanup skipped: no options client available")
+        return None
+    client = IntegrationClient(dataops_options(context))
+    timeout_sec = min(int(options.get("timeout_s", 60 * 60)), 60 * 60)
+    poll_interval = max(30.0, float(options.get("poll_interval_ms", 30_000)) / 1000.0)
+    return await _drop_one_temp_table(
+        client,
+        name,
+        timeout_sec,
+        poll_interval,
+        context_label=context_label,
+    )
 
 
 def _parse_sql_ast(sql: str) -> exp.Expression | None:

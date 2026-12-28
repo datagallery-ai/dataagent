@@ -26,7 +26,7 @@ DDL (CREATE)  从 ``CREATE TABLE ... ( col TYPE, ... )`` 里解析
 （类型决定判空写法 —— STRING 用 ``bicoredata.IsEmpty``，数值类用
 ``IS NOT NULL``）。
 
-对应 skill：``de_agent/skill/dataops_validate_data/SKILL.md``。
+对应 skill：``skills/dataops-validate-data/SKILL.md``。
 """
 
 from __future__ import annotations

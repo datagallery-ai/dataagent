@@ -54,6 +54,44 @@ _ERROR_FIELDS = ("error", "summary", "message", "reason")
 _ERROR_LOG_FIELD = "errorLog"
 
 
+def unwrap_exception_group(exc: BaseException) -> BaseException:
+    """Collapse an exception group down to the single leaf exception.
+
+    The MCP transport runs inside an ``anyio``/asyncio task group. When the
+    connection to the DataOps MCP server fails, the group surfaces and its
+    ``str()`` is the opaque ``"unhandled errors in a TaskGroup (1 sub-exception)"``
+    — which tells the agent nothing about the actual cause (connection
+    refused, auth failure, read timeout, ...).
+
+    Single-exception groups are unwrapped repeatedly, so nested groups (a
+    group inside a group) also collapse to their leaf. Groups with more than
+    one exception are returned as-is: there is no single cause to report, and
+    the caller still gets a usable ``str()``.
+    """
+    while isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
+        exc = exc.exceptions[0]
+    return exc
+
+
+def describe_exception(exc: BaseException) -> str:
+    """Render an exception as readable text, unwrapping exception groups.
+
+    The class name is always included so the failure mode stays legible even
+    when the exception carries no message of its own. For a plain exception
+    this reads ``"ConnectionRefusedError: connection refused"``; for an
+    exception group it reads the same for the underlying cause, so the agent
+    sees ``"connection refused"`` instead of
+    ``"unhandled errors in a TaskGroup"``.
+    """
+    leaf = unwrap_exception_group(exc)
+    message = str(leaf).strip()
+    if not message:
+        # Some exceptions have an empty message; the class name still carries
+        # the failure mode.
+        return type(leaf).__name__
+    return f"{type(leaf).__name__}: {message}"
+
+
 def bound_text(text: Any, *, max_chars: int, label: str = "text") -> Any:
     """Cap ``text`` at ``max_chars``, keeping head and tail with a marker.
 
