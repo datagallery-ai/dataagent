@@ -1,0 +1,16 @@
+schema_version: 3
+id: general-guard
+hitl:
+  enabled: true
+  instructions: instructions.md
+  policies:
+    - id: execute-approval
+      at: before_tool
+      matcher: execute
+      priority: 10
+      handler: bash_approval.py:BashApprovalHandler
+    - id: overwrite-approval
+      at: before_tool
+      matcher: execute
+      priority: 20
+      handler: bash_approval.py:FileOverwriteApproval

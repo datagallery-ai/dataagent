@@ -89,9 +89,9 @@ test("restart leaves the current service running when a dependency is missing", 
 });
 
 for (const command of ["restart", "deploy"]) test(`${command} keeps the service running on log preflight failure`, async () => {
-  const error = new Error("DATAAGENT_WEB_LOG_MAX_BYTES must be a positive size");
+  const error = new Error("DATAAGENT_WEB_LOG_MAX_SIZE must be a positive size");
   const { calls, run } = deployment({ running: true, failsAt: "preflight", error });
-  await assert.rejects(run(command), /DATAAGENT_WEB_LOG_MAX_BYTES/);
+  await assert.rejects(run(command), /DATAAGENT_WEB_LOG_MAX_SIZE/);
   assert.ok(!calls.includes("stop"));
   assert.ok(!calls.includes("write-config"));
   assert.ok(!calls.includes("start"));

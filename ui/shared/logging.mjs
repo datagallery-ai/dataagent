@@ -69,7 +69,7 @@ export function createLogger({ file = "backend", component = file, env = process
   const fileThreshold = levels[configuredLevel ?? (file === "backend" ? "INFO" : "DEBUG")];
   const limits = logLimits(file, env, maxBytes, totalMaxBytes);
   // Minimum Python capture record with level, component, truncation marker and newline.
-  const executionLimit = file === "backend" ? readSize(env, "DATAAGENT_EXECUTION_LOG_MAX_BYTES", 4096, undefined, 79) : undefined;
+  const executionLimit = file === "backend" ? readSize(env, "DATAAGENT_EXECUTION_LOG_MAX_SIZE", 4096, undefined, 79) : undefined;
   let warned = false;
   const write = (level, message, metadata = {}, { persist = true, echo } = {}) => {
     try {

@@ -40,6 +40,7 @@ from dataagent.host import (
     diagnostic_traceback,
     log_context,
     model_context_limits,
+    safe_interrupt_fields,
     stop_run_commands,
     summarize_session_title,
 )
@@ -469,6 +470,135 @@ def _has_incompatible_hitl(state, context, *, status: str) -> bool:
     return False
 
 
+def _session_hitl_history(snapshot, row, secrets=()):
+    """Include completed siblings at a saved pause, never writes from an active run."""
+    if row["status"] != "waiting_for_input" or not row.get("last_checkpoint_id"):
+        return _public_hitl_history(snapshot.values, secrets)
+
+    # Explicit checkpoint reads leave successful parallel writes on the tasks
+    # until the whole step completes. Only project history, not partial tool output.
+    history = dict(snapshot.values.get("hitl_history") or {})
+    for task in snapshot.tasks:
+        if task.error is not None or not isinstance(task.result, dict):
+            continue
+        records = task.result.get("hitl_history")
+        if not isinstance(records, dict):
+            continue
+        # LangGraph groups multiple policies' writes to one channel under $writes.
+        writes = records.get("$writes")
+        if isinstance(writes, list):
+            for update in writes:
+                history.update(update)
+        else:
+            history.update(records)
+    return _public_hitl_history({**snapshot.values, "hitl_history": history}, secrets)
+
+
+def _tool_history_key(record):
+    # Different policies can ask about the same tool invocation.
+    return record["tool_call_id"], record["at"], record.get("policy", {}).get("id")
+
+
+def _legacy_tool_message_id(identity, record, parents, claimed):
+    """Resolve an old record without guessing between reused call IDs."""
+    candidates = []
+    key = _tool_history_key(record)
+    for parent, result in parents.items():
+        if (parent, key) in claimed:
+            continue
+        # With repeated IDs, an unanswered question has no result yet.
+        if result is None and len(parents) > 1:
+            continue
+        if result is not None and record["at"] == "model_request":
+            if result.name and result.name != "request_human_feedback":
+                continue
+            if isinstance(result.artifact, dict) and "hitl_interaction_id" in result.artifact:
+                if result.artifact["hitl_interaction_id"] == identity:
+                    return parent
+                continue
+        candidates.append(parent)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _legacy_hitl_anchors(state, history):
+    """Infer missing message IDs for display without modifying the checkpoint."""
+    missing = {key: record for key, record in history.items() if not record.get("message_id")}
+    if not missing:
+        return {}
+    calls = {}
+    claimed = {
+        (record["message_id"], _tool_history_key(record))
+        for record in history.values()
+        if record.get("message_id") and record.get("tool_call_id")
+    }
+    anchors = {}
+    previous = last_ai = None
+
+    def remember_feedback(message_id):
+        # Records saved without an anchor may have feedback deferred past
+        # several tool results, or still pending at the end of a turn.
+        key = str(message_id).removeprefix("hitl_feedback_")
+        stage = history.get(key, {}).get("at")
+        anchors[key] = last_ai if stage == "after_model" else previous
+
+    for message in state.get("messages", []):
+        if isinstance(message, AIMessage):
+            last_ai = message.id
+            for call in message.tool_calls:
+                calls.setdefault(call["id"], {})[message.id] = None
+        elif isinstance(message, ToolMessage):
+            parents = calls.get(message.tool_call_id, {})
+            if last_ai in parents:
+                parents[last_ai] = message
+        if isinstance(message, HumanMessage) and message.additional_kwargs.get("hitl_feedback"):
+            remember_feedback(message.id)
+            continue
+        previous = message.id
+    for message_id in state.get("hitl_feedback") or {}:
+        remember_feedback(message_id)
+    for identity, record in missing.items():
+        if call_id := record.get("tool_call_id"):
+            anchors[identity] = _legacy_tool_message_id(
+                identity, record, calls.get(call_id, {}), claimed
+            )
+    return anchors
+
+
+def _public_hitl_history(state, secrets=()):
+    """Only completed human exchanges, never handler context or model guidance."""
+    history = state.get("hitl_history") or {}
+    anchors = _legacy_hitl_anchors(state, history)
+    items = []
+    for identity, record in history.items():
+        if record.get("source") != "external" or not record.get("question"):
+            continue
+        call_id = record.get("tool_call_id")
+        message_id = record.get("message_id") or anchors.get(identity)
+        if not message_id:
+            continue
+        # Reapply current rules to older records and preserve the original
+        # masking for archived agents. Never rewrite IDs used to link messages.
+        fields = record.get("redacted_fields", record)
+        public = safe_interrupt_fields(
+            {
+                "question": fields["question"],
+                "options": fields.get("options") or [],
+                "answer": fields["answer"],
+            },
+            secrets,
+        )
+        items.append(
+            {
+                "id": identity,
+                "messageId": message_id,
+                **({"toolCallId": call_id} if call_id else {}),
+                "at": record["at"],
+                **public,
+            }
+        )
+    return items
+
+
 def _public_messages(state):
     """Project checkpoint messages for both AG-UI snapshots and session reloads."""
     history = state.get("hitl_history", {})
@@ -544,6 +674,7 @@ async def load_session_checkpoint(agents, row, thread_id: str, *, refresh: bool)
         saved = await saved_session_state(agents.checkpointer, thread_id, row)
         row.update(
             modelContext={},
+            hitlHistory=_public_hitl_history(saved, agents.runtime.redaction_secrets),
             pendingInteractions=[],
             configurationNotice=_HISTORY_CONFIG_NOTICE,
         )
@@ -560,6 +691,7 @@ async def load_session_checkpoint(agents, row, thread_id: str, *, refresh: bool)
     )
     messages = _public_messages(state.values)
     row["contextUsage"] = state.values.get("_context_usage")
+    row["hitlHistory"] = _session_hitl_history(state, row, agent.context.redaction_secrets)
     row["modelContext"] = _model_context(run_runtime, agents.model)
     row["canEdit"] = not _uses_persistent_task_context(run_runtime, selection) and not (
         state.metadata or {}
@@ -614,6 +746,7 @@ def session_detail(row: dict, messages: list, agents: SessionAgents | None) -> d
         **public_session(row),
         **context,
         "messages": [message.model_dump(by_alias=True) for message in messages],
+        "hitlHistory": row.get("hitlHistory", []),
         "pendingInteractions": [] if deleted else row.get("pendingInteractions", []),
         "agentDeleted": deleted,
         "lastRunId": row["last_run_id"],
@@ -894,6 +1027,7 @@ def register_conversation_routes(
                     get_instances(app).home, agent_id, thread_id, row
                 )
                 messages = _public_messages(archived)
+                row["hitlHistory"] = _public_hitl_history(archived)
             else:
                 refresh = (
                     row["status"] in {"waiting", "waiting_for_input", "interrupted", "error"}
@@ -1259,6 +1393,11 @@ def register_conversation_routes(
                 handle.finished = True
                 pending = pending_interactions(latest)
                 yield encoder.encode(CustomEvent(name="human_feedback", value=pending))
+                yield encoder.encode(
+                    CustomEvent(
+                        name="hitl_history", value=_public_hitl_history(latest.values, secrets)
+                    )
+                )
                 yield encoder.encode(
                     MessagesSnapshotEvent(
                         messages=_public_messages(latest.values),

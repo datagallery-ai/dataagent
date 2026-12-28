@@ -279,6 +279,44 @@ async def test_waiting_a2a_task_keeps_session_readable_and_rejects_rest_turn(fee
         assert len(model.requests) == 3
 
 
+async def test_a2a_policy_history_stays_redacted_in_rest(runtime, common_plugin, monkeypatch):
+    from test_api_hitl import enable_hitl
+
+    params = {"question": "Approve test-secret?", "options": ["Allow test-secret", "Cancel"]}
+    enable_hitl(common_plugin, policies=[{"id": "review", "at": "before_model", "params": params}])
+    thread = "a2a-policy-history"
+    model = ScriptedModel(responses=[AIMessage(content="done")])
+    async with rest_client_for(runtime, model) as (client, app):
+        waiting = task_of(await rpc(client, message("Review", thread)))
+        (item,) = pending(waiting)
+        assert item["value"]["message"] == "Approve [REDACTED]?"
+        assert item["value"]["options"] == ["Allow [REDACTED]", "Cancel"]
+        reply = response_for(waiting, {item["id"]: "Answer test-secret"})
+        finished = task_of(await rpc(client, reply))
+        assert finished["status"]["state"] == "TASK_STATE_COMPLETED"
+        detail = (await client.get(f"/api/v1/sessions/{thread}")).json()["data"]
+        (public,) = detail["hitlHistory"]
+        assert public["question"] == item["value"]["message"]
+        assert public["options"] == item["value"]["options"]
+        assert public["answer"] == "Answer [REDACTED]"
+        assert "test-secret" not in json.dumps(detail)
+
+        _, agent, _ = await app.state.agents.get(thread, create=False)
+        state = await agent.graph.aget_state({"configurable": {"thread_id": thread}})
+        (raw,) = state.values["hitl_history"].values()
+        assert raw["question"] == params["question"]
+        assert raw["options"] == params["options"]
+        assert raw["answer"] == "Answer test-secret"
+
+        async def unavailable(*args, **kwargs):
+            raise ValueError("model unavailable")
+
+        monkeypatch.setattr(app.state.agents, "get", unavailable)
+        fallback = (await client.get(f"/api/v1/sessions/{thread}")).json()["data"]
+        assert "unavailable" in fallback["notice"]
+        assert fallback["hitlHistory"] == [public]
+
+
 async def test_shared_hitl_feedback_resumes_through_its_original_entrypoint(runtime, common_plugin):
     from test_api import query, sse
     from test_api_hitl import enable_hitl, pending_event

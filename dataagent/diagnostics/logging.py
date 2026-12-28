@@ -109,9 +109,7 @@ _CAPTURE_PRIORITY = (
 
 
 def execution_limit():
-    return log_files.read_size(
-        "DATAAGENT_EXECUTION_LOG_MAX_BYTES", 4096, minimum=_CAPTURE_MIN_BYTES
-    )
+    return log_files.read_size("DATAAGENT_EXECUTION_LOG_MAX_SIZE", 4096, minimum=_CAPTURE_MIN_BYTES)
 
 
 def _bounded_line(text, maximum):

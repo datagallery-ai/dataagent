@@ -4,11 +4,12 @@ import re
 from copy import deepcopy
 from typing import Final, Literal, NotRequired, Protocol, TypedDict, TypeVar
 
-from langchain_core.messages import AnyMessage, HumanMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.types import interrupt
 from pydantic import JsonValue
 
 from dataagent.config.declarations import HITLStage
+from dataagent.diagnostics.render import safe_interrupt_fields
 
 FALLBACK = "请基于已有元数据和题意自主判断并继续，无需再就此事询问。"
 _Context = TypeVar("_Context", contravariant=True)
@@ -75,7 +76,9 @@ class HITLRecord(TypedDict):
     question_norm: str
     answer: str
     source: Literal["external", "auto"]
+    redacted_fields: NotRequired[dict[str, str | list[str]]]
     tool_call_id: NotRequired[str]
+    message_id: NotRequired[str]
     policy: NotRequired[HITLPolicyRecord]
     auto_resolve: NotRequired[HITLAutoResolveRecord]
 
@@ -170,8 +173,34 @@ async def collect_answer(
     }
 
 
+def _tool_message_id(messages, call_id: str) -> str | None:
+    """Find the assistant message that requested this tool, even after its result."""
+    for message in reversed(messages):
+        if isinstance(message, AIMessage) and any(c["id"] == call_id for c in message.tool_calls):
+            return message.id
+    return None
+
+
+def tool_interaction_id(state, call_id: str, policy_id: str | None = None) -> str:
+    """Keep existing keys for first use, but never replay another message's answer."""
+    identity = f"{call_id}:{policy_id}" if policy_id else call_id
+    previous = state.get("hitl_history", {}).get(identity)
+    if previous is None:
+        return identity
+    message_id = _tool_message_id(state["messages"], call_id)
+    if not message_id:
+        raise ValueError("Cannot disambiguate a reused tool call without its assistant message ID")
+    if previous.get("message_id") == message_id:
+        return identity
+    return f"{identity}:{message_id}"
+
+
 def build_record(
-    request: AnswerRequest, result: AnswerResult, mode: Literal["human", "auto"]
+    request: AnswerRequest,
+    result: AnswerResult,
+    mode: Literal["human", "auto"],
+    *,
+    secrets: tuple[str, ...] = (),
 ) -> HITLRecord:
     question = request["interrupt"]
     record: HITLRecord = {
@@ -186,7 +215,23 @@ def build_record(
     }
     if question["tool_call_id"] is not None:
         record["tool_call_id"] = question["tool_call_id"]
-    if mode == "auto":
+        if message_id := _tool_message_id(request["messages"], question["tool_call_id"]):
+            record["message_id"] = message_id
+    else:
+        # A policy's internal feedback can be deferred until the next model call.
+        # Anchor the interaction where it happened, before that feedback is added.
+        for message in reversed(request["messages"]):
+            if message.id and not message.additional_kwargs.get("hitl_feedback"):
+                record["message_id"] = message.id
+                break
+    if mode == "human":
+        # Keep the original exchange for replay. After key rotation or archival
+        # the host may no longer have the credentials needed to mask it.
+        fields = {key: record[key] for key in ("question", "options", "answer")}
+        public = safe_interrupt_fields(fields, secrets)
+        if public != fields:
+            record["redacted_fields"] = public
+    else:
         metadata: HITLAutoResolveRecord = {
             key: result[key] for key in _RESOLVER_FIELDS if key in result
         }

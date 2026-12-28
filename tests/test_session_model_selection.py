@@ -6,7 +6,7 @@ from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage
 from test_a2a_server import message, rpc, task_of
 from test_api import client_for, query, sse
-from test_api_hitl import enable_hitl, pending_event
+from test_api_hitl import enable_hitl, history_event, pending_event
 
 
 def choices(runtime):
@@ -121,6 +121,8 @@ async def test_hitl_reply_keeps_paused_choices(runtime, common_plugin, reply_cho
         )
         events = sse(await client.post("/api/v1/runs", json=reply))
         assert events[-1]["metadata"]["status"] == "completed"
+        history = history_event(events)
+        assert [item["answer"] for item in history] == ["user_id"]
 
         # An identical retry replays the run. Different request choices still
         # conflict with the run ID even though they do not select the resume graph.
@@ -138,10 +140,40 @@ async def test_hitl_reply_keeps_paused_choices(runtime, common_plugin, reply_cho
         next_question = query(modelAlias="primary", extensionSelection={"plugins": []})
         events = sse(await client.post("/api/v1/runs", json=next_question))
         assert events[-1]["metadata"]["status"] == "completed"
-        assert (await client.get("/api/v1/sessions/thread-1")).json()["data"]["model"] == (
-            runtime.model_name
-        )
+        detail = (await client.get("/api/v1/sessions/thread-1")).json()["data"]
+        assert detail["model"] == runtime.model_name
         assert "request_human_feedback" not in model.tool_schemas[-1]
+        assert history_event(events) == detail["hitlHistory"] == history
+
+
+async def test_policy_history_survives_turn_without_hitl_and_restart(runtime, common_plugin):
+    params = {"question": "Approve test-secret?", "options": ["Yes", "No"]}
+    enable_hitl(common_plugin, policies=[{"id": "review", "at": "before_model", "params": params}])
+    model = ScriptedModel(responses=[AIMessage(content="Reviewed"), AIMessage(content="Next")])
+    url = "/api/v1/sessions/thread-1"
+    async with client_for(runtime, model) as (client, _):
+        first = query()
+        (pending,) = pending_event(sse(await client.post("/api/v1/runs", json=first)))
+        reply = query(
+            messages=[], resumeRunId=first["runId"], answers={pending["interruptId"]: "Yes"}
+        )
+        history = history_event(sse(await client.post("/api/v1/runs", json=reply)))
+        (record,) = history
+        assert record["at"] == "before_model"
+        assert record["question"] == "Approve [REDACTED]?"
+        assert record["answer"] == "Yes"
+
+        next_turn = query("next", extensionSelection={"plugins": []})
+        events = sse(await client.post("/api/v1/runs", json=next_turn))
+        assert events[-1]["metadata"]["status"] == "completed"
+        assert pending_event(events) == []
+        assert history_event(events) == history
+        assert (await client.get(url)).json()["data"]["hitlHistory"] == history
+
+    async with client_for(runtime, model) as (client, _):
+        detail = (await client.get(url)).json()["data"]
+        assert detail["hitlHistory"] == history
+        assert detail["pendingInteractions"] == []
 
 
 async def test_unavailable_historical_model_does_not_block_reading_checkpoint(runtime):
@@ -162,6 +194,31 @@ async def test_unavailable_historical_model_does_not_block_reading_checkpoint(ru
             sse(await client.post("/api/v1/runs", json=query("new question")))[-1]["type"]
             == "RUN_FINISHED"
         )
+
+
+async def test_unavailable_historical_model_preserves_hitl_history(runtime, common_plugin):
+    enable_hitl(common_plugin)
+    model = ScriptedModel(
+        responses=[
+            call("request_human_feedback", {"question": "Which ID?"}, "ask"),
+            AIMessage(content="done"),
+        ]
+    )
+    url = "/api/v1/sessions/thread-1"
+    async with client_for(choices(runtime), model) as (client, _):
+        first = query(modelAlias="other")
+        (pending,) = pending_event(sse(await client.post("/api/v1/runs", json=first)))
+        reply = query(messages=[], answers={pending["interruptId"]: "user_id"})
+        events = sse(await client.post("/api/v1/runs", json=reply))
+        assert events[-1]["metadata"]["status"] == "completed"
+        before = (await client.get(url)).json()["data"]
+        assert before["hitlHistory"][0]["answer"] == "user_id"
+
+    async with client_for(runtime, model) as (client, _):
+        restored = (await client.get(url)).json()["data"]
+        assert "unavailable" in restored["notice"]
+        assert restored["hitlHistory"] == before["hitlHistory"]
+        assert restored["messages"] == before["messages"]
 
 
 async def test_secondary_model_public_name_and_context_profile(runtime, monkeypatch):

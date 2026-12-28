@@ -927,6 +927,28 @@ def test_incomplete_feedback_history(h, record, expected):
     assert h.session.feedback_interaction(message, state) == expected
 
 
+@pytest.mark.asyncio
+async def test_reused_tool_call_id_keeps_both_feedback_questions(h):
+    state = await h.turn("下载次数")
+    await h.consume(state)
+    state["hitl_history"] = {}
+    for identity, question, answer in (("call", "按天？", "是"), ("call:second", "去重？", "否")):
+        state["hitl_history"][identity] = {"question": question}
+        state["messages"].append(
+            ToolMessage(
+                content=answer,
+                name="request_human_feedback",
+                tool_call_id="call",
+                artifact={"hitl_interaction_id": identity},
+            )
+        )
+        h.session.collect_feedback(h.context, state)
+    assert [(item["question"], item["content"]) for item in snapshot(h)["feedback"]] == [
+        ("按天？", "是"),
+        ("去重？", "否"),
+    ]
+
+
 def test_legacy_feedback_without_question_still_renders(h):
     session = h.session
     assert session.feedback_line({"content": "仅统计有效事件"}) == "仅统计有效事件"

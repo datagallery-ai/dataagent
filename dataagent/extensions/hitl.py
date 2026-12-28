@@ -33,6 +33,7 @@ from langgraph.func import task
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
+from typing_extensions import TypedDict
 
 from dataagent.config.declarations import (
     HITLConfig,
@@ -54,6 +55,7 @@ from dataagent.extensions.hitl_answers import (
     format_hitl_question,
     normalize_question,
     task_query,
+    tool_interaction_id,
 )
 from dataagent.extensions.loading import PythonLoader, contained_path
 
@@ -217,8 +219,13 @@ def _merge_redirects(current, updates):
     return {key: True for key, active in _merge_history(current, updates).items() if active}
 
 
-class HITLState(AgentState):
+class HITLHistoryState(TypedDict):
+    """Completed interactions belong to the session, independent of active policies."""
+
     hitl_history: NotRequired[Annotated[dict[str, HITLRecord], PrivateStateAttr, _merge_history]]
+
+
+class HITLState(AgentState, HITLHistoryState):
     hitl_model_redirects: NotRequired[
         Annotated[dict[str, bool], PrivateStateAttr, _merge_redirects]
     ]
@@ -270,7 +277,6 @@ def _feedback_text(question: PolicyQuestion, answer: str, resume: ResumeDecision
 
 def _skipped_tool(call, action: str) -> ToolMessage:
     return ToolMessage(
-        id="hitl_skipped_" + call["id"],
         name=call["name"],
         tool_call_id=call["id"],
         status="error",
@@ -436,12 +442,20 @@ class HITLMiddleware(AgentMiddleware):
                 reason: str = "",
                 options: list[str] | None = None,
             ) -> Command:
-                """Ask the user a blocking clarification or confirmation and wait for their reply."""
+                """Ask for clarification or confirmation and wait for one reply.
+
+                Prefer one decision per call. Wait for the reply before asking the next question.
+                Selecting one option immediately submits the entire reply. Provide options only
+                for mutually exclusive answers to a single question. If you must ask multiple
+                questions together, number them in question, omit options entirely and ask
+                the user to answer each item in one free-text reply.
+                """
                 if not question.strip():
                     raise ValueError("Feedback question must not be blank")
+                identity = tool_interaction_id(runtime.state, runtime.tool_call_id)
                 item: ModelQuestion = {
                     "type": "human_feedback",
-                    "interaction_id": runtime.tool_call_id,
+                    "interaction_id": identity,
                     "at": "model_request",
                     "tool_call_id": runtime.tool_call_id,
                     "message": question,
@@ -453,10 +467,9 @@ class HITLMiddleware(AgentMiddleware):
                         content=record["answer"],
                         name="request_human_feedback",
                         tool_call_id=runtime.tool_call_id,
+                        artifact={"hitl_interaction_id": identity},
                     )
-                return Command(
-                    update={"messages": [message], "hitl_history": {runtime.tool_call_id: record}}
-                )
+                return Command(update={"messages": [message], "hitl_history": {identity: record}})
 
             self.tools = [request_human_feedback]
         self.policies = {policy.id: policy for policy in policies}
@@ -541,7 +554,12 @@ class HITLMiddleware(AgentMiddleware):
             )
 
         if prepared["mode"] == "human":
-            yield build_record(request, await resolve(), "human")
+            yield build_record(
+                request,
+                await resolve(),
+                "human",
+                secrets=getattr(runtime.context, "redaction_secrets", ()),
+            )
             return
         # Siblings in a superstep start with the same state. Give the resolver
         # an ordered view of all recorded answers, including sibling writes.
@@ -652,11 +670,15 @@ class HITLMiddleware(AgentMiddleware):
                 entry["params"],
                 InteractionRequest,
             )
-            identity = call["id"] if entry["at"] == "before_tool" else key + ":" + uuid4().hex
+            identity = (
+                tool_interaction_id(state, call["id"], policy.id)
+                if entry["at"] == "before_tool"
+                else f"{key}:{uuid4().hex}:{policy.id}"
+            )
             return _json_data(
                 {
                     **entry,
-                    "interaction_id": identity + ":" + policy.id,
+                    "interaction_id": identity,
                     "tool_call": call,
                     "decision": decision.model_dump(mode="json"),
                     "interaction": interaction.model_dump(mode="json"),

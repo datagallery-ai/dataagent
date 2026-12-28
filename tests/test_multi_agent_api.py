@@ -1462,27 +1462,43 @@ async def test_deletion_keeps_runtime_resources_until_accepted_reader_finishes(
         assert (await client.get(url, headers=headers)).status_code == 200
 
 
-async def test_archived_instance_hides_policy_feedback(common_plugin):
+async def test_archived_instance_keeps_human_answers_outside_messages(common_plugin, monkeypatch):
     from test_api import sse, terminal
-    from test_api_hitl import enable_hitl, pending_event
+    from test_api_hitl import enable_hitl, history_event, pending_event
 
-    enable_hitl(common_plugin, policies=[{"id": "review", "at": "before_model"}])
+    params = {"question": "Check secret-for-testing?", "options": ["Allow secret-for-testing"]}
+    enable_hitl(common_plugin, policies=[{"id": "review", "at": "before_model", "params": params}])
     model = ScriptedModel(responses=[AIMessage(content="done")])
     async with host(common_plugin.parents[1], model=model) as client:
         agent_id = await create_native(client, plugins={"enabled": ["common"]})
         headers = {"X-Agent-Id": agent_id}
         first = await client.post("/api/v1/runs", json=message("review"), headers=headers)
         interrupt = pending_event(sse(first))[0]["interruptId"]
-        answer = {**message("review"), "messages": [], "answers": {interrupt: "private-reply"}}
+        answer = {
+            **message("review"),
+            "messages": [],
+            "answers": {interrupt: "private-reply secret-for-testing"},
+        }
         response = await client.post("/api/v1/runs", json=answer, headers=headers)
-        assert terminal(sse(response)) == ["RUN_FINISHED"]
+        events = sse(response)
+        assert terminal(events) == ["RUN_FINISHED"]
         detail = "/api/v1/sessions/review"
         before = (await client.get(detail, headers=headers)).json()["data"]
         assert before["status"] == "completed"
-        assert "private-reply" not in json.dumps(before)
+        assert "private-reply" not in json.dumps(before["messages"])
+        assert before["hitlHistory"] == history_event(events)
+        (record,) = before["hitlHistory"]
+        assert record["question"] == "Check [REDACTED]?"
+        assert record["options"] == ["Allow [REDACTED]"]
+        assert record["answer"] == "private-reply [REDACTED]"
         assert (await client.delete(f"/api/v1/agents/{agent_id}")).status_code == 204
         restored = (await client.get(detail, headers=headers)).json()["data"]
         assert restored == archived_detail(before)
+
+    monkeypatch.setenv("TEST_MODEL_KEY", "rotated-key")
+    async with host(common_plugin.parents[1], model=model) as client:
+        reopened = (await client.get(detail, headers=headers)).json()["data"]
+        assert reopened["hitlHistory"] == before["hitlHistory"]
 
 
 async def test_delete_preserves_waiting_checkpoint_without_resumability(common_plugin):
