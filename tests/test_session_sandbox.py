@@ -42,7 +42,7 @@ import dataagent.sandbox.seccomp as seccomp
 import dataagent.sandbox.startup as startup
 from dataagent import create_agent
 from dataagent.assembly.graph import build_graph
-from dataagent.bootstrap import LaunchOptions, prepare_runtime, refresh_extensions
+from dataagent.bootstrap import LaunchOptions, discovery, prepare_runtime, refresh_extensions
 from dataagent.bootstrap.paths import RuntimePaths, WorkspaceInput
 from dataagent.config.settings import SECTION_MODELS, SandboxSettings, Settings
 from dataagent.core.backends import CompositeBackend, LocalShellBackend
@@ -1615,26 +1615,130 @@ async def test_sandboxed_session_tool_calls_follow_the_design(tmp_path):
 
 
 @needs_bwrap
-async def test_subagents_work_in_the_same_session_sandbox(tmp_path, caplog):
-    """T04, T06: a subagent works in the view of its session. It reads its authorized Skill,
-    runs the Skill's script, delivers a report to the main agent, and changes neither the
-    Skill nor the shared input."""
-    skill = tmp_path / "home" / "plugins" / "reporting" / "skills" / "tally"
+async def test_home_skill_mounts_follow_each_selection_and_hide_namespace_files(tmp_path):
+    skills = tmp_path / "home" / "skills"
+    alpha, beta = skills / "alpha", skills / "group" / "beta"
+    for directory in (alpha, beta):
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(
+            f"---\nname: {directory.name}\ndescription: Use {directory.name} now.\n---\n"
+        )
+        (directory.parent / "other.txt").write_text("not a Skill")
+    export = beta / "export.sh"
+    export.write_text("echo scratch > /tmp/draft.txt && printf 'amount\\n10\\n' > report.csv\n")
+    runtime = _runtime(tmp_path, {"sandbox": {"enabled": True}})
+    model = ScriptedModel(responses=[])
+    files = [alpha / "SKILL.md", beta / "SKILL.md", skills / "other.txt", beta.parent / "other.txt"]
+    command = (
+        "for f in "
+        + shlex.join(str(f) for f in files)
+        + '; do if test -r "$f"; then echo "$f"; fi; done'
+    )
+    async with client_for(runtime, model) as (client, _):
+        for selection, visible in (
+            (None, [alpha, beta]),
+            (["beta"], [beta]),
+            ([], []),
+            (None, [alpha, beta]),
+        ):
+            start = len(model.requests)
+            run = command
+            if selection == ["beta"]:
+                run += " && " + shlex.join(["sh", str(export)])
+            model.responses.extend([call("execute", {"command": run}), AIMessage(content="ok")])
+            body = query(thread="scoped-skills")
+            if selection is not None:
+                body["extensionSelection"] = {"skills": selection}
+            response = await client.post("/api/v1/runs", json=body)
+            assert any(e["type"] == "RUN_FINISHED" for e in sse(response))
+            prompt = str(model.requests[start][0].content)
+            for path in (alpha, beta):
+                assert (f"Use {path.name} now." in prompt) == (path in visible)
+            output = str(model.requests[-1][-1].content)
+            assert "exit code 0" in output
+            for path in files:
+                assert (str(path) in output) == (path.parent in visible)
+        session = runtime.paths.for_session("scoped-skills")
+        assert (session.root / "sandbox/tmp/draft.txt").read_text() == "scratch\n"
+        outputs = "/api/v1/sessions/scoped-skills/outputs"
+        listing = await client.get(outputs)
+        assert [file["path"] for file in listing.json()["data"]["files"]] == ["report.csv"]
+        download = await client.get(outputs + "/download", params={"path": "report.csv"})
+        assert download.status_code == 200 and download.content == b"amount\n10\n"
+
+
+@needs_bwrap
+def test_home_skill_mount_rejects_directory_alias_outside_home(tmp_path):
+    skills = tmp_path / "home/skills"
+    (skills / "alpha").mkdir(parents=True)
+    (skills / "alpha/SKILL.md").write_text("---\nname: alpha\ndescription: Inside Home.\n---\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text("---\nname: outside\ndescription: Outside Home.\n---\n")
+    (skills / "outside").symlink_to(outside, target_is_directory=True)
+    runtime = _runtime(tmp_path, {"sandbox": {"enabled": True}})
+    with pytest.raises(ValueError, match="escapes Home"):
+        build_graph(
+            runtime, model=ScriptedModel(responses=[]), session=runtime.paths.for_session("alias")
+        )
+
+
+@posix_only
+def test_home_skill_mount_keeps_available_siblings_during_uninstall(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    skills = home / "skills"
+    kept, removed = skills / "kept", skills / "removed"
+    for folder in (kept, removed):
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").touch()
+    alias = tmp_path / "alias"
+    alias.symlink_to(home, target_is_directory=True)
+    entries = discovery._skill_entries
+
+    def uninstall_after_listing(source):
+        result = entries(source)
+        removed.rename(tmp_path / "uninstalled")
+        return result
+
+    monkeypatch.setattr(discovery, "_skill_entries", uninstall_after_listing)
+    assert discovery.home_skill_directories(alias, str(skills)) == [str(kept.resolve())]
+    assert discovery.home_skill_directories(alias, str(removed)) == []
+
+
+@needs_bwrap
+@pytest.mark.parametrize("origin", ["home", "plugin"])
+async def test_subagents_work_in_the_same_session_sandbox(tmp_path, caplog, origin):
+    """T04, T06: run an installed Skill, read its output from the parent and reject
+    scripts that try to write back into the installation."""
+    home = tmp_path / "home"
+    root = home if origin == "home" else home / "plugins" / "reporting"
+    skill = root / "skills" / "tally"
     script = skill / "scripts" / "tally.py"
     script.parent.mkdir(parents=True)
-    (skill.parents[1] / ".plugin.yaml").write_text(
-        json.dumps({"id": "reporting", "skills": ["skills"]})
-    )
+    if origin == "plugin":
+        (root / ".plugin.yaml").write_text(json.dumps({"id": "reporting", "skills": ["skills"]}))
     (skill / "SKILL.md").write_text(
         "---\nname: tally\ndescription: Count the data rows of a CSV file.\n---\n\n"
-        "Run `scripts/tally.py` with the file as its argument.\n"
+        "Run scripts/run.sh with the input path and read report.txt from the working directory.\n"
     )
+    (skill / "label.txt").write_text("rows")
+    (skill.parent / "other.txt").write_text("outside the Skill")
+    (script.parent / "helper.py").write_text("def count(rows): return len(rows[1:])\n")
+    launcher = script.parent / "run.sh"
+    launcher.write_text('#!/bin/sh\nexec python3 "$(dirname "$0")/tally.py" "$@"\n')
     script.write_text(
-        "import sys\nfrom pathlib import Path\n"
+        "import sys\nfrom pathlib import Path\nfrom helper import count\n"
+        "skill = Path(__file__).parents[1]\n"
+        "label = (skill / 'label.txt').read_text()\n"
         "rows = Path(sys.argv[1]).read_text().splitlines()\n"
-        'print(f"rows={len([row for row in rows[1:] if row.strip()])}")\n'
+        "Path('report.txt').write_text(f'{label}={count(rows)}')\n"
+        "print('sibling visible:', (skill.parent / 'other.txt').exists())\n"
     )
-    shared = tmp_path / "input"
+    misplaced = script.parent / "misplaced.py"
+    misplaced.write_text(
+        "from pathlib import Path\nPath(__file__).with_name('wrong.txt').write_text('wrong')\n"
+    )
+    shared = tmp_path / "input data"
     shared.mkdir()
     orders = shared / "orders.csv"
     orders.write_text("id,amount\n1,10\n")
@@ -1644,52 +1748,59 @@ async def test_subagents_work_in_the_same_session_sandbox(tmp_path, caplog):
             "sandbox": {"enabled": True},
             "input_workspaces": [{"name": "input", "path": str(shared), "read_only": True}],
         },
-        top={"plugins": {"enabled": ["reporting"]}},
+        top={"plugins": {"enabled": ["reporting"]}} if origin == "plugin" else None,
     )
     source = Path(bwrap.__file__).with_name("__init__.py")
     config = shlex.quote(str(tmp_path / "config.yaml"))
     inspect_source = f"test ! -e {config} && head -n 1 {shlex.quote(str(source))}"
+    session = runtime.paths.for_session("sess-sandbox")
+    output = session.outputs / "report.txt"
     model = ScriptedModel(
         responses=[
             call("task", {"subagent_type": "general-purpose", "description": "Count the input"}),
             call("read_file", {"file_path": str(skill / "SKILL.md")}),
-            call("execute", {"command": f"python3 {script} {orders}"}),
-            call("execute", {"command": f"echo broken > {script}"}),
-            call("execute", {"command": f"cat {orders}"}),
-            call("execute", {"command": f"echo changed > {orders}"}),
+            call("read_file", {"file_path": str(script)}),
+            call("execute", {"command": shlex.join(["sh", str(launcher), str(orders)])}),
+            call("execute", {"command": shlex.join(["python3", str(misplaced)])}),
+            call("execute", {"command": f"echo broken > {shlex.quote(str(script))}"}),
+            call("execute", {"command": f"cat {shlex.quote(str(orders))}"}),
+            call("execute", {"command": f"echo changed > {shlex.quote(str(orders))}"}),
             call("execute", {"command": inspect_source}),
             AIMessage(content="rows=1"),
+            call("read_file", {"file_path": str(output)}),
             call("execute", {"command": inspect_source}),
             AIMessage(content="rows=1"),
         ]
     )
     caplog.set_level(logging.INFO, logger="dataagent.sandbox")
     hooks = RecordingCallback()
-    session = runtime.paths.for_session("sess-sandbox")
     await (
         build_graph(runtime, model=model, session=session)
         .with_config(callbacks=[hooks])
         .ainvoke({"messages": [HumanMessage(content="Count the input")]})
     )
+    for request in model.requests[:2]:
+        assert "Count the data rows of a CSV file." in str(request[0].content)
     outputs = [
         str(details["output"])
         for name, event, details in hooks.events
         if event == "on_tool_end" and name != "task"
     ]
-    assert len(outputs) == 7, hooks.events
     # The parent task does not execute commands. Each nested tool owns its own logs.
     expected = {
         tool["id"] for msg in model.responses for tool in msg.tool_calls if tool["name"] != "task"
     }
     assert {e["toolCallId"] for e in _execution_events(caplog) if "toolCallId" in e} == expected
-    assert all("Session sandbox" in reply for reply in outputs[-2:]), (
-        "child and parent see code only"
-    )
-    assert "Count the data rows" in outputs[0], "T06: reads its rule where it is installed"
-    assert "rows=1" in outputs[1], "T06: runs the script of its Skill"
-    assert "Read-only file system" in outputs[2], "T06: cannot replace the installed Skill"
-    assert "id,amount" in outputs[3], "the subagent reads the shared input"
-    assert "Read-only file system" in outputs[4], "T04: the subagent cannot change it"
+    rules, code, run, wrong, overwrite, data, change, child_source, saved, parent_source = outputs
+    assert "Session sandbox" in child_source and "Session sandbox" in parent_source
+    assert "Run scripts/run.sh" in rules and "from helper import count" in code
+    assert "exit code 0" in run and f"sibling visible: {origin == 'plugin'}" in run
+    assert output.read_text() == "rows=1" and "rows=1" in saved
+    assert "Read-only file system" in wrong and "exit code 1" in wrong
+    assert not (script.parent / "wrong.txt").exists()
+    assert not (session.outputs / "wrong.txt").exists()
+    assert "Read-only file system" in overwrite
+    assert "id,amount" in data and "Read-only file system" in change
     assert orders.read_text() == "id,amount\n1,10\n"
     assert script.read_text().startswith("import sys"), "the Skill stays as installed"
     report = next(

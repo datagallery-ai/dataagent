@@ -168,6 +168,44 @@ def _plugin_directories(root: Path) -> list[Path]:
     ]
 
 
+def _skill_entries(directory: Path) -> tuple[list[Path], list[Path]]:
+    """Partition one Home source into individual Skills and potential namespaces."""
+    own = directory / "SKILL.md"
+    if own.exists() or own.is_symlink():
+        return [directory], []
+    skills, namespaces = [], []
+    for child in sorted(directory.iterdir()):
+        if child.name in _IGNORED_RESOURCES or child.name.startswith(".") or not child.is_dir():
+            continue
+        document = child / "SKILL.md"
+        if document.exists() or document.is_symlink():
+            skills.append(child)
+        else:
+            namespaces.append(child)
+    return skills, namespaces
+
+
+def home_skill_directories(home: Path, source: str) -> list[str]:
+    """Expand a discovered or explicitly selected Home source into read-only mount roots."""
+    # An uninstall can race with assembly. Omit only unavailable mounts, never
+    # fall back to their parent or mask a path outside Home.
+    try:
+        skills, _ = _skill_entries(Path(source))
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        return []
+    home = home.resolve()
+    directories = []
+    for skill in skills:
+        try:
+            directory = skill.resolve(strict=True)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            continue
+        if not directory.is_relative_to(home):
+            raise ValueError(f"Skill directory escapes Home: {source}")
+        directories.append(str(directory))
+    return directories
+
+
 def _collect_skill_source(
     root: Path,
     label: str | None,
@@ -206,23 +244,10 @@ def _collect_skill_source(
             return
         if not directory.is_dir() or real in parents:
             return
-        own = directory / "SKILL.md"
-        if own.exists() or own.is_symlink():
-            add(directory)
-            return
         try:
-            children = sorted(directory.iterdir())
+            skill_children, other_children = _skill_entries(directory)
         except OSError:
             return
-        skill_children, other_children = [], []
-        for child in children:
-            if child.name in _IGNORED_RESOURCES or child.name.startswith(".") or not child.is_dir():
-                continue
-            document = child / "SKILL.md"
-            if document.exists() or document.is_symlink():
-                skill_children.append(child)
-            else:
-                other_children.append(child)
         if skill_children:
             add(directory)
         # Skill directories are leaf sources; only recurse into containers such
