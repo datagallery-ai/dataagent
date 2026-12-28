@@ -14,7 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Annotated, Literal
 
-from pydantic import ValidationError, create_model
+from pydantic import TypeAdapter, ValidationError, create_model
 
 from dataagent.bootstrap.paths import absolute, output_directory, read_home_template
 from dataagent.config.declarations import NAME_PATTERN, StrictModel, normalize_hooks
@@ -284,7 +284,9 @@ def _load_layer(
     return layer_from_mapping(scope, path, raw, env=env, home=home, dotenv=dotenv)
 
 
-def layer_from_mapping(scope, path, raw, *, env, home, dotenv, relative_output_root=False):
+def layer_from_mapping(
+    scope, path, raw, *, env, home, dotenv, relative_output_root=False, allow_legacy_tls=False
+):
     """Validate and resolve an already parsed configuration against its trusted base."""
     if isinstance(raw.get("plugins"), dict) and "config" in raw["plugins"]:
         raise ValueError(
@@ -308,10 +310,19 @@ def layer_from_mapping(scope, path, raw, *, env, home, dotenv, relative_output_r
                 raise ValueError(f"{path}: dataagent.hooks: {error}") from None
         data[key] = expand_env(value, env, source=path, home=home, location=(key,), dotenv=dotenv)
 
+    semantic = data.get("semantic")
+    if allow_legacy_tls and isinstance(semantic, dict):
+        tls = semantic.get("tls")
+        if isinstance(tls, dict) and "verify_server" in tls:
+            try:
+                tls["verify_server"] = TypeAdapter(bool).validate_python(tls["verify_server"])
+            except ValidationError:
+                # Preserve the ordinary field diagnostic for values the old schema also rejected.
+                pass
+
     # Validate without filling defaults: omitted fields must not override lower layers.
     validate_against(_partial(Settings), data, path)
     plugins = data.get("plugins", {})
-    semantic = data.get("semantic")
     if isinstance(semantic, dict):
         tls = semantic.get("tls", {})
         for name in ("ca_file", "client_cert", "client_key"):

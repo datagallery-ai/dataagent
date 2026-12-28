@@ -61,6 +61,87 @@ def config_file(tmp_path, listener=None):
     return path, port
 
 
+def backend_preflight(fake_user, command, env_file=None, process_home=None):
+    env = {**os.environ, "DATAAGENT_LOG_CAPTURE": "backend"}
+    if process_home is None:
+        env.pop("DATAAGENT_HOME", None)
+    else:
+        env["DATAAGENT_HOME"] = str(process_home)
+    args = [command]
+    if env_file is not None:
+        args += ["--env-file", str(env_file)]
+    script = """
+import sys
+from pathlib import Path
+from dataagent.cli import main
+
+Path.home = classmethod(lambda cls: Path(sys.argv[1]))
+raise SystemExit(main(sys.argv[2:]))
+"""
+    return subprocess.run(
+        [sys.executable, "-c", script, str(fake_user), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+
+@pytest.mark.parametrize(
+    ("command", "process_home", "dotenv"),
+    [
+        ("runtime", None, None),
+        ("runtime", "  ", "DATAAGENT_HOME=\n"),
+        ("runtime", "", 'DATAAGENT_HOME="  "\n'),
+        ("serve", None, "BIND_PORT=8790\n"),
+        ("serve-a2a", None, None),
+    ],
+)
+def test_backend_rejects_missing_home_before_initialization(
+    tmp_path, command, process_home, dotenv
+):
+    fake_user = tmp_path / "user"
+    fallback = fake_user / ".dataagent"
+    fallback.mkdir(parents=True)
+    env_file = None
+    if dotenv is not None:
+        env_file = tmp_path / "launch.env"
+        env_file.write_text(dotenv, encoding="utf-8")
+    with open_listener() as listener:
+        config_file(fallback, listener)
+        result = backend_preflight(fake_user, command, env_file, process_home)
+
+    assert result.returncode == 1, result.stderr
+    assert "DATAAGENT_HOME is required" in result.stderr
+    assert not (fallback / "runtime").exists()
+
+
+@pytest.mark.parametrize("process_value", [None, "  ", "configured"])
+def test_runtime_uses_explicit_home_sources(tmp_path, process_value):
+    fake_user = tmp_path / "user"
+    fallback = fake_user / ".dataagent"
+    file_home = tmp_path / "from env file"
+    process_home = tmp_path / "from process"
+    env_file = tmp_path / "launch.env"
+    env_file.write_text(f'DATAAGENT_HOME="{file_home}"\n', encoding="utf-8")
+    if process_value == "configured":
+        process_value = process_home
+        selected, unused = process_home, file_home
+    else:
+        selected, unused = file_home, process_home
+
+    with open_listener() as listener:
+        for directory in (fallback, file_home, process_home):
+            directory.mkdir(parents=True)
+            config_file(directory, listener)
+        result = backend_preflight(fake_user, "runtime", env_file, process_value)
+
+    assert result.returncode == 1 and "is occupied" in result.stderr
+    assert (selected / "runtime/backend.lock").is_file()
+    assert not (unused / "runtime").exists()
+    assert not (fallback / "runtime").exists()
+
+
 def test_ready_url_brackets_ipv6_bind_addresses():
     assert runtime_url("127.0.0.1", 8790) == "http://127.0.0.1:8790/api/v1/runs"
     assert runtime_url("0.0.0.0", 8790) == "http://0.0.0.0:8790/api/v1/runs"

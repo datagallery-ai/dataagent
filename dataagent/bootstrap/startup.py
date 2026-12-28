@@ -5,6 +5,7 @@ read-only inputs → extension locations. Nothing here
 touches a terminal, HTTP, LangChain or plugin code.
 """
 
+import logging
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
@@ -45,6 +46,8 @@ from dataagent.config.declarations import PluginSpec
 from dataagent.config.plugins import resolve_plugins
 from dataagent.config.settings import ServerSettings
 from dataagent.config.strict_yaml import read_yaml
+
+logger = logging.getLogger(__name__)
 
 
 class SandboxPolicyError(ConfigurationLoadError):
@@ -195,10 +198,24 @@ def _prepare_layers(
     return runtime, selected
 
 
+def _warn_output_root_change(runtime: PreparedRuntime, configured_root: Path | None) -> None:
+    default_root = runtime.paths.home / "outputs"
+    active_root = runtime.settings.dataagent.output_root or default_root
+    requested_root = configured_root or default_root
+    if requested_root != active_root:
+        logger.warning(
+            "The refreshed configuration requests dataagent.output_root %r. This runtime is "
+            "using %r. Restart the runtime to apply the new root to new sessions. Existing "
+            "sessions keep their saved output directories.",
+            str(requested_root),
+            str(active_root),
+        )
+
+
 def refresh_extensions(runtime: PreparedRuntime) -> PreparedRuntime:
     """Reread extension declarations; retain the host's model, paths and launch policy.
 
-    Pure preparation only. Hosts validate/compile the candidate before publishing it.
+    Hosts validate/compile the candidate before publishing it.
     The original Home and explicit configuration/env-file paths remain authoritative.
     """
 
@@ -211,6 +228,7 @@ def refresh_extensions(runtime: PreparedRuntime) -> PreparedRuntime:
             raise ValueError("A loaded instance cannot change its plugin entry owner")
         if runtime.settings.dataagent.entry != fresh.settings.dataagent.entry:
             raise ValueError("A loaded instance cannot change its configured entry")
+        _warn_output_root_change(runtime, fresh.settings.dataagent.output_root)
         return replace(
             runtime,
             settings=runtime.settings.model_copy(update={"plugins": fresh.settings.plugins}),
@@ -256,6 +274,7 @@ def refresh_extensions(runtime: PreparedRuntime) -> PreparedRuntime:
             ),
         ),
     )
+    _warn_output_root_change(runtime, loaded.dataagent.output_root)
     return replace(
         runtime,
         settings=settings,

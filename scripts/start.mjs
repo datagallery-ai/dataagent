@@ -16,8 +16,13 @@ import { createLogger, redactLogText } from "../ui/shared/logging.mjs";
 
 let logger;
 try {
+  const args = process.argv.slice(2);
+  const startsBackend = args.includes("--api") || !args.includes("--web");
+  if (startsBackend && !process.env.DATAAGENT_HOME?.trim()) {
+    throw new Error("DATAAGENT_HOME is required to start the backend");
+  }
   logger = createLogger({ file: "backend", component: "launcher" });
-  await runStack({ args: process.argv.slice(2), logger });
+  await runStack({ args, logger });
 } catch (error) {
   logger?.error("Stack startup failed", error, { stage: "start" });
   console.error(redactLogText(`[stack] ${error instanceof Error ? error.message : String(error)}`));

@@ -5,6 +5,9 @@ process that owns its Agent. Hosts use these names to reload extensions between
 turns, choose a listen address, validate client IDs, and render stable public error codes.
 """
 
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,12 +19,14 @@ from dataagent.bootstrap.authoring import (
     validate_authoring_config,
     validate_plugin_package,
 )
+from dataagent.bootstrap.environment import read_env_file
 from dataagent.bootstrap.instance_config import (
     InstanceConfigError,
     check_static_agent_configuration,
     parse_instance_config,
 )
 from dataagent.bootstrap.paths import (
+    absolute,
     async_sqlite_write_lock,
     home_path,
     instance_checkpoint_path,
@@ -43,6 +48,30 @@ from dataagent.diagnostics.render import ERROR_CODES, error_code, log_event, saf
 
 def host_home() -> Path:
     return home_path(Path.cwd())
+
+
+@contextmanager
+def configured_backend_home(env_file: str | None) -> Iterator[Path]:
+    """Select the Home before logging and locking, including for reload workers."""
+    original = os.environ.get("DATAAGENT_HOME")
+    if original and original.strip():
+        yield host_home()
+        return
+
+    value = None
+    if env_file is not None:
+        value = read_env_file(absolute(env_file, Path.cwd())).get("DATAAGENT_HOME")
+    if not value or not value.strip():
+        raise ValueError("DATAAGENT_HOME is required to start the backend")
+
+    os.environ["DATAAGENT_HOME"] = value
+    try:
+        yield host_home()
+    finally:
+        if original is None:
+            os.environ.pop("DATAAGENT_HOME", None)
+        else:
+            os.environ["DATAAGENT_HOME"] = original
 
 
 def check_agent_configuration(runtime, *, semantic_client, mcp_tools=None):
@@ -359,6 +388,7 @@ __all__ = [
     "refresh_extensions",
     "server_listen",
     "configure_logging",
+    "configured_backend_home",
     "diagnostic_traceback",
     "log_context",
     "register_log_secrets",

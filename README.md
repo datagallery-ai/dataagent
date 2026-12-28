@@ -45,10 +45,11 @@ On Linux, install Git, Node.js 22.12+, and uv, then start from source:
 ```bash
 git clone https://gitcode.com/datagallery/dataagent.git
 cd dataagent
+export DATAAGENT_HOME="$HOME/.dataagent"
 ./deploy.sh
 ```
 
-Set `LLM_MODEL`, `LLM_BASE_URL`, and `LLM_API_KEY` for your OpenAI-compatible model in the DataAgent Home `.env` (default `~/.dataagent/.env`), then run `./deploy.sh restart`. Open the workbench URL printed by the script (defaults to `http://127.0.0.1:3000/data-tasks`), or run `./deploy.sh tui` to ask your first question from a terminal.
+Set `LLM_MODEL`, `LLM_BASE_URL`, and `LLM_API_KEY` for your OpenAI-compatible model in `$DATAAGENT_HOME/.env`, then run `./deploy.sh restart`. Open the workbench URL printed by the script (defaults to `http://127.0.0.1:3000/data-tasks`), or run `./deploy.sh tui` to ask your first question from a terminal.
 
 Use `./deploy.sh status` to check service health and `./deploy.sh logs` to follow the logs.
 

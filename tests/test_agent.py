@@ -264,7 +264,7 @@ async def test_run_limit_resets_across_turns_and_overflow_is_error(runtime):
         )
 
 
-async def test_workspace_readonly_is_a_prompt_convention_not_a_tool_restriction(runtime, tmp_path):
+async def test_file_tools_treat_input_workspaces_as_readonly(runtime, tmp_path):
     from dataagent.bootstrap.paths import WorkspaceInput
 
     source = tmp_path / "inputs"
@@ -285,12 +285,11 @@ async def test_workspace_readonly_is_a_prompt_convention_not_a_tool_restriction(
             "messages": [HumanMessage(content="test")],
         }
     )
-    assert target.read_text() == "native"
+    assert not target.exists()
     assert output.read_text() == "ok"
     assert "execute" in model.tool_schemas[0]
-    assert all(
-        item.status == "success" for item in result["messages"] if isinstance(item, ToolMessage)
-    )
+    replies = [item for item in result["messages"] if isinstance(item, ToolMessage)]
+    assert [item.status for item in replies] == ["error", "success"]
     prompt = str(model.requests[0][0].content)
     assert "read-only" in prompt.lower() and str(tmp_path) in prompt
 

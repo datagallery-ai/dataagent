@@ -214,44 +214,27 @@ async def test_same_session_busy_and_cancellation_release(runtime, tmp_path):
 
 
 async def test_shared_summary_history_uses_current_artifacts(runtime, tmp_path):
-    from dataagent.core.middleware import SummarizationMiddleware
-
-    summary_model = ScriptedModel(responses=[AIMessage(content="summary")] * 2)
-
-    def summary(_, backend):
-        return SummarizationMiddleware(
-            model=summary_model,
-            backend=backend,
-            trigger=("messages", 4),
-            keep=("messages", 2),
-        )
-
-    with patch("dataagent.core.graph.create_summarization_middleware", side_effect=summary):
-        async with create_agent(
-            runtime, model=ScriptedModel(responses=[AIMessage(content="done")] * 2)
-        ) as agent:
-            for task in ("apples", "oranges"):
-                await agent.ainvoke(
-                    {
-                        "messages": [
-                            HumanMessage(content=task),
-                            AIMessage(content="noted"),
-                            HumanMessage(content=task),
-                            AIMessage(content="noted"),
-                            HumanMessage(content="continue"),
-                        ]
-                    },
-                    {"configurable": {"thread_id": task}},
-                    output_dir=tmp_path / task,
-                )
-                files = [
-                    p
-                    for p in (tmp_path / task / "artifacts/conversation_history").rglob("*")
-                    if p.is_file()
-                ]
-                assert files and any(task in p.read_text() for p in files)
-                other = "oranges" if task == "apples" else "apples"
-                assert all(other not in p.read_text() for p in files)
+    model = ScriptedModel(
+        profile={"max_input_tokens": 20_000},
+        responses=[AIMessage(content="summary"), AIMessage(content="done")] * 2,
+    )
+    async with create_agent(runtime, model=model) as agent:
+        for task in ("apples", "oranges"):
+            await agent.ainvoke(
+                {
+                    "messages": [
+                        HumanMessage(content=f"{task} " * 13_000),
+                        AIMessage(content="noted"),
+                        HumanMessage(content="continue"),
+                    ]
+                },
+                {"configurable": {"thread_id": task}},
+                output_dir=tmp_path / task,
+            )
+            (archive,) = (tmp_path / task / "artifacts/conversation_history").glob("*.md")
+            assert task in archive.read_text()
+            other = "oranges" if task == "apples" else "apples"
+            assert other not in archive.read_text()
 
 
 @pytest.mark.parametrize("entry", [None, "nl2sql"])

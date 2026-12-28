@@ -8,6 +8,7 @@ belongs to startup, and model file permissions belong to extensions.filesystem_b
 
 import asyncio
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -16,11 +17,14 @@ import threading
 from collections.abc import Iterable
 from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
 
 from dataagent.bootstrap.sandbox_mounts import readonly_roots
 from dataagent.config.declarations import OPAQUE_ID_PATTERN
+
+logger = logging.getLogger(__name__)
 
 TEMPLATES = (("config.yaml", "config.yaml"), (".env", "env.example"))
 _OPAQUE_ID = re.compile(OPAQUE_ID_PATTERN)
@@ -177,6 +181,7 @@ class RuntimePaths:
     ) -> tuple[SessionPaths, tuple[WorkspaceInput, ...]] | None:
         """Open a saved binding read-only, or register a missing one when create=True."""
         session = self._session_paths(thread_id)
+        default_outputs = session.outputs
         binding = find_session_binding(session.root, host_home=self.home, agent_id=self.agent_id)
         if binding is not None:
             validate_workspace_binding(binding, input_workspaces)
@@ -228,6 +233,12 @@ class RuntimePaths:
                 if missing:
                     self.register_sandbox_mounts(session, tuple(missing))
             ensure_session(self.instance_home, session)
+            if (
+                output_dir is None
+                and session.outputs != default_outputs
+                and logger.isEnabledFor(logging.INFO)
+            ):
+                _log_saved_output_directory(session, default_outputs)
         return session, workspaces
 
     @property
@@ -436,6 +447,26 @@ def path_key(path: Path) -> str:
     return value.casefold() if sys.platform == "darwin" else value
 
 
+@lru_cache(maxsize=256)
+def _log_saved_output_directory(session: SessionPaths, default_outputs: Path) -> None:
+    """Report a differing default once while this session and path pair is cached."""
+    try:
+        if path_key(session.outputs) == path_key(default_outputs):
+            return
+    except (OSError, RuntimeError):
+        # Resolving an unused default must never prevent resuming a valid binding.
+        pass
+    logger.info(
+        "Session %s/%s keeps its saved output directory %r. The current dataagent.output_root "
+        "would derive %r for this session. Start a new session to use the current root.",
+        session.root.parent.parent.name,
+        session.root.name,
+        str(session.outputs),
+        str(default_outputs),
+        extra={"threadId": session.root.name},
+    )
+
+
 def paths_overlap(left: Path, right: Path) -> bool:
     a, b = Path(path_key(left)), Path(path_key(right))
     return a.is_relative_to(b) or b.is_relative_to(a)
@@ -452,11 +483,27 @@ def _parts_overlap(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
 
 
 def validate_outputs(session: SessionPaths, workspaces: tuple[WorkspaceInput, ...]) -> None:
-    host = Path(path_key(session.host_home or session.root.parents[4]))
-    output = Path(path_key(session.outputs))
+    validate_output_location(
+        session.outputs,
+        host_home=session.host_home or session.root.parents[4],
+        agent_id=session.agent_id,
+        workspaces=workspaces,
+    )
+
+
+def validate_output_location(
+    outputs: Path,
+    *,
+    host_home: Path,
+    agent_id: str | None,
+    workspaces: tuple[WorkspaceInput, ...],
+) -> None:
+    """Check a directory against the instance's private Home paths and read-only inputs."""
+    host = Path(path_key(host_home))
+    output = Path(path_key(outputs))
     output_area = host / "outputs"
-    if session.agent_id is not None:
-        output_area = _instance_root(host, session.agent_id) / "outputs"
+    if agent_id is not None:
+        output_area = _instance_root(host, agent_id) / "outputs"
         output_area = Path(os.path.normcase(str(output_area)))
         if sys.platform == "darwin":
             output_area = Path(str(output_area).casefold())
@@ -464,7 +511,7 @@ def validate_outputs(session: SessionPaths, workspaces: tuple[WorkspaceInput, ..
     # that exception too would let an outputs -> plugins symlink bypass the rule.
     if paths_overlap(output, host) and not output.is_relative_to(output_area):
         raise ValueError("Output directory overlaps Home outside its outputs area")
-    if any(paths_overlap(session.outputs, item.path) for item in workspaces):
+    if any(paths_overlap(outputs, item.path) for item in workspaces):
         raise ValueError("Output directory overlaps an input workspace")
 
 

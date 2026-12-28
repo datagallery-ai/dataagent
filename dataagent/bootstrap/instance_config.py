@@ -9,6 +9,7 @@ from pathlib import Path
 from dataagent.bootstrap.config_files import ConfigurationFieldError, layer_from_mapping
 from dataagent.bootstrap.environment import load_env, selected_env_path
 from dataagent.bootstrap.manifest_prompt import ManifestResourceError, load_manifest_prompt
+from dataagent.bootstrap.paths import output_directory, validate_output_location
 from dataagent.bootstrap.runtime import PluginEntry, PreparedRuntime
 from dataagent.bootstrap.startup import SandboxPolicyError, _prepare_layers
 from dataagent.config.declarations import NAME_PATTERN, OPAQUE_ID_PATTERN
@@ -38,7 +39,7 @@ class InstanceConfigError(ValueError):
 @dataclass(frozen=True)
 class InstanceConfig:
     agent_id: str | None
-    digest: str | None
+    digest: str
     raw: dict = field(repr=False)
     manifests: dict[str, str] = field(default_factory=dict, repr=False)
     package: bytes | None = field(default=None, repr=False)
@@ -85,8 +86,19 @@ class InstanceConfig:
             raise InstanceConfigError("Instance manifest differs from the installed plugin")
         return submitted
 
+    @property
+    def automatic_digest(self) -> str:
+        """Fingerprint the configuration without its server-assigned ID."""
+        return _configuration_digest(self.raw)
+
     def prepare(
-        self, agent_id: str, *, host_home: Path, user_id: str, env_file: Path | None = None
+        self,
+        agent_id: str,
+        *,
+        host_home: Path,
+        user_id: str,
+        env_file: Path | None = None,
+        allow_legacy_tls: bool = False,
     ) -> PreparedRuntime:
         return _prepare_registered(
             _registration_values(self.raw),
@@ -95,6 +107,7 @@ class InstanceConfig:
             user_id,
             env_file,
             named=self.agent_id is not None,
+            allow_legacy_tls=allow_legacy_tls,
             manifest_transform=self._manifest if self.manifests else None,
             required_manifests=self.manifests.keys(),
         )
@@ -116,15 +129,18 @@ def parse_instance_config(text: str) -> InstanceConfig:
             "plugins.config was removed; move each plugin's parameters to its .plugin.yaml params"
         )
     if "agentId" not in document:
-        canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
-        return InstanceConfig(None, hashlib.sha256(canonical.encode()).hexdigest(), document)
+        return InstanceConfig(None, _configuration_digest(document), document)
     agent_id = document.pop("agentId")
     if not isinstance(agent_id, str) or not re.fullmatch(NAME_PATTERN, agent_id):
         raise InstanceConfigError("agentId must match " + NAME_PATTERN)
     # Retain the previous named-registration identity, before environment expansion.
-    canonical = json.dumps({**document, "agentId": agent_id}, sort_keys=True, separators=(",", ":"))
-    digest = hashlib.sha256(canonical.encode()).hexdigest()
+    digest = _configuration_digest({**document, "agentId": agent_id})
     return InstanceConfig(agent_id, digest, document)
+
+
+def _configuration_digest(document: dict) -> str:
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def _registration_values(raw):
@@ -184,7 +200,16 @@ def _select_package_entry(selected, owner: str) -> PluginEntry:
 
 
 def _prepare_registered(
-    raw, agent_id, home, user_id, env_file, *, named, manifest_transform=None, required_manifests=()
+    raw,
+    agent_id,
+    home,
+    user_id,
+    env_file,
+    *,
+    named,
+    allow_legacy_tls,
+    manifest_transform=None,
+    required_manifests=(),
 ):
     home = home.resolve()
     source = home / "registration.yaml"
@@ -201,6 +226,7 @@ def _prepare_registered(
                 home=home,
                 dotenv=dotenv,
                 relative_output_root=True,
+                allow_legacy_tls=allow_legacy_tls,
             )
             agent = layer.data.get("dataagent", {})
             owner = agent.get("entry")
@@ -271,7 +297,20 @@ def check_static_agent_configuration(runtime, *, plugins=None, subagents=None):
                 contained_path(root, child.system_prompt_file).read_text(encoding="utf-8")
         entry, owner = runtime.settings.dataagent.entry, runtime.plugin_entry
         if owner is not None and owner.kind == "manifest":
-            load_manifest_prompt(runtime, owner)
+            _, delivery_dir = load_manifest_prompt(runtime, owner)
+            if delivery_dir is not None and not runtime.paths.sandbox_enabled:
+                try:
+                    validate_output_location(
+                        output_directory(delivery_dir),
+                        host_home=runtime.paths.home,
+                        agent_id=runtime.paths.agent_id,
+                        workspaces=runtime.paths.workspaces,
+                    )
+                except (OSError, RuntimeError, ValueError):
+                    raise ManifestResourceError(
+                        "Invalid delivery_dir. Use an absolute directory outside input workspaces "
+                        "and private Runtime Home paths."
+                    ) from None
         if entry and (owner is None or owner.kind != "manifest"):
             matches = [
                 child

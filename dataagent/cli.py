@@ -26,8 +26,8 @@ from dataagent import (
 )
 from dataagent.host import (
     configure_logging,
+    configured_backend_home,
     diagnostic_traceback,
-    host_home,
     opaque_id,
     server_listen,
 )
@@ -327,17 +327,12 @@ def _run_reload(argv, host: str, port: int) -> int:
     return 0
 
 
-def main(argv=None) -> int:
-    args = _parser().parse_args(argv)
-    configure_logging()
-    if args.command == "history-sql":
-        return import_module("dataagent.plugins.de-agent.scripts.history_sql").run(args)
+def _start_backend(args, argv, home: Path) -> int:
     runtime = None
     rest_address = None
     try:
         from dataagent.server.sessions import home_lock
 
-        home = host_home()
         # Lock before initialization. The reload supervisor holds it across child restarts.
         with home_lock(home, multi_agent=args.command == "runtime"):
             if args.command == "runtime":
@@ -376,6 +371,20 @@ def main(argv=None) -> int:
             safe_error(error, secrets)["message"],
             extra={"stage": "start", "stack": diagnostic_traceback(error, secrets)},
         )
+        return 1
+
+
+def main(argv=None) -> int:
+    args = _parser().parse_args(argv)
+    if args.command == "history-sql":
+        configure_logging()
+        return import_module("dataagent.plugins.de-agent.scripts.history_sql").run(args)
+    try:
+        with configured_backend_home(args.env_file) as home:
+            configure_logging()
+            return _start_backend(args, argv, home)
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"DataAgent: {safe_error(error)['message']}", file=sys.stderr)
         return 1
 
 

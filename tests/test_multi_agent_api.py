@@ -370,6 +370,42 @@ async def test_create_instances_from_one_plugin_and_run_in_each(plugin_instance_
         )
 
 
+@pytest.mark.parametrize("invalid", ["file", "input-workspace", "private-home"])
+async def test_registration_rejects_invalid_delivery_directory(
+    plugin_instance_home, tmp_path, invalid
+):
+    home = plugin_instance_home
+    plugin = home / "plugins" / "report"
+    (plugin / "prompts/agent.md").write_text("Save the report to ${params.delivery_dir}.")
+    manifest = plugin / ".plugin.yaml"
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    ordinary_file = tmp_path / "not-a-directory"
+    ordinary_file.write_text("This is a file.")
+    destination = {
+        "file": ordinary_file,
+        "input-workspace": input_dir / "delivery",
+        "private-home": plugin / "delivery",
+    }[invalid]
+    declaration = yaml.safe_load(manifest.read_text())
+    declaration["params"] = {"delivery_dir": str(destination)}
+    manifest.write_text(yaml.safe_dump(declaration))
+
+    async with host(home) as client:
+        result = await create(
+            client,
+            "report",
+            dataagent={
+                "entry": "report",
+                "input_workspaces": [{"name": "input", "path": str(input_dir)}],
+            },
+        )
+        assert result.status_code == 422, result.text
+        assert "delivery_dir" in result.json()["error"]["message"]
+        assert (await client.get("/api/v1/agents")).json()["data"]["agents"] == []
+        assert not list((home / "instances").glob("*"))
+
+
 async def test_manifest_prompt_parameters_keep_instance_deliveries_separate(
     plugin_instance_home, monkeypatch
 ):
@@ -723,6 +759,219 @@ async def test_durable_thread_routing_outputs_and_reload(tmp_path):
         detail = (await client.get("/api/v1/sessions/owned", headers=worker)).json()["data"]
         assert detail["agentId"] == "worker" and "second message" in str(detail["messages"])
         assert (await client.get("/api/v1/sessions/native-chat", headers=native)).status_code == 409
+        restored = await create(client, agentId=native_id)
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["data"]["agentId"] == native_id
+        resumed = await client.post(
+            "/api/v1/runs", json=message("native-chat", "continue"), headers=native
+        )
+        assert '"RUN_FINISHED"' in resumed.text, resumed.text
+        url = "/api/v1/sessions/native-chat"
+        detail = (await client.get(url, headers=native)).json()["data"]
+        assert detail["agentId"] == native_id
+        assert f"by {native_id}" in str(detail["messages"]) and "continue" in str(
+            detail["messages"]
+        )
+        preview = await client.get(f"{url}/outputs/preview?path=report.txt", headers=native)
+        assert preview.json()["data"]["content"] == native_id
+
+
+@pytest.mark.parametrize("plugin", ["report", "echo"])
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_replay_automatic_plugin_preserves_entry_and_identity(
+    plugin_instance_home, plugin, legacy
+):
+    home = plugin_instance_home
+    async with host(home) as client:
+        created = await create(client, plugin)
+        assert created.status_code == 201, created.text
+        info = created.json()["data"]
+    agent = info["agentId"]
+    path = home / "instances" / agent / "config.yaml"
+    original = path.read_text()
+    database = home / "runtime/multi-agent/sessions.sqlite"
+    if legacy:
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute(
+                "UPDATE agent_instances SET digest=NULL, entry_kind=NULL WHERE agent_id=?",
+                (agent,),
+            )
+
+    async with host(home) as client:
+        changed = await create(client, plugin, agentId=agent, server={"run_timeout_seconds": 90})
+        assert changed.status_code == 409
+        assert (await client.get(f"/api/v1/agents/{agent}")).json()["data"]["status"] == "unloaded"
+        replay = f"# Restore the assigned ID\nagentId: {agent}\n{original}"
+        responses = await asyncio.gather(
+            *(client.post("/api/v1/agents", content=replay, headers=YAML_HEADERS) for _ in range(2))
+        )
+        for response in responses:
+            assert response.status_code == 200, response.text
+            assert response.json()["data"] == info
+        assert (await client.get("/api/v1/agents")).json()["data"]["agents"] == [info]
+        run = await client.post(
+            "/api/v1/runs", json=message("restored"), headers={"X-Agent-Id": agent}
+        )
+        assert '"RUN_FINISHED"' in run.text, run.text
+        assert path.read_text() == original
+        changed = await create(client, plugin, agentId=agent, server={"run_timeout_seconds": 90})
+        assert changed.status_code == 409
+
+    with closing(sqlite3.connect(database)) as db:
+        kind = db.execute(
+            "SELECT entry_kind FROM agent_instances WHERE agent_id=?", (agent,)
+        ).fetchone()
+        assert kind == (("manifest" if plugin == "report" else "compiled"),)
+
+    async with host(home, replies=0) as client:
+        loaded = await client.post(f"/api/v1/agents/{agent}/load")
+        assert loaded.status_code == 200, loaded.text
+        assert loaded.json()["data"] == info
+        assert (await client.delete(f"/api/v1/agents/{agent}")).status_code == 204
+        assert (await create(client, plugin, agentId=agent)).status_code == 409
+
+
+@pytest.mark.parametrize(("literal", "verify"), [('"true"', True), ("$env{TEST_VERIFY}", False)])
+@pytest.mark.parametrize("restore", ["load", "replay"])
+async def test_restore_legacy_tls_retains_session_and_tls_policy(
+    tmp_path, monkeypatch, literal, verify, restore
+):
+    from test_api import sse, terminal
+
+    from dataagent.bootstrap.instance_config import parse_instance_config
+    from dataagent.semantic_client import SemanticServiceClient
+
+    home = tmp_path / "home"
+    value = "true" if verify else "false"
+    monkeypatch.setenv("TEST_VERIFY", value)
+    config = automatic_yaml(
+        semantic={"base_url": "https://semantic.invalid", "tls": {"verify_server": verify}}
+    )
+    legacy = config.replace(f"verify_server: {value}", f"verify_server: {literal}")
+    observed = []
+    from_settings = SemanticServiceClient.from_settings
+
+    def record_tls(settings):
+        observed.append(settings.tls.verify_server)
+        return from_settings(settings)
+
+    monkeypatch.setattr(SemanticServiceClient, "from_settings", staticmethod(record_tls))
+    async with host(home) as client:
+        rejected = await client.post("/api/v1/agents", content=legacy, headers=YAML_HEADERS)
+        assert rejected.status_code == 422, rejected.text
+        created = await client.post("/api/v1/agents", content=config, headers=YAML_HEADERS)
+        assert created.status_code == 201, created.text
+        agent = created.json()["data"]["agentId"]
+        headers = {"X-Agent-Id": agent}
+        first = await client.post(
+            "/api/v1/runs", json=message("tls", "before upgrade"), headers=headers
+        )
+        assert terminal(sse(first)) == ["RUN_FINISHED"]
+
+    # Reproduce the original YAML and digest a pre-upgrade registration persisted.
+    original = home / "instances" / agent / "config.yaml"
+    original.write_text(legacy, encoding="utf-8")
+    database = home / "runtime/multi-agent/sessions.sqlite"
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            "UPDATE agent_instances SET digest=? WHERE agent_id=?",
+            (
+                parse_instance_config(legacy).digest,
+                agent,
+            ),
+        )
+
+    async with host(home) as client:
+        changed = await client.post(
+            "/api/v1/agents", content=f"agentId: {agent}\n{config}", headers=YAML_HEADERS
+        )
+        assert changed.status_code == 409
+        if restore == "load":
+            response = await client.post(f"/api/v1/agents/{agent}/load")
+        else:
+            response = await client.post(
+                "/api/v1/agents", content=f"agentId: {agent}\n{legacy}", headers=YAML_HEADERS
+            )
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["agentId"] == agent
+        second = await client.post(
+            "/api/v1/runs", json=message("tls", "after upgrade"), headers=headers
+        )
+        assert terminal(sse(second)) == ["RUN_FINISHED"]
+        detail = await client.get("/api/v1/sessions/tls", headers=headers)
+        history = str(detail.json()["data"]["messages"])
+        assert "before upgrade" in history and "after upgrade" in history
+    assert observed == [verify, verify]
+    assert original.read_text() == legacy
+
+
+@pytest.mark.parametrize("original_kind", ["compiled", "manifest"])
+async def test_restore_rejects_plugin_entry_kind_changes(tmp_path, original_kind):
+    from test_api import sse, terminal
+
+    home = tmp_path / "home"
+    plugin = home / "plugins" / "echo"
+    manifest = plugin / ".plugin.yaml"
+    (plugin / "role.md").write_text("Respond to the user.")
+    compiled = manifest.read_text()
+    prompt = "schema_version: 3\nid: echo\nsystem_prompt_file: role.md\n"
+    original, changed = (compiled, prompt) if original_kind == "compiled" else (prompt, compiled)
+    manifest.write_text(original)
+    async with host(home) as client:
+        created = await create(client, "echo")
+        assert created.status_code == 201, created.text
+        agent = created.json()["data"]["agentId"]
+        headers = {"X-Agent-Id": agent}
+        first = await client.post("/api/v1/runs", json=message("entry", "initial"), headers=headers)
+        assert terminal(sse(first)) == ["RUN_FINISHED"]
+
+    manifest.write_text(changed)
+    async with host(home) as client:
+        responses = [
+            await client.post(f"/api/v1/agents/{agent}/load"),
+            await create(client, "echo", agentId=agent),
+        ]
+        for response in responses:
+            assert response.status_code == 409, response.text
+            assert "entry" in response.json()["error"]["message"]
+        assert (await client.get(f"/api/v1/agents/{agent}")).json()["data"]["status"] == "unloaded"
+
+    manifest.write_text(original)
+    async with host(home) as client:
+        assert (await client.post(f"/api/v1/agents/{agent}/load")).status_code == 200
+        resumed = await client.post(
+            "/api/v1/runs", json=message("entry", "continue"), headers=headers
+        )
+        assert terminal(sse(resumed)) == ["RUN_FINISHED"]
+
+
+async def test_replay_automatic_instance_requires_intact_saved_config(tmp_path):
+    home = tmp_path / "home"
+    async with host(home) as client:
+        agent = await create_native(client)
+    path = home / "instances" / agent / "config.yaml"
+    original = path.rename(tmp_path / "original.yaml")
+    async with host(home, replies=0) as client:
+        for problem in ("missing", "malformed", "symlink"):
+            if problem == "malformed":
+                path.write_text("private-value: [")
+            elif problem == "symlink":
+                path.unlink()
+                path.symlink_to(original)
+            result = await create(client, agentId=agent)
+            assert result.status_code == 500, result.text
+            assert str(home) not in result.text and "private-value" not in result.text
+            assert (await client.get(f"/api/v1/agents/{agent}")).json()["data"][
+                "status"
+            ] == "unloaded"
+        path.unlink()
+        path.write_text(automatic_yaml(server={"run_timeout_seconds": 90}))
+        assert (await create(client, agentId=agent)).status_code == 409
+        assert (
+            await create(client, agentId=agent, server={"run_timeout_seconds": 90})
+        ).status_code == 409
+        original.replace(path)
+        assert (await create(client, agentId=agent)).status_code == 200
 
 
 async def test_modes_keep_independent_sessions_checkpoints_and_files(runtime, common_plugin):
@@ -1932,3 +2181,30 @@ async def test_registered_bundle_binds_manifest_parameters_only(plugin_instance_
     async with host(home) as client:
         assert (await client.post(url)).status_code == 409
     assert (root / ".plugin.yaml").read_text() == declaration
+
+
+async def test_registration_bundle_cannot_replay_a_plain_yaml_instance(plugin_instance_home):
+    home = plugin_instance_home
+    async with host(home) as client:
+        created = await create(client, "report")
+        assert created.status_code == 201, created.text
+        agent = created.json()["data"]["agentId"]
+
+    instance = home / "instances" / agent
+    replay = f"agentId: {agent}\n{(instance / 'config.yaml').read_text()}"
+    declaration = (home / "plugins/report/.plugin.yaml").read_text()
+    payload = {
+        "yaml": replay,
+        "instance_manifests": {"report": declaration + "params: {language: English}\n"},
+    }
+    async with host(home) as client:
+        response = await client.post(
+            "/api/v1/agents",
+            headers={"Content-Type": "application/vnd.datagallery.agent-bundle+json"},
+            json=payload,
+        )
+        assert response.status_code == 409
+        assert (await client.get(f"/api/v1/agents/{agent}")).json()["data"]["status"] == "unloaded"
+        restored = await client.post("/api/v1/agents", content=replay, headers=YAML_HEADERS)
+        assert restored.status_code == 200, restored.text
+    assert not (instance / "registration.v5.json").exists()

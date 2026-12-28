@@ -8,7 +8,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Annotated
+from typing import Annotated, NamedTuple
 from uuid import uuid4
 
 import aiosqlite
@@ -44,6 +44,12 @@ def _save_config(path: Path, body: bytes) -> None:
         finally:
             stream.close()
             temporary.unlink(missing_ok=True)
+
+
+def _read_saved_config(path: Path):
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise OSError("Expected a regular instance configuration file")
+    return parse_instance_config(path.read_text(encoding="utf-8"))
 
 
 async def _finish_storage_change(operation):
@@ -94,6 +100,13 @@ class LoadInput(BaseModel):
     )
 
 
+class _InstanceRecord(NamedTuple):
+    digest: str | None
+    plugin_id: str | None
+    deleted_at: str | None
+    entry_kind: str | None
+
+
 class Instances:
     def __init__(self, home, user_id, env_file, db, database, resources, model):
         self.home = home
@@ -108,35 +121,30 @@ class Instances:
 
     async def lookup(self, agent_id):
         async with self.db.execute(
-            "SELECT digest, plugin_id, deleted_at FROM agent_instances WHERE agent_id=?",
+            "SELECT digest, plugin_id, deleted_at, entry_kind FROM agent_instances WHERE agent_id=?",
             (agent_id,),
         ) as cursor:
-            return await cursor.fetchone()
+            row = await cursor.fetchone()
+        return _InstanceRecord(*row) if row is not None else None
 
     async def record(self, agent_id, *, include_deleted=False):
         record = await self.lookup(agent_id)
-        if record is None or (record[2] is not None and not include_deleted):
+        if record is None or (record.deleted_at is not None and not include_deleted):
             raise HTTPException(404, "Agent instance not found")
         return record
 
     async def describe(self, agent_id):
         record = await self.record(agent_id)
-        return self.metadata(agent_id, record[1])
+        return self.metadata(agent_id, record.plugin_id)
 
     async def load(self, agent_id, expected_digest=None):
         """Explicitly reload a persisted instance without creating or rebinding it."""
         async with self.lock:
-            digest, plugin_id, _ = await self.record(agent_id)
+            record = await self.record(agent_id)
             if agent_id in self.active:
-                return self.metadata(agent_id, plugin_id)
-            path = self.home / "instances" / agent_id / "config.yaml"
-            try:
-                text = await asyncio.to_thread(path.read_text, encoding="utf-8")
-            except (OSError, UnicodeError):
-                raise HTTPException(409, "Saved instance configuration is unavailable") from None
-            config = await asyncio.to_thread(parse_instance_config, text)
-            legacy = digest is None
-            if legacy:
+                return self.metadata(agent_id, record.plugin_id)
+            digest = record.digest
+            if digest is None:
                 # The caller verifies against its original immutable build, not
                 # against this potentially changed on-disk registration file.
                 if expected_digest is None:
@@ -144,41 +152,65 @@ class Instances:
                         409, "Legacy instance requires a verified configuration fingerprint"
                     )
                 digest = expected_digest
-            if config.digest != digest:
-                try:
-                    package_path = path.with_name("registration.v5.json")
-                    package = await asyncio.to_thread(package_path.read_bytes)
-                    config = await asyncio.to_thread(config.restore_package, package, digest)
-                except (OSError, InstanceConfigError):
-                    raise HTTPException(
-                        409, "Saved instance identity does not match registration"
-                    ) from None
-            if config.agent_id not in (None, agent_id) or config.digest != digest:
-                raise HTTPException(409, "Saved instance identity does not match registration")
-            runtime = await asyncio.to_thread(
-                config.prepare,
+            return await self._restore(agent_id, digest, record)
+
+    async def _restore(self, agent_id, digest, record, *, automatic_replay=False):
+        # Both entry points hold the registry lock through verification and activation.
+        path = self.home / "instances" / agent_id / "config.yaml"
+        try:
+            config = await asyncio.to_thread(_read_saved_config, path)
+        except InstanceConfigError:
+            if not automatic_replay:
+                raise
+            raise HTTPException(500, "Saved instance configuration is invalid") from None
+        except (OSError, UnicodeError, RuntimeError):
+            raise HTTPException(
+                500 if automatic_replay else 409, "Saved instance configuration is unavailable"
+            ) from None
+        if config.digest != digest and not automatic_replay:
+            try:
+                package_path = path.with_name("registration.v5.json")
+                package = await asyncio.to_thread(package_path.read_bytes)
+                config = await asyncio.to_thread(config.restore_package, package, digest)
+            except (OSError, InstanceConfigError):
+                raise HTTPException(
+                    409, "Saved instance identity does not match registration"
+                ) from None
+        valid_ids = (None,) if automatic_replay else (None, agent_id)
+        if config.agent_id not in valid_ids or config.digest != digest:
+            raise HTTPException(409, "Saved instance identity does not match registration")
+        if agent_id in self.active:
+            return self.metadata(agent_id, record.plugin_id)
+        runtime = await asyncio.to_thread(
+            config.prepare,
+            agent_id,
+            host_home=self.home,
+            user_id=self.user_id,
+            env_file=self.env_file,
+            allow_legacy_tls=True,
+        )
+        entry = runtime.plugin_entry
+        loaded_plugin = entry.manifest.id if entry else None
+        loaded_kind = entry.kind if entry else None
+        if loaded_plugin != record.plugin_id or (
+            record.entry_kind is not None and loaded_kind != record.entry_kind
+        ):
+            raise HTTPException(409, "Saved instance entry does not match registration")
+        # Older registrations only stored the plugin ID. Pin the kind after a verified load.
+        confirm_identity = record.digest is None or (
+            record.entry_kind is None and loaded_kind is not None
+        )
+        await _finish_storage_change(
+            self._activate(
+                runtime,
                 agent_id,
-                host_home=self.home,
-                user_id=self.user_id,
-                env_file=self.env_file,
+                digest=digest,
+                plugin_id=record.plugin_id,
+                body=None,
+                confirm_identity=confirm_identity,
             )
-            loaded_plugin = runtime.plugin_entry.manifest.id if runtime.plugin_entry else None
-            if loaded_plugin != plugin_id:
-                raise HTTPException(409, "Saved instance entry does not match registration")
-
-            async def activate():
-                if legacy:
-                    async with async_sqlite_write_lock(self.database):
-                        await self.db.execute(
-                            "UPDATE agent_instances SET digest=? WHERE agent_id=? AND digest IS NULL",
-                            (digest, agent_id),
-                        )
-                await self._activate(
-                    runtime, agent_id, digest=digest, plugin_id=plugin_id, body=None
-                )
-
-            await _finish_storage_change(activate())
-            return self.metadata(agent_id, plugin_id)
+        )
+        return self.metadata(agent_id, record.plugin_id)
 
     def metadata(self, agent_id, plugin_id=None):
         return {
@@ -211,7 +243,7 @@ class Instances:
                     active.readers_done.clear()
         if active is None:
             record = await self.record(agent_id, include_deleted=True)
-            if record[2] is None:
+            if record.deleted_at is None:
                 raise HTTPException(409, "Agent instance is not loaded")
             yield None
             return
@@ -278,10 +310,23 @@ class Instances:
             else:
                 record = await self.lookup(agent_id)
             if record is not None:
-                if record[2] is not None:
+                if record.deleted_at is not None:
                     raise HTTPException(409, "This agentId has been deleted")
-                if record[0] != digest or record[1] is not None:
-                    raise HTTPException(409, "A different configuration already owns this agentId")
+                if record.digest != digest or record.plugin_id is not None:
+                    automatic_digest = config.automatic_digest
+                    if config.package is not None or (
+                        record.digest is not None and record.digest != automatic_digest
+                    ):
+                        raise HTTPException(
+                            409, "A different configuration already owns this agentId"
+                        )
+                    metadata = await self._restore(
+                        agent_id,
+                        automatic_digest,
+                        record,
+                        automatic_replay=True,
+                    )
+                    return metadata, 200
             if agent_id in self.active:
                 return self.metadata(agent_id), 200
             runtime = await asyncio.to_thread(
@@ -290,6 +335,7 @@ class Instances:
                 host_home=self.home,
                 user_id=self.user_id,
                 env_file=self.env_file,
+                allow_legacy_tls=record is not None,
             )
             plugin_id = (
                 runtime.plugin_entry.manifest.id if runtime.plugin_entry is not None else None
@@ -306,8 +352,11 @@ class Instances:
             )
             return self.metadata(agent_id, plugin_id), 201 if record is None else 200
 
-    async def _activate(self, runtime, agent_id, *, digest, plugin_id, body, package=None):
+    async def _activate(
+        self, runtime, agent_id, *, digest, plugin_id, body, package=None, confirm_identity=False
+    ):
         instance_dir = runtime.paths.instance_home
+        entry_kind = runtime.plugin_entry.kind if runtime.plugin_entry else None
         created = False
         try:
             if body is not None:
@@ -325,8 +374,16 @@ class Instances:
                     await asyncio.to_thread(_save_config, instance_dir / "config.yaml", body)
                     async with async_sqlite_write_lock(self.database):
                         await self.db.execute(
-                            "INSERT INTO agent_instances(agent_id, digest, plugin_id) VALUES (?, ?, ?)",
-                            (agent_id, digest, plugin_id),
+                            "INSERT INTO agent_instances(agent_id, digest, plugin_id, entry_kind) "
+                            "VALUES (?, ?, ?, ?)",
+                            (agent_id, digest, plugin_id, entry_kind),
+                        )
+                elif confirm_identity:
+                    async with async_sqlite_write_lock(self.database):
+                        await self.db.execute(
+                            "UPDATE agent_instances SET digest=COALESCE(digest, ?), "
+                            "entry_kind=COALESCE(entry_kind, ?) WHERE agent_id=?",
+                            (digest, entry_kind, agent_id),
                         )
                 self.publish(agent_id, agents, candidate.pop_all())
         except BaseException as exc:
@@ -359,7 +416,8 @@ async def instance_lifespan(app, home, user_id, env_file, model, *, home_locked=
             await db.execute("PRAGMA busy_timeout=30000")
             await db.execute(
                 "CREATE TABLE IF NOT EXISTS agent_instances "
-                "(agent_id TEXT PRIMARY KEY, digest TEXT, plugin_id TEXT, deleted_at TEXT)"
+                "(agent_id TEXT PRIMARY KEY, digest TEXT, plugin_id TEXT, deleted_at TEXT, "
+                "entry_kind TEXT)"
             )
             async with db.execute("PRAGMA table_info(agent_instances)") as cursor:
                 columns = {row[1] for row in await cursor.fetchall()}
@@ -367,6 +425,8 @@ async def instance_lifespan(app, home, user_id, env_file, model, *, home_locked=
                 await db.execute("ALTER TABLE agent_instances ADD COLUMN plugin_id TEXT")
             if "deleted_at" not in columns:
                 await db.execute("ALTER TABLE agent_instances ADD COLUMN deleted_at TEXT")
+            if "entry_kind" not in columns:
+                await db.execute("ALTER TABLE agent_instances ADD COLUMN entry_kind TEXT")
             instances = Instances(home, user_id, env_file, db, path, resources, model)
             app.state.sessions = sessions
             app.state.instances = instances
