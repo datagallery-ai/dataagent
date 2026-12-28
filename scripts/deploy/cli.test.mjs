@@ -712,13 +712,13 @@ test("standalone stop warns on invalid logging and terminates the managed servic
   const { pid } = await startManagedStack(root, {
     command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"],
   });
-  setTestEnv(t, "DATAAGENT_BACKEND_LOG_MAX_BYTES", "0");
+  setTestEnv(t, "DATAAGENT_BACKEND_LOG_MAX_SIZE", "0");
   let stderr = "";
   t.mock.method(process.stderr, "write", chunk => { stderr += chunk; return true; });
   const kill = t.mock.method(process, "kill");
   const result = await main(["stop"], { root, print: () => {}, ask: createAsk([]) });
   assert.equal(result, 0);
-  assert.match(stderr, /DATAAGENT_BACKEND_LOG_MAX_BYTES/);
+  assert.match(stderr, /DATAAGENT_BACKEND_LOG_MAX_SIZE/);
   const signals = kill.mock.calls.filter(call => call.arguments[1] === "SIGTERM");
   assert.equal(signals.length, 1);
   assert.equal(signals[0].arguments[0], -pid);
@@ -727,14 +727,14 @@ test("standalone stop warns on invalid logging and terminates the managed servic
 });
 
 for (const [command, key, value, expected = key] of [
-  ["restart", "DATAAGENT_WEB_LOG_MAX_BYTES", "999KB", "DATAAGENT_WEB_LOG_MAX_BYTES.*minimum 1MB"],
-  ["restart", "DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES", "4999KB", "DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES.*minimum 5MB"],
-  ["restart", "DATAAGENT_EXECUTION_LOG_MAX_BYTES", "78B", "DATAAGENT_EXECUTION_LOG_MAX_BYTES.*minimum 79B"],
+  ["restart", "DATAAGENT_WEB_LOG_MAX_SIZE", "1023KB", "DATAAGENT_WEB_LOG_MAX_SIZE.*minimum 1MB"],
+  ["restart", "DATAAGENT_BACKEND_LOG_TOTAL_MAX_SIZE", "5119KB", "DATAAGENT_BACKEND_LOG_TOTAL_MAX_SIZE.*minimum 5MB"],
+  ["restart", "DATAAGENT_EXECUTION_LOG_MAX_SIZE", "78B", "DATAAGENT_EXECUTION_LOG_MAX_SIZE.*minimum 79B"],
   ["start", "DATAAGENT_FILE_LOG_LEVEL", "invalid"],
-  ["deploy", "DATAAGENT_TUI_LOG_MAX_BYTES", "1KB", "DATAAGENT_TUI_LOG_MAX_BYTES.*minimum 1MB"],
+  ["deploy", "DATAAGENT_TUI_LOG_MAX_SIZE", "1KB", "DATAAGENT_TUI_LOG_MAX_SIZE.*minimum 1MB"],
   ["deploy", "DATAAGENT_FILE_LOG_LEVEL", "invalid"],
   // Restart does not build the TUI, so it must reach the artifact check.
-  ["restart", "DATAAGENT_TUI_LOG_MAX_BYTES", "0", "BUILD_ID"],
+  ["restart", "DATAAGENT_TUI_LOG_MAX_SIZE", "0", "BUILD_ID"],
 ]) test(`${command} preflight with invalid ${key}`, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), "df-log-preflight-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -772,7 +772,7 @@ for (const blocked of ["config", "port", "legacy config", "web log limit"]) test
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const port = server.address().port;
-  if (blocked === "web log limit") setTestEnv(t, "DATAAGENT_WEB_LOG_MAX_BYTES", "0");
+  if (blocked === "web log limit") setTestEnv(t, "DATAAGENT_WEB_LOG_MAX_SIZE", "0");
   if (blocked === "legacy config") {
     const statePath = path.join(root, "storage/run/deployment.json");
     const state = JSON.parse(await readFile(statePath, "utf8"));
@@ -795,7 +795,7 @@ for (const blocked of ["config", "port", "legacy config", "web log limit"]) test
     config: /Configuration file does not exist/,
     port: /Web port .* already in use/,
     "legacy config": /prior config path was not recorded/,
-    "web log limit": /DATAAGENT_WEB_LOG_MAX_BYTES/
+    "web log limit": /DATAAGENT_WEB_LOG_MAX_SIZE/
   }[blocked]);
   assert.equal(isProcessAlive(pid), true);
 });

@@ -121,7 +121,7 @@ test("invalid log limits fail before the stack starts any child", (t) => {
     globalThis.fetch = async () => ({ ok: false });
     await import("./scripts/start.mjs");
   `);
-  for (const [args, key] of [[[], "DATAAGENT_WEB_LOG_MAX_BYTES"], [["--web"], "DATAAGENT_BACKEND_LOG_MAX_BYTES"]]) {
+  for (const [args, key] of [[[], "DATAAGENT_WEB_LOG_MAX_SIZE"], [["--web"], "DATAAGENT_BACKEND_LOG_MAX_SIZE"]]) {
     const result = spawnSync(process.execPath, ["launch.mjs", ...args], {
       cwd: root, env: { ...env, [key]: "0" }, encoding: "utf8", timeout: 5000,
     });

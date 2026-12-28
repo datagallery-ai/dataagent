@@ -334,11 +334,13 @@ async def test_read_file_outside_skill_keeps_preview(runtime, caplog):
     assert "ordinary preview" in events(caplog, "model.input")[-1]["message"]
 
 
-@pytest.mark.parametrize(("setting", "maximum"), [("1024", 1024), (" 20 kb ", 20_000)])
+@pytest.mark.parametrize(
+    ("setting", "maximum"), [("1024", 1024), ("4KB", 4096), (" 20 kb ", 20_480)]
+)
 def test_execution_limit_uses_available_utf8_bytes(monkeypatch, caplog, setting, maximum):
     from dataagent.extensions.execution_log import _emit
 
-    monkeypatch.setenv("DATAAGENT_EXECUTION_LOG_MAX_BYTES", setting)
+    monkeypatch.setenv("DATAAGENT_EXECUTION_LOG_MAX_SIZE", setting)
     caplog.set_level(logging.DEBUG, logger="dataagent.execution")
     _emit("tool.output", {"tool_call_id": "call-1"}, {"result": "内容🌐" * 100_000})
     (record,) = caplog.records
@@ -356,7 +358,7 @@ def test_execution_limit_uses_available_utf8_bytes(monkeypatch, caplog, setting,
 def test_execution_capture_bounds_oversized_json_header(monkeypatch, caplog, maximum):
     from dataagent.extensions.execution_log import _emit
 
-    monkeypatch.setenv("DATAAGENT_EXECUTION_LOG_MAX_BYTES", str(maximum))
+    monkeypatch.setenv("DATAAGENT_EXECUTION_LOG_MAX_SIZE", str(maximum))
     caplog.set_level(logging.DEBUG, logger="dataagent.execution")
     ids = {k: str(uuid4()) for k in ("threadId", "runId", "parentId", "model_call_id")}
     _emit("model.input", {**ids, "model": "模型🌐" * 60}, {"text": '内容"🌐' * 100})
@@ -380,7 +382,7 @@ def test_execution_previews_bound_work_and_protect_split_credentials(monkeypatch
     from dataagent.diagnostics import render
     from dataagent.extensions.execution_log import _emit
 
-    monkeypatch.setenv("DATAAGENT_EXECUTION_LOG_MAX_BYTES", "1KB")
+    monkeypatch.setenv("DATAAGENT_EXECUTION_LOG_MAX_SIZE", "1KB")
     caplog.set_level(logging.DEBUG, logger="dataagent.execution")
     original = render.redact_log_text
 
@@ -411,6 +413,6 @@ def test_execution_previews_bound_work_and_protect_split_credentials(monkeypatch
 def test_invalid_execution_limit_is_rejected_on_startup(monkeypatch, value):
     from dataagent.diagnostics.logging import configure_logging
 
-    monkeypatch.setenv("DATAAGENT_EXECUTION_LOG_MAX_BYTES", value)
-    with pytest.raises(ValueError, match="DATAAGENT_EXECUTION_LOG_MAX_BYTES.*minimum 79B"):
+    monkeypatch.setenv("DATAAGENT_EXECUTION_LOG_MAX_SIZE", value)
+    with pytest.raises(ValueError, match="DATAAGENT_EXECUTION_LOG_MAX_SIZE.*minimum 79B"):
         configure_logging()

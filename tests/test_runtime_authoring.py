@@ -333,6 +333,17 @@ async def test_plugin_upload_validation_is_read_only(tmp_path):
             valid = await validate(files)
             assert valid["valid"], valid
             assert valid["preview"] == {"id": "upload-demo", "tools": 1, "skills": 0}
+            stateful = {
+                **files,
+                ".plugin.yaml": files[".plugin.yaml"]
+                + "state:\n  schema: state.py:AnalysisState\n",
+                "state.py": "raise RuntimeError('must never import state during validation')\n",
+            }
+            assert (await validate(stateful))["valid"]
+            del stateful["state.py"]
+            missing = await validate(stateful)
+            assert not missing["valid"]
+            assert missing["diagnostics"][0]["message"] == "缺少Plugin State 文件: state.py"
             for bad in (
                 {key: value for key, value in files.items() if key != "prompts/helper.md"},
                 {**files, ".plugin.yaml": "id: upload-demo\nunknown: true\n"},

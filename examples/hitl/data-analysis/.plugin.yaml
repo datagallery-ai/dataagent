@@ -1,0 +1,46 @@
+schema_version: 3
+id: data-analysis
+state:
+  schema: state.py:AnalysisState
+hooks:
+  before_agent:
+    - entrypoint: state.py:start_analysis
+tools:
+  profile_orders:
+    entrypoint: tools.py:profile_orders
+  query_orders:
+    entrypoint: tools.py:query_orders
+  write_report:
+    entrypoint: tools.py:write_report
+hitl:
+  enabled: true
+  instructions: instructions.md
+  policies:
+    - id: data-source
+      at: before_agent
+      handler: workflow.py:DataSourceSelection
+    - id: query-plan
+      at: after_model
+      handler: workflow.py:QueryPlanReview
+    # 两个分支分别走同一组检查。每条策略都基于当前分支已提交的决定判断。
+    - id: duplicates
+      at: after_tool
+      matcher: data-analysis__profile_orders
+      priority: 10
+      handler: quality.py:DuplicateReview
+    - id: outliers
+      at: after_tool
+      matcher: data-analysis__profile_orders
+      priority: 20
+      handler: quality.py:OutlierReview
+    - id: missing-region
+      at: after_tool
+      matcher: data-analysis__profile_orders
+      priority: 30
+      handler: quality.py:MissingValueReview
+    - id: region-definition
+      at: before_model
+      handler: workflow.py:DataConsistencyReview
+    - id: delivery
+      at: after_agent
+      handler: workflow.py:DeliveryReview

@@ -61,7 +61,7 @@ EXTENSION_CORE_DEPENDENCIES = {
     "hooks": {"config.declarations"},
     "plugin_state": {"config.declarations"},
     "hitl": {"config.declarations"},
-    "hitl_answers": {"config.declarations"},
+    "hitl_answers": {"config.declarations", "diagnostics.render"},
     "run_hooks": set(),
     "subagents": {"config.declarations", "config.plugins", "semantic_client"},
     "compiler": {"config.declarations", "semantic_client"},

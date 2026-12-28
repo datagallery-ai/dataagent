@@ -419,7 +419,7 @@ for (let i = 0; i < 100; i++) logger.info('node-' + i);
     )
 
 
-def test_append_checks_only_the_active_log(tmp_path, monkeypatch):
+def test_cached_append_and_rotation_skip_history(tmp_path, monkeypatch):
     from pathlib import Path
 
     from dataagent.diagnostics import log_files
@@ -444,8 +444,75 @@ def test_append_checks_only_the_active_log(tmp_path, monkeypatch):
         patch.setattr(Path, "iterdir", scan)
         patch.setattr(Path, "stat", check)
         log_files.append(tmp_path, b"next\n", 1000, 20_000_000)
-    assert checked == [active]
+        assert checked == [active]
+        log_files.append(tmp_path, b"x" * 1000, 1000, 20_000_000)
+    latest = max(tmp_path.glob("backend_*.log"), key=log_files._file_stamp)
+    assert latest.read_bytes() == b"x" * 1000
+    assert set(checked) <= {active, latest}
     assert active.read_bytes() == b"first\nnext\n"
+    assert (tmp_path / ".writers/backend.active").read_text().split()[1] == "1000011"
+
+
+def test_batch_pruning_only_on_overflow_includes_pending_line(tmp_path):
+    from dataagent.diagnostics import log_files
+
+    def write(index):
+        log_files.append(tmp_path, f"{index:09d}\n".encode(), 10, 400)
+
+    for i in range(40):
+        write(i)
+    assert len(list(tmp_path.glob("*.log"))) == 40
+    write(40)
+    # 410 bytes projected, remove three full files to reach exactly 95%.
+    assert read_backend_logs(tmp_path) == "".join(f"{i:09d}\n" for i in range(3, 41))
+    assert (tmp_path / ".writers/backend.active").read_text().split()[1] == "370"
+    write(41)
+    write(42)
+    assert read_backend_logs(tmp_path) == "".join(f"{i:09d}\n" for i in range(3, 43))
+
+
+def test_sequence_expands_across_writers_and_cache_rebuild(tmp_path):
+    from shutil import which
+
+    from dataagent.diagnostics import log_files
+
+    node = which("node")
+    if not node:
+        pytest.skip("Node required for mixed writer test")
+    # A future timestamp also exercises rotation after a clock rollback.
+    prefix = "backend_20991231235959-"
+    (tmp_path / f"{prefix}999998.log").write_bytes(b"a\n")
+    log_files.append(tmp_path, b"b\n", 2, 20)
+    script = """
+import {appendLog} from './ui/shared/log-files.mjs';
+appendLog(process.argv[1], 'backend', 'c\\n', {maximum: 2, total: 20});
+"""
+    subprocess.run([node, "--input-type=module", "-e", script, str(tmp_path)], check=True)
+    log_files.append(tmp_path, b"d\n", 2, 20)
+    (tmp_path / ".writers/backend.active").unlink()
+    log_files.append(tmp_path, b"e\n", 2, 20)
+    assert (tmp_path / f"{prefix}1000002.log").read_bytes() == b"e\n"
+    assert read_backend_logs(tmp_path) == "a\nb\nc\nd\ne\n"
+
+
+def test_interrupted_cached_rotation_forces_rescan(tmp_path, monkeypatch):
+    from dataagent.diagnostics import log_files
+
+    log_files.append(tmp_path, b"old\n", 4, 12)
+    original = os.open
+
+    def interrupt(path, flags, *args, **kwargs):
+        if str(path).endswith(".log"):
+            raise OSError("interrupted rotation")
+        return original(path, flags, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", interrupt)
+        with pytest.raises(OSError, match="interrupted rotation"):
+            log_files.append(tmp_path, b"new\n", 4, 12)
+    assert not (tmp_path / ".writers/backend.active").exists()
+    log_files.append(tmp_path, b"new\n", 4, 12)
+    assert read_backend_logs(tmp_path) == "old\nnew\n"
 
 
 def test_cached_append_recovers_after_quota_change_and_external_removal(tmp_path):
@@ -485,30 +552,33 @@ def test_rotation_from_epoch_filename_to_local_date(tmp_path, monkeypatch):
 def test_log_size_units(monkeypatch):
     from dataagent.diagnostics.log_files import limits
 
-    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES", "1GB")
+    monkeypatch.delenv("DATAAGENT_BACKEND_LOG_MAX_SIZE", raising=False)
+    monkeypatch.delenv("DATAAGENT_BACKEND_LOG_TOTAL_MAX_SIZE", raising=False)
+    assert limits() == (5_242_880, 20_971_520)
+    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_TOTAL_MAX_SIZE", "1GB")
     for value, size in [
-        ("1MB", 1_000_000),
-        (" 1000 kb ", 1_000_000),
-        ("1000000B", 1_000_000),
-        ("1000001", 1_000_001),
+        ("1MB", 1_048_576),
+        (" 1024 kb ", 1_048_576),
+        ("1048576B", 1_048_576),
+        ("1048577", 1_048_577),
     ]:
-        monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_BYTES", value)
-        assert limits() == (size, 1_000_000_000)
+        monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_SIZE", value)
+        assert limits() == (size, 1_073_741_824)
     for value in ("0MB", "-5", "5XB", "1.5MB", "9007199254740992B", "2GB"):
-        monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_BYTES", value)
+        monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_SIZE", value)
         with pytest.raises(ValueError, match="DATAAGENT_BACKEND_LOG_"):
             limits()
-    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_BYTES", "999999")
-    with pytest.raises(ValueError, match="MAX_BYTES.*minimum 1MB"):
+    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_SIZE", "1048575")
+    with pytest.raises(ValueError, match="MAX_SIZE.*minimum 1MB"):
         limits()
-    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_BYTES", "1MB")
-    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES", "4999999B")
-    with pytest.raises(ValueError, match="TOTAL_MAX_BYTES.*minimum 5MB"):
+    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_SIZE", "1MB")
+    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_TOTAL_MAX_SIZE", "5242879B")
+    with pytest.raises(ValueError, match="TOTAL_MAX_SIZE.*minimum 5MB"):
         limits()
-    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES", "5MB")
-    assert limits() == (1_000_000, 5_000_000)
-    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_BYTES", "5MB")
-    assert limits() == (5_000_000, 5_000_000)
+    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_TOTAL_MAX_SIZE", "5MB")
+    assert limits() == (1_048_576, 5_242_880)
+    monkeypatch.setenv("DATAAGENT_BACKEND_LOG_MAX_SIZE", "5MB")
+    assert limits() == (5_242_880, 5_242_880)
 
 
 def test_writer_recovers_ticket_from_previous_process_with_same_pid(tmp_path, monkeypatch):

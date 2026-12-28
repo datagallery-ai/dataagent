@@ -508,9 +508,11 @@ async def saved_session_state(saver, thread_id: str, row: dict):
     saved = await saver.aget_tuple({"configurable": configurable})
     if saved is None:
         return {}
+    values = saved.checkpoint["channel_values"]
     return {
         "messages": await checkpoint_messages(saver, configurable, saved=saved),
-        "hitl_history": saved.checkpoint["channel_values"].get("hitl_history", {}),
+        "hitl_history": values.get("hitl_history", {}),
+        "hitl_feedback": values.get("hitl_feedback", {}),
     }
 
 

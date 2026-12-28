@@ -158,10 +158,38 @@ async def test_handler_retry_reuses_durable_answer(tmp_path):
         assert not batch["records"]
         assert not (await graph.aget_state(config)).values.get("hitl_history")
     async with AsyncSqliteSaver.from_conn_string(db) as saver:
-        graph = build(auto(service, [policy(Handler())]), saver, [])
+        # The original tool call is already checkpointed. The next model
+        # response should finish the turn, not request a second invocation.
+        executed = []
+        graph = build(
+            auto(service, [policy(Handler())]),
+            saver,
+            executed,
+            responses=[AIMessage(content="done")],
+        )
         result = await graph.ainvoke(None, config)
     assert "__interrupt__" not in result and len(service.calls) == 1
+    assert len(executed) == 1
     assert len(calls) >= 2 and set(calls) == {"同意"}
+
+
+async def test_reused_call_id_in_a_new_model_response_asks_resolver_again():
+    service = Service()
+    graph = build(
+        auto(service, [policy()]),
+        InMemorySaver(),
+        [],
+        responses=[
+            call("consume", {}, "same"),
+            call("consume", {}, "same"),
+            AIMessage(content="done"),
+        ],
+    )
+    config = {"configurable": {"thread_id": "reuse"}}
+    await graph.ainvoke({"messages": [("user", "query")]}, config)
+    first, second = service.calls
+    assert first["interrupt"]["interaction_id"] != second["interrupt"]["interaction_id"]
+    assert len(second["history"]) == 1
 
 
 async def test_independent_evaluation_sessions_do_not_share_answer_cache():

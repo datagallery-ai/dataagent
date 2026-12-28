@@ -8,6 +8,7 @@ import asyncio
 from pathlib import Path
 
 from langchain_core.messages import ToolMessage
+from utils.feedback import feedback_id
 from utils.golden_answers import (
     _ACTION_PROMPTS,
     _IR_CALIBER_REVIEW_MARKERS,
@@ -80,7 +81,7 @@ class GoldenSQLAnswerService:
                 if isinstance(answer, str):
                     message = message.model_copy(update={"content": answer})
             messages.append(message)
-        existing = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
+        existing = {feedback_id(m) for m in messages if isinstance(m, ToolMessage)}
         # Policy answers are HumanMessages in the native graph. Reconstruct only
         # the resolver's historical view for the unchanged legacy rejection rules.
         messages.extend(

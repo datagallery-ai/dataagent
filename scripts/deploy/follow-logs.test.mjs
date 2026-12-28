@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -20,6 +20,31 @@ test("followLogs discovers modules and follows successive timestamped files once
     createLogger({ file: "web", env }).info("web-created");
     for (let i = 0; i < 20 && !text.includes("web-created"); i++) await setTimeout(100);
     for (const message of ["first-", "second-", "web-created"]) assert.equal(text.split(message).length, 2);
+  } finally {
+    controller.abort();
+    await reader;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("followLogs reads the transition from six to seven sequence digits once", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "dataagent-follow-digits-"));
+  const env = { DATAAGENT_HOME: home };
+  const controller = new AbortController();
+  const logger = createLogger({ env, maxBytes: 100 });
+  logger.info("before-boundary" + "x".repeat(100));
+  renameSync(logger.path, path.join(path.dirname(logger.path), "backend_20991231235959-999999.log"));
+  let text = "";
+  const reader = followLogs(env, {
+    write(chunk) {
+      text += chunk.toString();
+      if (chunk.includes("before-boundary")) logger.info("after-boundary");
+    },
+  }, controller.signal);
+  try {
+    for (let i = 0; i < 40 && !text.includes("after-boundary"); i++) await setTimeout(50);
+    assert.match(text, /-999999\.log[\s\S]*before-boundary[\s\S]*-1000000\.log[\s\S]*after-boundary/);
+    for (const message of ["before-boundary", "after-boundary"]) assert.equal(text.split(message).length, 2);
   } finally {
     controller.abort();
     await reader;

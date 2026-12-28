@@ -27,17 +27,17 @@ function fake(script: string) {
 }
 
 it("rejects invalid backend log limits before spawning or installing signal handlers", async t => {
-  const previous = process.env.DATAAGENT_BACKEND_LOG_MAX_BYTES;
-  process.env.DATAAGENT_BACKEND_LOG_MAX_BYTES = "0";
+  const previous = process.env.DATAAGENT_BACKEND_LOG_MAX_SIZE;
+  process.env.DATAAGENT_BACKEND_LOG_MAX_SIZE = "0";
   t.after(() => {
-    if (previous === undefined) delete process.env.DATAAGENT_BACKEND_LOG_MAX_BYTES;
-    else process.env.DATAAGENT_BACKEND_LOG_MAX_BYTES = previous;
+    if (previous === undefined) delete process.env.DATAAGENT_BACKEND_LOG_MAX_SIZE;
+    else process.env.DATAAGENT_BACKEND_LOG_MAX_SIZE = previous;
   });
   const listeners = () => (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(signal => process.listeners(signal));
   const before = listeners();
   await assert.rejects(startBackend({
     spawnBackend: () => assert.fail("unexpected backend spawn"),
-  }), /DATAAGENT_BACKEND_LOG_MAX_BYTES/);
+  }), /DATAAGENT_BACKEND_LOG_MAX_SIZE/);
   assert.deepEqual(listeners(), before);
 });
 

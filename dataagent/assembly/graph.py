@@ -33,12 +33,13 @@ from dataagent.bootstrap.paths import SessionPaths, WorkspaceInput
 from dataagent.bootstrap.runtime import PluginEntry
 from dataagent.config.declarations import PluginSpec, SubAgentSpec
 from dataagent.config.settings import Limits, LoopDetectionSettings
-from dataagent.core.graph import _RECURSION_LIMIT, create_deep_agent
+from dataagent.core.graph import _RECURSION_LIMIT, DeepAgentState, create_deep_agent
 from dataagent.core.middleware.filesystem.filesystem import FilesystemMiddleware
 from dataagent.extensions import compile_extensions, select_plugins
 from dataagent.extensions.compiler import ROOT_AGENT_NAME
 from dataagent.extensions.context_usage import ContextUsageCallback, ContextUsageMiddleware
 from dataagent.extensions.filesystem_backend import build_filesystem_backend
+from dataagent.extensions.hitl import HITLHistoryState
 from dataagent.extensions.loading import PythonLoader
 from dataagent.extensions.loop_detection import loop_callbacks, loop_middleware, propagate_loops
 from dataagent.extensions.skills import VersionedSkillsMiddleware, compile_skill_sources
@@ -48,6 +49,10 @@ from dataagent.extensions.tracing import LocalLangChainTracer
 from dataagent.extensions.usage_reporting import UsageReportingCallback, UsageReportingMiddleware
 from dataagent.sandbox.startup import check_session_sandbox
 from dataagent.semantic_client import SemanticServiceClient
+
+
+class _SessionState(DeepAgentState, HITLHistoryState):
+    """Keep history in new checkpoints even when a turn omits all HITL plugins."""
 
 
 @dataclass(frozen=True)
@@ -437,6 +442,7 @@ def build_graph(
             )
     kwargs.update(
         model=context.get_model(),
+        state_schema=_SessionState,
         context_schema=AgentContext,
         backend=backend,
         checkpointer=checkpointer,

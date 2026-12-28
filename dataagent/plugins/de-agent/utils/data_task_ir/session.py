@@ -15,6 +15,7 @@ from langchain_core.messages import SystemMessage
 
 from dataagent import read_plugin_state
 from utils.evidence import evidence_age_is_valid
+from utils.feedback import feedback_id
 
 from .inputs import _user_text
 from .json_llm import ainvoke_json_object
@@ -71,9 +72,7 @@ def prepare_turn(context, state):
         "retrieval_uses": {},
         "evidence_ttl_seconds": evidence_ttl,
         "old_feedback_ids": {
-            getattr(message, "tool_call_id", None)
-            for message in messages
-            if getattr(message, "type", None) == "tool"
+            feedback_id(message) for message in messages if getattr(message, "type", None) == "tool"
         },
     }
     cache["turn"] = boundary
@@ -114,11 +113,7 @@ def prepare_turn(context, state):
         "base_fields": [],
         "inherited_evidence": [],
         "feedback": [],
-        "old_feedback_ids": {
-            getattr(message, "tool_call_id", None)
-            for message in messages
-            if getattr(message, "type", None) == "tool"
-        },
+        "old_feedback_ids": boundary["old_feedback_ids"],
     }
 
 
@@ -311,7 +306,7 @@ def feedback_content(message):
 
 
 def feedback_interaction(message, state):
-    record = state.get("hitl_history", {}).get(message.tool_call_id)
+    record = state.get("hitl_history", {}).get(feedback_id(message))
     if record:
         return {"question": record.get("question", ""), "options": record.get("options") or []}
     for call_message in state.get("messages", []):
@@ -401,8 +396,8 @@ def collect_feedback(context, state):
             known.add(answer["id"])
             changed = True
     for message in state.get("messages", []):
-        tool_call_id = getattr(message, "tool_call_id", None)
-        if tool_call_id in known or tool_call_id in session["old_feedback_ids"]:
+        identity = feedback_id(message)
+        if identity in known or identity in session["old_feedback_ids"]:
             continue
         text = feedback_content(message)
         if not text:
@@ -413,10 +408,10 @@ def collect_feedback(context, state):
                 **feedback_interaction(message, state),
                 "query_index": len(session["snapshot"]["queries"]),
                 "turn_id": session["turn_id"],
-                "tool_call_id": tool_call_id,
+                "tool_call_id": identity,
             }
         )
-        known.add(tool_call_id)
+        known.add(identity)
         changed = True
     if changed:
         save(context, {**session["snapshot"], "status": "draft", "feedback": session["feedback"]})

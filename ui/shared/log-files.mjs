@@ -3,7 +3,8 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 
-const byteUnits = { B: 1, KB: 1000, MB: 1000 ** 2, GB: 1000 ** 3 };
+const byteUnits = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 };
+const retentionPercent = 95n;
 
 export function readSize(env, key, fallback, override, minimumBytes = 1) {
   const raw = String(override ?? env[key] ?? fallback).trim();
@@ -19,9 +20,9 @@ export function readSize(env, key, fallback, override, minimumBytes = 1) {
 
 export function logLimits(file, env, maxBytes, totalMaxBytes) {
   const prefix = `DATAAGENT_${file.toUpperCase()}_LOG_`;
-  const maximum = readSize(env, prefix + "MAX_BYTES", 5_000_000, maxBytes, byteUnits.MB);
-  const total = readSize(env, prefix + "TOTAL_MAX_BYTES", 20_000_000, totalMaxBytes, 5 * byteUnits.MB);
-  if (total < maximum) throw new Error(prefix + "TOTAL_MAX_BYTES must be >= " + prefix + "MAX_BYTES");
+  const maximum = readSize(env, prefix + "MAX_SIZE", 5 * byteUnits.MB, maxBytes, byteUnits.MB);
+  const total = readSize(env, prefix + "TOTAL_MAX_SIZE", 20 * byteUnits.MB, totalMaxBytes, 5 * byteUnits.MB);
+  if (total < maximum) throw new Error(prefix + "TOTAL_MAX_SIZE must be >= " + prefix + "MAX_SIZE");
   return { maximum, total };
 }
 
@@ -30,20 +31,31 @@ function localDateLabel(date) {
     date.getMinutes(), date.getSeconds()].map(value => String(value).padStart(2, "0")).join("");
 }
 
+function parseLocalLabel(label) {
+  const match = /^(\d{14})(?:-(\d{6,}))?$/.exec(label);
+  if (match) return { date: match[1], sequence: BigInt(match[2] ?? 0) };
+}
+
 function fileKey(name) {
   const label = path.basename(name, ".log").split("_")[1];
-  if (/^\d{14}(?:-\d{6})?$/.test(label)) return "1:" + label;
-  if (/^\d{13}$/.test(label)) return "0:" + label;
+  const local = parseLocalLabel(label);
+  if (local) return local;
+  if (/^\d{13}$/.test(label)) return { epoch: Number(label) };
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2}\.\d{3}Z)$/.exec(label);
-  if (!match) return "";
+  if (!match) return;
   const ms = Date.parse(match.slice(1).join(":"));
-  if (!Number.isFinite(ms) || new Date(ms).toISOString().replaceAll(":", "-") !== label) return "";
-  return "0:" + String(ms).padStart(13, "0");
+  if (Number.isFinite(ms) && new Date(ms).toISOString().replaceAll(":", "-") === label) return { epoch: ms };
 }
 
 export function compareLogFiles(left, right) {
   const a = fileKey(left), b = fileKey(right);
-  if (a !== b) return a < b ? -1 : 1;
+  if (a.epoch !== b.epoch) {
+    if (a.epoch === undefined) return 1;
+    if (b.epoch === undefined) return -1;
+    return a.epoch - b.epoch;
+  }
+  if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+  if (a.sequence !== b.sequence) return a.sequence < b.sequence ? -1 : 1;
   return left < right ? -1 : Number(left > right);
 }
 
@@ -188,18 +200,29 @@ export function clearLogFiles(dir, file) {
   });
 }
 
+function nextFile(dir, file, previous) {
+  let label = localDateLabel(new Date());
+  if (previous?.date && label <= previous.date) {
+    label = previous.date + "-" + String(previous.sequence + 1n).padStart(6, "0");
+  }
+  return path.join(dir, `${file}_${label}.log`);
+}
+
 // Shared with Python: directory mtime in ns, bytes excluding the active file,
 // and its local date label. Ordinary appends change only the active file size.
 function cachedActive(dir, file, cache, length, maximum, total) {
   const info = fs.lstatSync(cache, { throwIfNoEntry: false });
   if (!info?.isFile() || info.size > 128) return null;
-  const match = /^(\d+) (\d+) (\d{14}(?:-\d{6})?)\n$/.exec(fs.readFileSync(cache, "utf8"));
+  const match = /^(\d+) (\d+) (\d{14}(?:-\d{6,})?)\n$/.exec(fs.readFileSync(cache, "utf8"));
   if (!match || match[1] !== String(fs.statSync(dir, { bigint: true }).mtimeNs)) return null;
   const name = path.join(dir, file + "_" + match[3] + ".log");
   const active = fs.lstatSync(name, { throwIfNoEntry: false });
-  if (!active?.isFile() || active.size + length > maximum ||
-      Number(match[2]) + active.size + length > total) return null;
-  return name;
+  if (!active?.isFile()) return null;
+  const used = Number(match[2]) + active.size;
+  if (used + length > total) return null;
+  if (active.size + length <= maximum) return { dest: name };
+  const dest = nextFile(dir, file, parseLocalLabel(match[3]));
+  return fs.existsSync(dest) ? null : { dest, history: used };
 }
 
 function selectActive(dir, file, length, maximum, total) {
@@ -207,19 +230,16 @@ function selectActive(dir, file, length, maximum, total) {
   const latest = files.at(-1);
   let dest = latest?.name;
   let size = latest?.size ?? 0;
-  const previous = latest ? fileKey(latest.name) : "";
-  if (!previous.startsWith("1:") || size + length > maximum) {
-    let label = localDateLabel(new Date());
-    const [lastDate, sequence = "0"] = previous.slice(2).split("-");
-    if (previous.startsWith("1:") && label <= lastDate) {
-      label = lastDate + "-" + String(Number(sequence) + 1).padStart(6, "0");
-    }
-    dest = path.join(dir, `${file}_${label}.log`);
+  const previous = latest && fileKey(latest.name);
+  if (!previous?.date || size + length > maximum) {
+    dest = nextFile(dir, file, previous);
     size = 0;
   }
   let history = files.reduce((sum, f) => sum + f.size, 0) - size;
+  if (history + size + length <= total) return { dest, history };
+  const target = Number(BigInt(total) * retentionPercent / 100n);
   for (const old of files) {
-    if (history + size + length <= total || old.name === dest) break;
+    if (history + size + length <= target || old.name === dest) break;
     fs.unlinkSync(old.name);
     history -= old.size;
   }
@@ -243,13 +263,12 @@ export function appendLog(dir, file, line, { maximum, total }) {
   fs.chmodSync(dir, 0o700);
   withWriterLock(dir, writers => {
     const cache = path.join(writers, file + ".active");
-    let dest = cachedActive(dir, file, cache, data.length, maximum, total);
-    let history;
-    if (!dest) {
+    const cached = cachedActive(dir, file, cache, data.length, maximum, total);
+    if (!cached || cached.history !== undefined) {
       // An interrupted rotation must leave the next writer without a stale cache.
       fs.rmSync(cache, { force: true });
-      ({ dest, history } = selectActive(dir, file, data.length, maximum, total));
     }
+    const { dest, history } = cached ?? selectActive(dir, file, data.length, maximum, total);
     const flags = fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW ?? 0);
     const fd = fs.openSync(dest, flags, 0o600);
     try {

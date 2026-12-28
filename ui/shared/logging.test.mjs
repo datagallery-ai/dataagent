@@ -82,7 +82,7 @@ test("rotation is bounded and circular or BigInt metadata cannot break error han
     for (let i = 0; i < 10; i++) assert.doesNotThrow(() => logger.warn("message".repeat(20), metadata));
     const names = readdirSync(path.dirname(logger.path)).filter(name => name !== ".writers");
     assert.equal(names.length, 3);
-    assert(names.every(name => /^tui_\d{14}(?:-\d{6})?\.log$/.test(name)));
+    assert(names.every(name => /^tui_\d{14}(?:-\d{6,})?\.log$/.test(name)));
     assert(names.every(name => statSync(path.join(path.dirname(logger.path), name)).size <= 250));
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
@@ -146,36 +146,42 @@ test("each module enforces its own byte budgets and leaves other files alone", (
       const maximum = 200 + index * 100;
       const env = { DATAAGENT_HOME: home };
       const logger = createLogger({ file, env, maxBytes: maximum, totalMaxBytes: maximum * 2 });
-      for (let i = 0; i < 5; i++) logger.info(i + "中文".repeat(300));
+      for (let i = 0; i < 4; i++) logger.info(i + "中文".repeat(300));
       const dir = path.dirname(logger.path);
-      const names = readdirSync(dir).filter(name => name !== ".writers").sort();
+      const names = logFiles(dir, file);
       assert.equal(names.length, 2);
-      assert(names.every(name => statSync(path.join(dir, name)).size <= maximum));
+      assert(names.every(name => statSync(name).size <= maximum));
+      logger.info("4" + "中文".repeat(300));
+      // Two nearly full files exceed the 95% target after an overflow.
+      assert.deepEqual(logFiles(dir, file), [logger.path]);
       assert(readFileSync(logger.path, "utf8").includes("| 4"));
-      assert.throws(() => createLogger({ file, env, maxBytes: maximum, totalMaxBytes: 1 }), /TOTAL_MAX_BYTES/);
+      assert.throws(() => createLogger({ file, env, maxBytes: maximum, totalMaxBytes: 1 }), /TOTAL_MAX_SIZE/);
     }
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test("module log limits accept decimal size units and raw bytes", async () => {
+test("module log limits use 1024-based units and accept raw bytes", async () => {
   const { logLimits } = await import("./log-files.mjs");
   for (const file of ["backend", "web", "tui"]) {
     const prefix = "DATAAGENT_" + file.toUpperCase() + "_LOG_";
-    const read = (value, total = "1GB") => logLimits(file, { [prefix + "MAX_BYTES"]: value, [prefix + "TOTAL_MAX_BYTES"]: total });
-    for (const [value, maximum] of [["1MB", 1000000], [" 1000 kb ", 1000000], ["1000000B", 1000000], ["1000001", 1000001]]) {
-      assert.deepEqual(read(value), { maximum, total: 1000000000 });
+    const read = (value, total = "1GB") => logLimits(file, { [prefix + "MAX_SIZE"]: value, [prefix + "TOTAL_MAX_SIZE"]: total });
+    assert.deepEqual(logLimits(file, {}), { maximum: 5_242_880, total: 20_971_520 });
+    for (const [value, maximum] of [
+      ["1MB", 1_048_576], [" 1024 kb ", 1_048_576], ["1048576B", 1_048_576], ["1048577", 1_048_577],
+    ]) {
+      assert.deepEqual(read(value), { maximum, total: 1_073_741_824 });
     }
-    assert.throws(() => read("999999"), new RegExp(prefix + "MAX_BYTES.*minimum 1MB"));
-    assert.throws(() => read("1MB", "4999999B"), new RegExp(prefix + "TOTAL_MAX_BYTES.*minimum 5MB"));
-    assert.deepEqual(read("1MB", "5MB"), { maximum: 1000000, total: 5000000 });
-    assert.deepEqual(read("5MB", "5MB"), { maximum: 5000000, total: 5000000 });
+    assert.throws(() => read("1048575"), new RegExp(prefix + "MAX_SIZE.*minimum 1MB"));
+    assert.throws(() => read("1MB", "5242879B"), new RegExp(prefix + "TOTAL_MAX_SIZE.*minimum 5MB"));
+    assert.deepEqual(read("1MB", "5MB"), { maximum: 1_048_576, total: 5_242_880 });
+    assert.deepEqual(read("5MB", "5MB"), { maximum: 5_242_880, total: 5_242_880 });
     for (const value of ["0MB", "-5", "5XB", "1.5MB", "9007199254740992B", "2GB"]) {
       assert.throws(() => read(value), new RegExp(prefix));
     }
   }
 });
 
-test("ordinary appends never enumerate or stat historical files", t => {
+test("cached appends and rotations never enumerate or stat historical files", t => {
   const dir = mkdtempSync(path.join(tmpdir(), "dataagent-append-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const limits = { maximum: 1000, total: 20000000 };
@@ -187,10 +193,49 @@ test("ordinary appends never enumerate or stat historical files", t => {
   const scans = t.mock.method(fs, "readdirSync");
   const stats = [t.mock.method(fs, "statSync"), t.mock.method(fs, "lstatSync")];
   appendLog(dir, "backend", "next\n", limits);
+  appendLog(dir, "backend", "x".repeat(1000), limits);
   assert.equal(scans.mock.calls.filter(call => call.arguments[0] === dir).length, 0);
   const logs = stats.flatMap(fn => fn.mock.calls.map(call => call.arguments[0])).filter(name => name.endsWith(".log"));
-  assert.deepEqual(logs, [active]);
+  assert.deepEqual(logs, [active, active]);
   assert.equal(readFileSync(active, "utf8"), "first\nnext\n");
+  assert.equal(readFileSync(logFiles(dir, "backend").at(-1), "utf8"), "x".repeat(1000));
+  assert.equal(readFileSync(path.join(dir, ".writers/backend.active"), "utf8").split(" ")[1], "1000011");
+});
+
+test("overflow prunes the oldest files to 95% and subsequent rotations reuse the cache", t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "dataagent-prune-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = i => appendLog(dir, "web", String(i).padStart(9, "0") + "\n", { maximum: 10, total: 400 });
+  for (let i = 0; i < 40; i++) write(i);
+  const before = logFiles(dir, "web");
+  assert.equal(before.length, 40);
+  const scans = t.mock.method(fs, "readdirSync");
+  write(40);
+  assert.equal(readFileSync(path.join(dir, ".writers/web.active"), "utf8").split(" ")[1], "370");
+  write(41);
+  write(42);
+  assert.equal(scans.mock.calls.filter(call => call.arguments[0] === dir).length, 1);
+  const after = logFiles(dir, "web");
+  assert.equal(after.length, 40);
+  assert.deepEqual(after.slice(0, 37), before.slice(3));
+  assert.equal(readFileSync(after.at(-1), "utf8"), "000000042\n");
+});
+
+test("clock rollback increments variable-width sequences in the cache and after a rescan", t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "dataagent-sequence-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const name = sequence => path.join(dir, `tui_20991231235959-${sequence}.log`);
+  const write = line => appendLog(dir, "tui", line, { maximum: 2, total: 20 });
+  fs.writeFileSync(name(999998), "a\n");
+  write("b\n");
+  const scans = t.mock.method(fs, "readdirSync");
+  write("c\n");
+  write("d\n");
+  assert.equal(scans.mock.calls.filter(call => call.arguments[0] === dir).length, 0);
+  fs.unlinkSync(path.join(dir, ".writers/tui.active"));
+  write("e\n");
+  assert.deepEqual(logFiles(dir, "tui"), [999998, 999999, 1000000, 1000001, 1000002].map(name));
+  assert.equal(readFileSync(name(1000002), "utf8"), "e\n");
 });
 
 test("cached appends enforce a reduced quota and recover after clear or invalid metadata", t => {
@@ -285,7 +330,7 @@ test("backend execution line limit accepts size units and only bounds execution 
   try {
     const env = {
       DATAAGENT_HOME: home, DATAAGENT_FILE_LOG_LEVEL: "DEBUG",
-      DATAAGENT_EXECUTION_LOG_MAX_BYTES: " 1 kb ",
+      DATAAGENT_EXECUTION_LOG_MAX_SIZE: " 4 kb ",
     };
     const logger = createLogger({ env });
     const output = captureOutput(logger);
@@ -294,13 +339,13 @@ test("backend execution line limit accepts size units and only bounds execution 
       output.append(JSON.stringify({ level: "DEBUG", component, message }) + "\n");
     }
     const [preview, ordinary] = readFileSync(logger.path, "utf8").trimEnd().split("\n");
-    assert(Buffer.byteLength(preview) < 1000 && Buffer.byteLength(preview) >= 996);
+    assert(Buffer.byteLength(preview) < 4096 && Buffer.byteLength(preview) >= 4092);
     assert(preview.endsWith("[truncated]") && !preview.includes("\uFFFD"));
     assert(ordinary.endsWith(message));
-    assert.doesNotThrow(() => createLogger({ env: { ...env, DATAAGENT_EXECUTION_LOG_MAX_BYTES: "79B" } }));
+    assert.doesNotThrow(() => createLogger({ env: { ...env, DATAAGENT_EXECUTION_LOG_MAX_SIZE: "79B" } }));
     for (const value of ["0", "78B", "-1KB", "1.5MB", "bad"]) {
-      assert.throws(() => createLogger({ env: { ...env, DATAAGENT_EXECUTION_LOG_MAX_BYTES: value } }),
-        /DATAAGENT_EXECUTION_LOG_MAX_BYTES.*minimum 79B/);
+      assert.throws(() => createLogger({ env: { ...env, DATAAGENT_EXECUTION_LOG_MAX_SIZE: value } }),
+        /DATAAGENT_EXECUTION_LOG_MAX_SIZE.*minimum 79B/);
     }
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

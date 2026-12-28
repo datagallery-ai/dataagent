@@ -14,7 +14,8 @@ from functools import lru_cache
 from pathlib import Path
 from uuid import uuid4
 
-_BYTE_UNITS = {"B": 1, "KB": 1000, "MB": 1000**2, "GB": 1000**3}
+_BYTE_UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3}
+_RETENTION_PERCENT = 95
 
 
 def read_size(key, default, *, minimum=1):
@@ -32,11 +33,12 @@ def read_size(key, default, *, minimum=1):
 
 
 def limits():
-    single = read_size("DATAAGENT_BACKEND_LOG_MAX_BYTES", 5_000_000, minimum=1_000_000)
-    total = read_size("DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES", 20_000_000, minimum=5_000_000)
+    mb = _BYTE_UNITS["MB"]
+    single = read_size("DATAAGENT_BACKEND_LOG_MAX_SIZE", 5 * mb, minimum=mb)
+    total = read_size("DATAAGENT_BACKEND_LOG_TOTAL_MAX_SIZE", 20 * mb, minimum=5 * mb)
     if total < single:
         raise ValueError(
-            "DATAAGENT_BACKEND_LOG_TOTAL_MAX_BYTES must be >= DATAAGENT_BACKEND_LOG_MAX_BYTES"
+            "DATAAGENT_BACKEND_LOG_TOTAL_MAX_SIZE must be >= DATAAGENT_BACKEND_LOG_MAX_SIZE"
         )
     return single, total
 
@@ -226,7 +228,7 @@ _STAMP_FORMAT = "%Y-%m-%dT%H-%M-%S.%fZ"
 
 
 def _file_stamp(path):
-    local = re.fullmatch(r"backend_([0-9]{14})(?:-([0-9]{6}))?\.log", path.name)
+    local = re.fullmatch(r"backend_([0-9]{14})(?:-([0-9]{6,}))?\.log", path.name)
     if local:
         return (1, int(local[1]), int(local[2] or 0))
     match = re.fullmatch(
@@ -245,6 +247,13 @@ def _file_stamp(path):
     return (0, (date - _EPOCH) // timedelta(milliseconds=1), 0)
 
 
+def _next_file(directory, latest):
+    label = datetime.now().strftime("%Y%m%d%H%M%S")
+    if latest[0] and int(label) <= latest[1]:
+        label = f"{latest[1]:014d}-{latest[2] + 1:06d}"
+    return directory / f"backend_{label}.log"
+
+
 def _cached_active(directory, cache, length, maximum, total):
     # Shared with Node. The directory mtime detects added/removed files, while
     # ordinary appends only change the size of the active file.
@@ -252,14 +261,20 @@ def _cached_active(directory, cache, length, maximum, total):
         info = cache.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_size > 128:
             return None
-        match = re.fullmatch(rb"(\d+) (\d+) (\d{14}(?:-\d{6})?)\n", cache.read_bytes())
+        match = re.fullmatch(rb"(\d+) (\d+) (\d{14}(?:-\d{6,})?)\n", cache.read_bytes())
         if not match or int(match[1]) != directory.stat().st_mtime_ns:
             return None
         active = directory / f"backend_{match[3].decode()}.log"
         info = active.lstat()
-        size = info.st_size + length
-        if stat.S_ISREG(info.st_mode) and size <= maximum and int(match[2]) + size <= total:
-            return active
+        used = int(match[2]) + info.st_size
+        if not stat.S_ISREG(info.st_mode) or used + length > total:
+            return None
+        if info.st_size + length <= maximum:
+            return active, None
+        # On rotation the entire previous file becomes history.
+        dest = _next_file(directory, _file_stamp(active))
+        if not dest.exists():
+            return dest, used
     except FileNotFoundError:
         pass
     return None
@@ -276,14 +291,15 @@ def _select_active(directory, length, maximum, total):
     files.sort()
     latest, active, size = files[-1] if files else ((0, 0, 0), None, 0)
     if not latest[0] or size + length > maximum:
-        label = datetime.now().strftime("%Y%m%d%H%M%S")
-        if latest[0] and int(label) <= latest[1]:
-            label = f"{latest[1]}-{latest[2] + 1:06d}"
-        active = directory / f"backend_{label}.log"
+        active = _next_file(directory, latest)
         size = 0
     history = sum(n for _, _, n in files) - size
+    # Only prune on overflow. Leave room for subsequent writes, counting the pending line.
+    if history + size + length <= total:
+        return active, history
+    target = total * _RETENTION_PERCENT // 100
     for _, old, old_size in files:
-        if history + size + length <= total or old == active:
+        if history + size + length <= target or old == active:
             break
         old.unlink()
         history -= old_size
@@ -299,13 +315,11 @@ def append(directory: Path, line: bytes, maximum: int, total: int):
         )
     with writer_lock(directory) as writers:
         cache = writers / "backend.active"
-        active = _cached_active(directory, cache, len(line), maximum, total)
-        if active is None:
+        cached = _cached_active(directory, cache, len(line), maximum, total)
+        if cached is None or cached[1] is not None:
             # Invalidate before pruning/rotation so an interrupted write forces a rescan.
             cache.unlink(missing_ok=True)
-            active, history = _select_active(directory, len(line), maximum, total)
-        else:
-            history = None
+        active, history = cached or _select_active(directory, len(line), maximum, total)
         fd = os.open(
             active, os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600
         )

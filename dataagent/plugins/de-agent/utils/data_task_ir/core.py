@@ -605,7 +605,7 @@ async def _update_ir_locked(context: AgentContext, state: dict) -> None:
             text
             for message in (state or {}).get("messages", [])
             if (text := ir_session.feedback_content(message))
-            and getattr(message, "tool_call_id", None)
+            and ir_session.feedback_id(message)
             not in cache.get("turn", {}).get("old_feedback_ids", set())
         ]
         confirmed_context += "\n" + "\n".join(feedback)

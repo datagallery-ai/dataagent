@@ -7,6 +7,15 @@ from dataagent import format_hitl_question
 from utils.data_task_ir.session_store import atomic_json
 
 
+def feedback_id(message):
+    """Use the history key for model questions even when a provider reuses a call ID."""
+    artifact = getattr(message, "artifact", None)
+    if isinstance(artifact, dict) and message.name == "request_human_feedback":
+        if identity := artifact.get("hitl_interaction_id"):
+            return identity
+    return getattr(message, "tool_call_id", None)
+
+
 def load_rejections(context):
     result = {}
     rejected = set()
