@@ -27,6 +27,7 @@ from dataagent.assembly.prompts import (
     render_subagent_prompt,
 )
 from dataagent.bootstrap import PreparedRuntime
+from dataagent.bootstrap.discovery import home_skill_directories
 from dataagent.bootstrap.manifest_prompt import ManifestResourceError, load_manifest_prompt
 from dataagent.bootstrap.paths import SessionPaths, WorkspaceInput
 from dataagent.bootstrap.runtime import PluginEntry
@@ -384,15 +385,21 @@ def build_graph(
             session=session,
             context=context,
         )
-    # Skills of the root and of every subagent stay readable where they are installed;
-    # the skills middleware decides which agent sees which.
-    skill_sources = {
-        source
-        for agent in (kwargs, *kwargs["subagents"])
-        for source, _label in agent.get("skills", [])
+    # Keep containers for batched metadata reads. Only the sandbox mounts need to
+    # expand Home sources. Plugins retain the directories they explicitly declare.
+    skills = {
+        skill for agent in (kwargs, *kwargs["subagents"]) for skill in agent.get("skills", [])
     }
+    home_skills = (
+        skills.intersection(runtime.extensions.skill_sources)
+        if settings.dataagent.sandbox.enabled
+        else set()
+    )
+    skill_sources = {path for path, _ in skills - home_skills}
+    for path, _ in home_skills:
+        skill_sources.update(home_skill_directories(runtime.paths.home, path))
     backend = build_filesystem_backend(
-        runtime, session, workspaces=workspaces, skill_sources=skill_sources
+        runtime, session, workspaces=workspaces, skill_sources=sorted(skill_sources)
     )
     filesystem_prompt = render_filesystem_prompt(outputs=session.outputs, workspaces=workspaces)
     limits = settings.dataagent.limits
