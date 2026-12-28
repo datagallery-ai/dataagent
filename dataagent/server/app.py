@@ -642,6 +642,14 @@ async def _acquire_run(
     busy.add((user_id, thread_id))
     try:
         await _reject_foreign_session(sessions, user_id, thread_id)
+        if (
+            not resume
+            and agents.runtime.compiled_entry is not None
+            and (model_alias is not None or selection is not None)
+        ):
+            raise ValueError(
+                "The compiled Agent entry does not support changing the session model, plugins or Skills"
+            )
         if resume:
             # The paused turn owns its selections. Read them under the same
             # reservation that protects the checkpoint and the subsequent run.

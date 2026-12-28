@@ -148,7 +148,7 @@ def resolve_authoring_models(yaml, *, home, user_id, env_file):
     selected = agent.get("model", "primary")
     if not isinstance(selected, str) or selected not in models:
         raise ValueError("Selected model is not declared")
-    selectable = True
+    compiled_entry = None
     if agent.get("entry") is not None:
         runtime = config.prepare(
             config.agent_id or "validation-preview",
@@ -157,7 +157,7 @@ def resolve_authoring_models(yaml, *, home, user_id, env_file):
             env_file=env_file,
         )
         selected = runtime.model_display_alias
-        selectable = runtime.session_model_selectable
+        compiled_entry = runtime.compiled_entry
     public = []
     for alias, settings in models.items():
         if (
@@ -167,7 +167,12 @@ def resolve_authoring_models(yaml, *, home, user_id, env_file):
         ):
             raise ValueError("Invalid model name")
         public.append({"id": alias, "name": public_model_label(settings["name"], environment)})
-    return {"selected": selected, "models": public, "modelSelectable": selectable}
+    return {
+        "selected": selected,
+        "models": public,
+        "modelSelectable": compiled_entry is None,
+        "compiledEntry": compiled_entry,
+    }
 
 
 class ValidationError_(ValueError):
