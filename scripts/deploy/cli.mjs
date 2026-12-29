@@ -4,18 +4,18 @@ import { execFile, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { promisify } from "node:util";
 import { constants, existsSync } from "node:fs";
-import { access, mkdir, stat, statfs } from "node:fs/promises";
+import { access, mkdir, readFile, stat, statfs } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { httpOrigin, readServerListen, resolveHome } from "../../ui/shared/server-listen.mjs";
+import { httpOrigin, readServerListen, resolveBackendHome, resolveHome } from "../../ui/shared/server-listen.mjs";
 import { registerLauncherSecrets } from "../../ui/shared/config-env.mjs";
 import { venvPython } from "../../ui/shared/python-environment.mjs";
 import { captureOutput, createLogger, logDirectory } from "../../ui/shared/logging.mjs";
 import { resolveWebListen } from "../stack-runtime-config.mjs";
-import { deploymentHelp, parseDeployArgs } from "./args.mjs";
+import { BACKEND_START_COMMANDS, deploymentHelp, parseDeployArgs } from "./args.mjs";
 import {
   deploymentToolEnvironment,
   prepareDeploymentEnvFile,
@@ -93,6 +93,15 @@ function deploymentTarget({ configPath, webHost, webPort }, previous) {
   };
 }
 
+function deploymentHomeOptions(explicitEnvFile, previous) {
+  const saved = explicitEnvFile == null ? previous : null;
+  return {
+    envFile: explicitEnvFile ?? saved?.envFile ?? undefined,
+    homeCwd: saved?.homeCwd ?? process.cwd(),
+    savedHome: saved?.home,
+  };
+}
+
 export async function inspectWritablePath(targetPath) {
   let candidate = path.resolve(targetPath);
   while (true) {
@@ -115,10 +124,11 @@ export async function inspectWritablePath(targetPath) {
   }
 }
 
-export function managedWebStartArgs(web = {}, configPath) {
+export function managedWebStartArgs(web = {}, configPath, envFile) {
   const { host, port } = resolveWebListen({ webHost: web.host, webPort: web.port });
   const args = ["--api", "--web", "--web-host", host, "--web-port", port];
   if (configPath) args.push("--config", configPath);
+  if (envFile) args.push("--env-file", envFile);
   return args;
 }
 
@@ -171,8 +181,8 @@ async function deploymentPortProbe(state, probe = probePort) {
   };
 }
 
-function readDeploymentListen(env, configPath, previous) {
-  const listen = readServerListen(env, configPath);
+function readDeploymentListen(env, configPath, previous, envFile) {
+  const listen = readServerListen(env, configPath, envFile);
   const saved = apiListenFromState(previous);
   if (saved && previous.configPath === undefined && !configPath && !sameListen(saved, listen)) {
     throw new Error("The prior config path was not recorded and Home config uses a different API address. Supply --config to select the intended configuration.");
@@ -180,7 +190,7 @@ function readDeploymentListen(env, configPath, previous) {
   return listen;
 }
 
-async function validateBackendConfig(root, { env, configPath }) {
+async function validateBackendConfig(root, { env, configPath, envFile }) {
   try {
     await execFileAsync(venvPython(root, env), ["-B", "-c", `
 import sys
@@ -188,12 +198,12 @@ from dataagent import LaunchOptions, prepare_runtime, safe_error
 from dataagent.bootstrap.config_files import MissingEnvironmentError
 
 try:
-    prepare_runtime(LaunchOptions(config=sys.argv[1] or None), preview_home=True)
+    prepare_runtime(LaunchOptions(config=sys.argv[1] or None, env_file=sys.argv[2] or None), preview_home=True)
 except MissingEnvironmentError:
     pass
 except Exception as error:
     sys.exit(safe_error(error)["message"])
-`, configPath ?? ""], { cwd: root, env, timeout: 10_000 });
+`, configPath ?? "", envFile ?? ""], { cwd: root, env, timeout: 10_000 });
   } catch (error) {
     const detail = error.stderr?.trim() || error.code || "Python exited unexpectedly";
     throw new Error(`Backend configuration check failed: ${redactSensitiveText(String(detail))}`);
@@ -237,7 +247,7 @@ export async function configureDeploymentInteractively(options) {
 
   const listenEnv = processEnv ?? process.env;
   const configPath = typeof options.configPath === "string" ? options.configPath.trim() : "";
-  const selectedListen = readDeploymentListen(listenEnv, configPath || undefined, options.previous);
+  const selectedListen = readDeploymentListen(listenEnv, configPath || undefined, options.previous, options.envFile);
   const savedWeb = options.web ?? { host: "127.0.0.1", port: "3000" };
 
   if (!reconfigure && (options.previous || (!nonInteractive && sourceText?.trim()))) {
@@ -339,17 +349,16 @@ function failureLogger(file, env) {
 }
 
 function createRealDeps(context) {
-  const { root, parsed, ask, print } = context;
+  const { root, parsed, ask, print, env, envFile } = context;
 
   let config = null;
   let nodeDependenciesInstalled = false;
   let pythonDependenciesInstalled = false;
-  const home = resolveHome();
-  const env = { ...process.env, DATAAGENT_HOME: home };
+  const home = env.DATAAGENT_HOME;
 
   const commandOptions = (file = "backend", stage = "install") => {
     const logger = createLogger({ file, component: "launcher", env });
-    const childEnv = stage === "install" ? deploymentToolEnvironment(home, env) : env;
+    const childEnv = stage === "install" ? deploymentToolEnvironment(home, env, envFile) : env;
     return { cwd: root, env: childEnv, logger, stage };
   };
 
@@ -367,14 +376,19 @@ function createRealDeps(context) {
 
   return {
     async loadConfiguration() {
-      if (parsed.command !== "tui") registerLauncherSecrets(env, home);
-      const sourceText = parsed.command === "deploy" ? await readHomeEnvText(home) : "";
-      const inspection = parsed.command === "deploy" || parsed.command === "restart"
-        ? await inspectManagedRuntime(root)
-        : null;
-      const previous = inspection?.running ? inspection.state : null;
+      if (parsed.command !== "tui") registerLauncherSecrets(env, home, envFile);
+      let sourceText = "";
+      if (parsed.command === "deploy") {
+        sourceText = envFile ? await readFile(envFile, "utf8") : await readHomeEnvText(home);
+      }
+      let previous = context.previous;
+      if (parsed.command === "deploy") {
+        const inspection = await inspectManagedRuntime(root);
+        previous = inspection.running ? inspection.state : null;
+      }
       config = {
         env,
+        envFile,
         sourceText,
         previous,
         ...deploymentTarget({ ...parsed, configPath: parsed.config }, previous),
@@ -405,7 +419,7 @@ function createRealDeps(context) {
       }
       if (options?.command === "start") {
         await prepareStartEnvironment(root, current.env);
-        readDeploymentListen(current.env, current.configPath, current.previous);
+        readDeploymentListen(current.env, current.configPath, current.previous, envFile);
       }
     },
     async configure(current) {
@@ -420,6 +434,7 @@ function createRealDeps(context) {
         web: current.web,
         fixedWebPort: parsed.webPort != null,
         configPath: current.configPath,
+        envFile,
         previous: current.previous
       });
       config = { ...current, ...configured };
@@ -450,7 +465,7 @@ function createRealDeps(context) {
       });
     },
     async writeConfiguration(current) {
-      await prepareDeploymentEnvFile(home);
+      if (!envFile) await prepareDeploymentEnvFile(home);
       if (current.listen && !current.configPath) {
         writeServerListen(current.env, current.listen);
       }
@@ -506,7 +521,7 @@ function createRealDeps(context) {
 
     async verifyPorts(current, { retries = 5 } = {}) {
       const web = current.web;
-      const api = current.listen ?? readServerListen(current.env, current.configPath);
+      const api = current.listen ?? readServerListen(current.env, current.configPath, envFile);
       const services = [
         { label: "Web", host: web.host, port: web.port },
         { label: "API", host: api.host, port: api.port, allAddresses: true }
@@ -523,8 +538,8 @@ function createRealDeps(context) {
     },
     async start(current) {
       const web = current.web;
-      const args = managedWebStartArgs(web, current.configPath);
-      const api = readServerListen(current.env, current.configPath);
+      const args = managedWebStartArgs(web, current.configPath, envFile);
+      const api = readServerListen(current.env, current.configPath, envFile);
       await startManagedStack(root, {
         env: current.env,
         args,
@@ -533,13 +548,16 @@ function createRealDeps(context) {
           api: Number(api.port)
         },
         listen: { webHost: web.host, apiHost: api.host },
-        configPath: current.configPath
+        configPath: current.configPath,
+        home,
+        envFile,
+        homeCwd: env.DATAAGENT_LAUNCH_CWD,
       });
     },
     async waitForHealth(current) {
       try {
         const web = current.web;
-        const api = readServerListen(current.env, current.configPath);
+        const api = readServerListen(current.env, current.configPath, envFile);
         return await waitForDeployment({
           checkProcessAlive: async () => {
             const inspection = await inspectManagedRuntime(root);
@@ -562,13 +580,13 @@ function createRealDeps(context) {
       }
       await writeDeploymentState(root, { ...inspection.state, status: "healthy" });
       const web = current.web;
-      const api = readServerListen(current.env, current.configPath);
+      const api = readServerListen(current.env, current.configPath, envFile);
       const probes = healthProbeUrls(current.env, web, api);
       const webUrl = probes.webUrl;
       print(`DataGallery is healthy at ${webUrl}`);
       const ready = await probeHttp(`${probes.apiBaseUrl}/ready`);
       if (!(ready.ok && ready.status === 200)) {
-        print(`Set LLM_MODEL, LLM_BASE_URL and LLM_API_KEY in ${path.join(home, ".env")}, then run ./deploy.sh restart.`);
+        print(`Set LLM_MODEL, LLM_BASE_URL and LLM_API_KEY in ${envFile ?? path.join(home, ".env")}, then restart with the same options.`);
       } else {
         print(`Open the Web UI at ${webUrl}`);
       }
@@ -594,7 +612,9 @@ function createRealDeps(context) {
       await followLogs(env);
     },
     async doctor() {
-      await runDeploymentDoctor(root, { print, configPath: parsed.config, webHost: parsed.webHost, webPort: parsed.webPort });
+      await runDeploymentDoctor(root, {
+        print, configPath: parsed.config, envFile: parsed.envFile, webHost: parsed.webHost, webPort: parsed.webPort,
+      });
     },
     async reportFailure(failure) {
       const file = failure.stage === "build-web" ? "web" : failure.stage === "build-tui" ? "tui" : "backend";
@@ -627,12 +647,24 @@ export async function runDeploymentDoctor(root, options = {}) {
   record(`os: ${process.platform} ${os.release()}`);
   record(`arch: ${os.arch()}`);
 
+  const inspection = await inspectManagedRuntime(root);
+  const state = inspection.state;
+  const running = inspection.running ? state : null;
+  const { envFile, homeCwd, savedHome } = deploymentHomeOptions(options.envFile, running);
   const sourceEnv = options.env ?? process.env;
-  const home = resolveHome(sourceEnv);
-  const env = { ...sourceEnv, DATAAGENT_HOME: home };
+  let home = savedHome;
+  let homeError;
+  try {
+    home ??= resolveBackendHome(sourceEnv, envFile, { required: false });
+  } catch (error) {
+    homeError = error;
+    home = resolveHome(sourceEnv);
+  }
+  const env = { ...sourceEnv, DATAAGENT_HOME: home, DATAAGENT_LAUNCH_CWD: homeCwd };
   let toolEnv = env;
   try {
-    toolEnv = deploymentToolEnvironment(home, env);
+    if (homeError) throw homeError;
+    toolEnv = deploymentToolEnvironment(home, env, envFile);
   } catch (error) {
     record(`environment file: unavailable (${redactSensitiveText(error.message)})`);
   }
@@ -680,15 +712,13 @@ export async function runDeploymentDoctor(root, options = {}) {
     record("python local: missing (set UV_PYTHON to a Python 3.11 or 3.12 executable, or configure UV_PYTHON_INSTALL_MIRROR)");
   }
 
-  const inspection = await inspectManagedRuntime(root);
-  const state = inspection.state;
-  const running = inspection.running ? state : null;
   const { configPath, web } = deploymentTarget(options, running);
   let api;
   try {
-    api = readDeploymentListen(env, configPath, running);
+    if (homeError) throw homeError;
+    api = readDeploymentListen(env, configPath, running, envFile);
     if (existsSync(venvPython(root, env))) {
-      await validateBackendConfig(root, { env, configPath });
+      await validateBackendConfig(root, { env, configPath, envFile });
       record("config: ok");
     } else {
       record("config: listen address checked (Python environment missing, backend schema skipped)");
@@ -729,7 +759,7 @@ export async function runDeploymentDoctor(root, options = {}) {
   }
 
   const storageRoot = path.join(root, "storage");
-  const envPath = path.join(home, ".env");
+  const envPath = envFile ?? path.join(home, ".env");
   record(`environment file: ${envPath}`);
   const storageWritability = await inspectWritablePath(storageRoot);
   if (storageWritability.writable) {
@@ -831,8 +861,28 @@ export async function main(argv = process.argv.slice(2), options = {}) {
     return 2;
   }
 
-  if (["deploy", "start", "restart"].includes(parsed.command) && !process.env.DATAAGENT_HOME?.trim()) {
-    process.stderr.write("DATAAGENT_HOME is required to start the backend\n");
+  let env;
+  let envFile;
+  let previous;
+  try {
+    if (parsed.command === "restart" || parsed.command === "logs") {
+      const inspection = await inspectManagedRuntime(root);
+      previous = inspection.running ? inspection.state : null;
+    }
+    const selection = deploymentHomeOptions(parsed.envFile, previous);
+    envFile = selection.envFile;
+    let home;
+    if (BACKEND_START_COMMANDS.has(parsed.command)) {
+      const saved = process.env.DATAAGENT_HOME?.trim() ? undefined : selection.savedHome;
+      home = saved ?? resolveBackendHome(process.env, envFile);
+    } else if (parsed.command === "logs") {
+      home = selection.savedHome ?? resolveBackendHome(process.env, envFile, { required: false });
+    } else {
+      home = resolveHome();
+    }
+    env = { ...process.env, DATAAGENT_HOME: home, DATAAGENT_LAUNCH_CWD: selection.homeCwd };
+  } catch (error) {
+    process.stderr.write(`${redactSensitiveText(error.message ?? String(error))}\n`);
     return 1;
   }
 
@@ -843,12 +893,12 @@ export async function main(argv = process.argv.slice(2), options = {}) {
       print(deploymentHelp());
       return 0;
     }
-    const controller = createDeploymentController(createRealDeps({ root, parsed, ask, print }));
+    const controller = createDeploymentController(createRealDeps({ root, parsed, ask, print, env, envFile, previous }));
     await controller.run(parsed);
     return 0;
   } catch (error) {
     if (!error?.failure) {
-      failureLogger(parsed.command === "tui" ? "tui" : "backend", process.env)
+      failureLogger(parsed.command === "tui" ? "tui" : "backend", env)
         ?.error("Service command failed", error, { stage: parsed.command });
       print(redactSensitiveText(error.message ?? String(error)));
     }

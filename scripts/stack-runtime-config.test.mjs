@@ -81,6 +81,7 @@ test("web address comes from start flags", () => {
 test("web listen flags require a value", () => {
   assert.throws(() => resolveStackRuntimeConfig({ DATAAGENT_HOME: "/no/such/test-home" }, ["--web-host"]), /--web-host requires a value/);
   assert.throws(() => resolveStackRuntimeConfig({ DATAAGENT_HOME: "/no/such/test-home" }, ["--web-port", "--web"]), /--web-port requires a value/);
+  assert.throws(() => resolveStackRuntimeConfig({ DATAAGENT_HOME: "/no/such/test-home" }, ["--env-file", "--api"]), /--env-file requires a value/);
 });
 
 test("control plane probe accepts the conversation health envelope", async () => {
@@ -259,8 +260,95 @@ test("server.host and server.port come from config.yaml", () => {
 });
 
 test("unknown stack arguments fail instead of being dropped", () => {
-  for (const args of [["--env-file", "prod.env"], ["--user", "alice"], ["--config=team.yaml"], ["extra"]]) {
+  for (const args of [["--user", "alice"], ["--config=team.yaml"], ["extra"]]) {
     assert.throws(() => resolveStackRuntimeConfig({ DATAAGENT_HOME: "/no/such/test-home" }, args), /Unknown argument/, args.join(" "));
   }
   assert.doesNotThrow(() => resolveStackRuntimeConfig({ DATAAGENT_HOME: "/no/such/dataagent-home" }, ["--", "--api", "--web-port", "3311"]));
+});
+
+test("Web-only infers the same backend Home as API startup", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "dataagent-web-home-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const defaultHome = join(root, ".dataagent");
+  const configuredHome = join(root, "configured-home");
+  mkdirSync(defaultHome);
+  mkdirSync(configuredHome);
+  writeFileSync(join(defaultHome, ".env"), `DATAAGENT_HOME="${configuredHome}"\n`);
+  writeFileSync(join(root, "launch.env"), `DATAAGENT_HOME="${configuredHome}"\n`);
+  writeFileSync(join(defaultHome, "config.yaml"), "server:\n  port: 17482\n");
+  writeFileSync(join(configuredHome, "config.yaml"), "server:\n  port: 17481\n");
+  const env = { ...process.env, HOME: root, USERPROFILE: root };
+  delete env.DATAAGENT_HOME;
+  delete env.API_PROXY_TARGET;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { mkdirSync } from "node:fs";
+    import { resolveStackRuntimeConfig, webLaunch } from ${JSON.stringify(new URL("./stack-runtime-config.mjs", import.meta.url).href)};
+    for (const flags of [[], ["--env-file", "launch.env"]]) {
+      const api = resolveStackRuntimeConfig(process.env, ["--api", ...flags]);
+      const web = resolveStackRuntimeConfig(process.env, ["--web", ...flags]);
+      assert.equal(api.apiPort, "17481");
+      assert.equal(web.home, api.home);
+      assert.equal(webLaunch(web).env.API_PROXY_TARGET, "http://127.0.0.1:17481");
+    }
+    const remote = resolveStackRuntimeConfig({ ...process.env, API_PROXY_TARGET: "https://remote.example" },
+      ["--web", "--env-file", "missing.env"]);
+    assert.equal(webLaunch(remote).env.API_PROXY_TARGET, "https://remote.example");
+    mkdirSync("./unconfigured-account");
+    process.env.HOME = process.env.USERPROFILE = process.cwd() + "/unconfigured-account";
+    const standalone = resolveStackRuntimeConfig(process.env, ["--web"]);
+    assert.equal(webLaunch(standalone).env.API_PROXY_TARGET, "http://127.0.0.1:8790");
+  `], { cwd: root, env, encoding: "utf8", timeout: 5000 });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("API startup forwards the selected Home and explicit env file to Python", (t) => {
+  const root = startupFixture(t);
+  const fallback = join(root, ".dataagent");
+  mkdirSync(fallback);
+  const defaultHome = join(root, "from default");
+  const fileHome = join(root, "from file");
+  const processHome = join(root, "from process");
+  const envFile = join(root, "launch.env");
+  const emptyFile = join(root, "empty.env");
+  writeFileSync(join(fallback, ".env"), `DATAAGENT_HOME="${defaultHome}"\n`);
+  writeFileSync(envFile, `DATAAGENT_HOME="${fileHome}"\n`);
+  writeFileSync(emptyFile, 'DATAAGENT_HOME="  "\n');
+  const env = { ...process.env, HOME: root, USERPROFILE: root, UV_PROJECT_ENVIRONMENT: join(root, ".venv") };
+  delete env.DATAAGENT_HOME;
+  const python = venvPython(root, env);
+  mkdirSync(dirname(python), { recursive: true });
+  writeFileSync(python, "");
+  writeFileSync(join(root, "launch.mjs"), `
+    import childProcess from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    childProcess.spawn = (_command, args, { env }) => {
+      console.log(JSON.stringify({ args, home: env.DATAAGENT_HOME }));
+      process.exit(0);
+    };
+    syncBuiltinESMExports();
+    await import("./scripts/start.mjs");
+  `);
+
+  for (const [processValue, args, expectedHome] of [
+    [processHome, ["--env-file", "launch.env"], processHome],
+    ["  ", ["--env-file", "launch.env"], fileHome],
+    ["  ", [], defaultHome],
+    ["  ", ["--env-file", "empty.env"], null],
+  ]) {
+    const result = spawnSync(process.execPath, ["launch.mjs", "--api", ...args], {
+      cwd: root, env: { ...env, DATAAGENT_HOME: processValue }, encoding: "utf8", timeout: 5000,
+    });
+    if (!expectedHome) {
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /DATAAGENT_HOME is required/);
+      assert.equal(result.stdout, "");
+      continue;
+    }
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), {
+      home: expectedHome,
+      args: ["-m", "dataagent", "serve", ...(args.length ? ["--env-file", join(realpathSync(root), "launch.env")] : [])],
+    });
+  }
 });

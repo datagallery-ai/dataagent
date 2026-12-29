@@ -4,7 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { effectiveEnvironment } from "../../ui/shared/config-env.mjs";
 
-export function deploymentToolEnvironment(home, processEnv) {
+export function deploymentToolEnvironment(home, processEnv, envFile) {
   const env = { ...processEnv };
   let hasShellRegistry = false;
   for (const name of Object.keys(env)) {
@@ -12,7 +12,7 @@ export function deploymentToolEnvironment(home, processEnv) {
     if (env[name]) hasShellRegistry = true;
     else delete env[name];
   }
-  for (const [name, value] of Object.entries(effectiveEnvironment(processEnv, home))) {
+  for (const [name, value] of Object.entries(effectiveEnvironment(processEnv, home, envFile))) {
     // npm treats different spellings of the registry key as the same option.
     if (hasShellRegistry && name.toLowerCase() === "npm_config_registry") continue;
     // The runtime and uv must agree on the virtual environment selected by the shell.

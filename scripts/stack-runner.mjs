@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { registerLauncherSecrets } from "../ui/shared/config-env.mjs";
-import { resolveHome } from "../ui/shared/server-listen.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { captureOutput, createLogger } from "../ui/shared/logging.mjs";
@@ -27,16 +26,19 @@ export async function controlPlaneIsRunning(baseUrl, fetchImpl = globalThis.fetc
   }
 }
 
-export async function runStack({ args = [], logger = createLogger({ file: "backend", component: "launcher" }) }) {
-  const env = { ...process.env, DATAAGENT_HOME: resolveHome() };
+export async function runStack({
+  args = [],
+  runtimeConfig = resolveStackRuntimeConfig(process.env, args),
+  env = { ...process.env, DATAAGENT_HOME: runtimeConfig.home },
+  logger = createLogger({ file: "backend", component: "launcher", env }),
+}) {
   const apiRequested = args.includes("--api");
   const webRequested = args.includes("--web");
   const fullStack = !apiRequested && !webRequested;
-  const runtimeConfig = resolveStackRuntimeConfig(env, args);
   const apiUp = fullStack && await controlPlaneIsRunning(httpOrigin(runtimeConfig.apiHost, runtimeConfig.apiPort));
   const startApi = apiRequested || (fullStack && !apiUp);
   const startWeb = webRequested || !apiRequested;
-  const api = startApi ? pythonControlPlaneLaunch(root, env, runtimeConfig.configPath) : null;
+  const api = startApi ? pythonControlPlaneLaunch(root, env, runtimeConfig.configPath, runtimeConfig.envFile) : null;
   if (api && !existsSync(api.command)) {
     throw new Error(`Python environment is missing at ${api.command}. Run uv sync in the project root.`);
   }
@@ -45,10 +47,10 @@ export async function runStack({ args = [], logger = createLogger({ file: "backe
   }
 
   // Validate every requested log destination before starting the first child.
-  const webLogger = startWeb ? createLogger({ file: "web", component: "launcher" }) : null;
+  const webLogger = startWeb ? createLogger({ file: "web", component: "launcher", env }) : null;
   const children = [];
   if (api) {
-    registerLauncherSecrets(env, env.DATAAGENT_HOME);
+    registerLauncherSecrets(env, env.DATAAGENT_HOME, runtimeConfig.envFile);
     children.push(spawnProcess("DataGallery API", api, logger, { shell: false }));
   }
   if (startWeb) {

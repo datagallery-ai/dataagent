@@ -253,6 +253,45 @@ async def test_reused_tool_call_id_keeps_answers_on_their_own_messages(
         ] * 2
 
 
+@pytest.mark.parametrize(
+    ("length", "offloaded"), [(80_001, False), (200_000, False), (200_001, True)]
+)
+async def test_model_requested_feedback_uses_human_message_limit(
+    runtime, common_plugin, length, offloaded
+):
+    enable_hitl(common_plugin)
+    runtime = refresh_extensions(runtime)
+    model = ScriptedModel(
+        responses=[
+            call("request_human_feedback", {"question": "Which ID?"}, "ask"),
+            AIMessage(content="done"),
+        ]
+    )
+    answer = "字" * length
+    async with client_for(runtime, model) as (client, _):
+        events = sse(await client.post("/api/v1/runs", json=query()))
+        (pending,) = pending_event(events)
+        reply = query(messages=[], answers={pending["interruptId"]: answer})
+        events = sse(await client.post("/api/v1/runs", json=reply))
+        assert terminal(events) == ["RUN_FINISHED"]
+        assert events[-1]["metadata"]["status"] == "completed"
+        detail = (await client.get("/api/v1/sessions/thread-1")).json()["data"]
+
+    (feedback,) = [m for m in model.requests[-1] if isinstance(m, ToolMessage)]
+    assert feedback.tool_call_id == "ask"
+    (saved,) = [m for m in detail["messages"] if m["role"] == "tool"]
+    assert saved["content"] == feedback.text
+    (record,) = detail["hitlHistory"]
+    assert record["answer"] == answer
+    archive = runtime.paths.for_session("thread-1").artifacts / "large_tool_results" / "ask"
+    if offloaded:
+        assert str(archive) in feedback.text
+        assert archive.read_text(encoding="utf-8") == answer
+    else:
+        assert not archive.exists()
+        assert feedback.text == answer
+
+
 async def test_invalid_answer_reinterrupts_and_stale_ids_are_rejected(runtime, common_plugin):
     enable_hitl(common_plugin)
     runtime = refresh_extensions(runtime)

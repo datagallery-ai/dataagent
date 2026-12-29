@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { readServerListen } from "../../ui/shared/server-listen.mjs";
 import { pythonControlPlaneLaunch, resolveStackRuntimeConfig } from "../stack-runtime-config.mjs";
 import { parseDeployArgs } from "./args.mjs";
-import { isProcessAlive, startManagedStack, stopManagedStack, writeDeploymentState } from "./process-state.mjs";
+import { isProcessAlive, readDeploymentState, startManagedStack, stopManagedStack, writeDeploymentState } from "./process-state.mjs";
 import {
   configureDeploymentInteractively,
   collectManagedPorts,
@@ -115,23 +115,25 @@ test("a running deployment remembers the web listen host", () => {
   );
 });
 
-test("a relative --config stays the caller's file after the stack cwd changes", () => {
+test("relative config and env flags stay anchored when the stack cwd changes", () => {
   const outside = realpathSync(mkdtempSync(path.join(os.tmpdir(), "df-caller-")));
   const repo = realpathSync(mkdtempSync(path.join(os.tmpdir(), "df-repo-")));
   const env = { DATAAGENT_HOME: outside };
   const selected = path.join(outside, "review-team.yaml");
-  writeFileSync(selected, JSON.stringify({ server: { host: "0.0.0.0", port: 8877 } }));
+  const dotenv = path.join(outside, "launch.env");
+  writeFileSync(selected, JSON.stringify({ server: { host: "0.0.0.0", port: "$env{TEST_DEPLOY_PORT}" } }));
+  writeFileSync(dotenv, "TEST_DEPLOY_PORT=8877\n");
   const previous = process.cwd();
   try {
     process.chdir(outside);
-    const parsed = parseDeployArgs(["start", "--config", "./review-team.yaml"]);
+    const parsed = parseDeployArgs(["start", "--config", "./review-team.yaml", "--env-file", "./launch.env"]);
     assert.equal(parsed.config, selected);
-    assert.deepEqual(readServerListen(env, parsed.config), { host: "0.0.0.0", port: "8877" });
-    const startArgs = managedWebStartArgs({ host: "127.0.0.1", port: "3000" }, parsed.config);
-    assert.deepEqual(startArgs.slice(-2), ["--config", selected]);
+    assert.equal(parsed.envFile, dotenv);
+    const startArgs = managedWebStartArgs({ host: "127.0.0.1", port: "3000" }, parsed.config, parsed.envFile);
+    assert.deepEqual(startArgs.slice(-4), ["--config", selected, "--env-file", dotenv]);
 
     process.chdir(repo);
-    assert.deepEqual(readServerListen(env, parsed.config), { host: "0.0.0.0", port: "8877" });
+    assert.deepEqual(readServerListen(env, parsed.config, parsed.envFile), { host: "0.0.0.0", port: "8877" });
     assert.throws(
       () => readServerListen(env, "review-team.yaml"),
       /Configuration file does not exist: review-team\.yaml/,
@@ -143,10 +145,11 @@ test("a relative --config stays the caller's file after the stack cwd changes", 
     assert.equal(readServerListen(env, "review-team.yaml").port, "1");
     const child = resolveStackRuntimeConfig(env, startArgs);
     assert.equal(child.configPath, selected);
+    assert.equal(child.envFile, dotenv);
     assert.equal(child.apiPort, "8877");
     assert.deepEqual(
-      pythonControlPlaneLaunch(repo, env, child.configPath).args.slice(-2),
-      ["--config", selected],
+      pythonControlPlaneLaunch(repo, env, child.configPath, child.envFile).args.slice(-4),
+      ["--config", selected, "--env-file", dotenv],
     );
   } finally {
     process.chdir(previous);
@@ -830,6 +833,54 @@ test("start rejects a missing Home before deployment preflight", async (t) => {
   assert.equal(existsSync(path.join(root, ".dataagent")), false);
 });
 
+test("deploy start validates configuration with the selected Home and env file", async (t) => {
+  if (process.platform === "win32") return t.skip("fixture interpreter uses a shebang");
+  const root = realpathSync(await mkdtemp(path.join(os.tmpdir(), "df-start-home-sources-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const fallback = path.join(root, ".dataagent");
+  const defaultHome = path.join(root, "from default");
+  const fileHome = path.join(root, "from file");
+  const processHome = path.join(root, "from process");
+  const envFile = path.join(root, "launch.env");
+  await mkdir(fallback);
+  await writeFile(path.join(fallback, ".env"), `DATAAGENT_HOME="${defaultHome}"\n`);
+  await writeFile(envFile, `DATAAGENT_HOME="${fileHome}"\n`);
+  await writeFile(path.join(root, "empty.env"), "OTHER=value\n");
+  await mkdir(path.join(root, "ui/web/.next"), { recursive: true });
+  await writeFile(path.join(root, "ui/web/.next/BUILD_ID"), "fixture");
+  await preparePython(root);
+  await writeFile(path.join(root, ".venv/bin/python"), `#!/usr/bin/env node
+console.error(JSON.stringify({ home: process.env.DATAAGENT_HOME, dotenv: process.argv.at(-1) }));
+process.exit(1);
+`);
+
+  const script = `
+    import { main } from ${JSON.stringify(new URL("./cli.mjs", import.meta.url).href)};
+    process.exitCode = await main(process.argv.slice(1), { root: process.cwd() });
+  `;
+  const env = { ...process.env, HOME: root, USERPROFILE: root };
+  for (const [processValue, args, expectedHome] of [
+    ["", [], defaultHome],
+    ["", ["--env-file", "launch.env"], fileHome],
+    [processHome, ["--env-file", "launch.env"], processHome],
+    ["", ["--env-file", "empty.env"], null],
+  ]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, "--", "start", ...args], {
+      cwd: root, env: { ...env, DATAAGENT_HOME: processValue }, encoding: "utf8", timeout: 5000,
+    });
+    assert.equal(result.status, 1, result.stderr);
+    if (!expectedHome) {
+      assert.match(result.stderr, /DATAAGENT_HOME is required/);
+      assert.equal(result.stdout, "");
+      continue;
+    }
+    assert.ok(result.stdout.includes(JSON.stringify({
+      home: expectedHome, dotenv: args.length ? envFile : "",
+    })), result.stdout || result.stderr);
+  }
+  assert.equal(existsSync(path.join(root, "storage/run/deployment.json")), false);
+});
+
 test("start reports missing dependencies without entering the installer", async (t) => {
   if (process.platform === "win32") return t.skip("fixture commands use bash");
   const root = await mkdtemp(path.join(os.tmpdir(), "df-start-dependencies-"));
@@ -854,6 +905,115 @@ test("start reports missing dependencies without entering the installer", async 
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout, /Missing dependencies: npm.*deploy/);
   assert.doesNotMatch(result.stdout, /unexpected install prompt/);
+});
+
+test("restart preflights the saved Home and env file before stopping the stack", async (t) => {
+  if (process.platform === "win32") return t.skip("fixture interpreter uses a shebang");
+  const root = realpathSync(await mkdtemp(path.join(os.tmpdir(), "df-restart-env-file-")));
+  t.after(async () => {
+    await stopManagedStack(root);
+    await rm(root, { recursive: true, force: true });
+  });
+  const home = path.join(root, "saved-home");
+  const alternate = path.join(root, "alternate-home");
+  const caller = path.join(root, "caller");
+  const saved = path.join(caller, "saved.env");
+  const override = path.join(root, "override.env");
+  await mkdir(caller);
+  await mkdir(path.join(root, ".dataagent"));
+  await writeFile(path.join(root, ".dataagent/.env"), `DATAAGENT_HOME="${alternate}"\n`);
+  await writeFile(saved, "OTHER=value\n");
+  await writeFile(override, `DATAAGENT_HOME="${alternate}"\n`);
+  await mkdir(path.join(root, "ui/web/.next"), { recursive: true });
+  await writeFile(path.join(root, "ui/web/.next/BUILD_ID"), "fixture");
+  await preparePython(root);
+  await writeFile(path.join(root, ".venv/bin/python"), `#!/usr/bin/env node
+console.error(JSON.stringify({ home: process.env.DATAAGENT_HOME, dotenv: process.argv.at(-1), cwd: process.env.DATAAGENT_LAUNCH_CWD }));
+process.exit(1);
+`);
+  const { pid } = await startManagedStack(root, {
+    command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"],
+    env: { ...process.env, DATAAGENT_HOME: home, DATAAGENT_LAUNCH_CWD: caller },
+    home, envFile: saved, homeCwd: caller,
+  });
+  const state = await readDeploymentState(root);
+  assert.equal(state.home, home);
+  assert.equal(state.envFile, saved);
+  assert.equal(state.homeCwd, caller);
+
+  const script = `
+    import { main } from ${JSON.stringify(new URL("./cli.mjs", import.meta.url).href)};
+    process.exitCode = await main(process.argv.slice(1), { root: process.cwd() });
+  `;
+  const env = { ...process.env, HOME: root, USERPROFILE: root };
+  const restart = (value, args = []) => spawnSync(process.execPath,
+    ["--input-type=module", "-e", script, "--", "restart", ...args], {
+      cwd: root, env: { ...env, DATAAGENT_HOME: value }, encoding: "utf8", timeout: 5000,
+    });
+  for (const [value, args, expected] of [
+    ["", [], { home, dotenv: saved, cwd: caller }],
+    ["", ["--env-file", override], { home: alternate, dotenv: override, cwd: root }],
+    [alternate, [], { home: alternate, dotenv: saved, cwd: caller }],
+  ]) {
+    const result = restart(value, args);
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stdout.includes(JSON.stringify(expected)), result.stdout || result.stderr);
+    assert.equal(isProcessAlive(pid), true);
+  }
+  await rm(saved);
+  const missing = restart("");
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.match(missing.stdout + missing.stderr, /environment file does not exist/i);
+  assert.equal(isProcessAlive(pid), true);
+});
+
+test("logs and doctor use the running deployment Home and env file", async (t) => {
+  if (process.platform === "win32") return t.skip("fixture cleanup uses a Unix process group");
+  const root = realpathSync(await mkdtemp(path.join(os.tmpdir(), "df-active-home-")));
+  t.after(async () => {
+    await stopManagedStack(root);
+    await rm(root, { recursive: true, force: true });
+  });
+  const home = path.join(root, "active-home");
+  const other = path.join(root, ".dataagent");
+  const saved = path.join(root, "saved.env");
+  const override = path.join(root, "override.env");
+  await writeFile(saved, "TEST_ACTIVE_API_PORT=8877\n");
+  await writeFile(override, `DATAAGENT_HOME="${other}"\nTEST_ACTIVE_API_PORT=9888\n`);
+  for (const [directory, text] of [[home, "active-log-marker"], [other, "other-log-marker"]]) {
+    await mkdir(path.join(directory, "runtime/logs/backend"), { recursive: true });
+    await writeFile(path.join(directory, "runtime/logs/backend/backend_20990101000000.log"), text + "\n");
+    await writeFile(path.join(directory, "config.yaml"), "server:\n  port: $env{TEST_ACTIVE_API_PORT}\n");
+    await writeFile(path.join(directory, ".env"), "TEST_ACTIVE_API_PORT=8791\n");
+  }
+  await startManagedStack(root, {
+    command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"],
+    env: { ...process.env, DATAAGENT_HOME: home }, home, envFile: saved,
+    ports: { web: 3000, api: 8877 }, listen: { webHost: "127.0.0.1", apiHost: "127.0.0.1" },
+  });
+  const env = { ...process.env, HOME: root, USERPROFILE: root, DATAAGENT_HOME: "" };
+  delete env.TEST_ACTIVE_API_PORT;
+  const script = `
+    import { main } from ${JSON.stringify(new URL("./cli.mjs", import.meta.url).href)};
+    process.exitCode = await main(process.argv.slice(1), { root: process.cwd() });
+  `;
+  for (const [args, marker] of [[[], "active-log-marker"], [["--env-file", override], "other-log-marker"]]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, "--", "logs", ...args], {
+      cwd: root, env, encoding: "utf8", timeout: 1800,
+    });
+    assert.match(result.stdout, new RegExp(marker));
+  }
+  for (const [file, port] of [[undefined, 8877], [override, 9888]]) {
+    const { lines } = await runDeploymentDoctor(root, {
+      env, envFile: file,
+      run: async command => ({ stdout: command === "node" ? "v22.12.0" : "10.9.0" }),
+      fetch: async () => new Response(null, { status: 200 }),
+      probe: async () => ({ available: true }),
+      healthOptions: { probeTimeoutMs: 100 },
+    });
+    assert.ok(lines.includes(`environment file: ${file ?? saved}`), lines.join("\n"));
+    assert.ok(lines.some(line => line.endsWith(`api=http://127.0.0.1:${port}`)), lines.join("\n"));
+  }
 });
 
 test("status uses the terminal Home before the project env Home", async t => {

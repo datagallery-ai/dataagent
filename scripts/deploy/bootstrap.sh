@@ -7,7 +7,7 @@ command_skips_install() {
   local saw_deploy=0 non_interactive=0 reconfigure=0
   while [[ "$#" -gt 0 ]]; do
     case "$1" in
-      --config|--web-host|--web-port)
+      --config|--env-file|--web-host|--web-port)
         shift
         if [[ "$#" -eq 0 || "${1//[[:space:]]/}" == "" || "$1" == -* ]]; then return 0; fi
         shift
