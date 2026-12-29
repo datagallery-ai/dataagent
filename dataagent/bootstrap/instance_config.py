@@ -214,6 +214,12 @@ def _prepare_registered(
     home = home.resolve()
     source = home / "registration.yaml"
     dotenv = selected_env_path(home, env_file)
+    # Only the preinstalled build paths checked by _registration_values pin a plugin.
+    plugins = raw.get("plugins")
+    paths = plugins.get("paths") if isinstance(plugins, dict) else None
+    build_plugin_ids = frozenset(
+        item.rsplit("/", 1)[1] for item in paths or () if _BUILD_PLUGIN_PATH.fullmatch(item)
+    )
 
     def prepare():
         try:
@@ -250,6 +256,7 @@ def _prepare_registered(
                 env_file,
                 None,
                 registered=True,
+                build_plugin_ids=build_plugin_ids,
                 manifest_transform=manifest_transform,
             )
             if set(required_manifests).difference(spec.id for _, spec in selected):

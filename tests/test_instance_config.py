@@ -495,3 +495,65 @@ def test_compiled_workflow_selects_its_own_model_independently_of_root(tmp_path)
     assert runtime.public_model_name() == "primary"
     with pytest.raises(ValueError, match="does not support changing the session model"):
         select_session_model(runtime, "sql")
+
+
+def test_registered_build_plugin_stays_pinned_across_home_updates(tmp_path, monkeypatch):
+    from dataagent.bootstrap.startup import select_session_plugins
+
+    home = tmp_path / "home"
+    root = tmp_path / "runtime"
+    monkeypatch.setenv("DG_RUNTIME_ROOT", str(root))
+    build = root / "builds" / "release" / "plugins" / "echo"
+    current = home / "plugins" / "echo"
+    extra = home / "plugins" / "extra"
+    for path, version in ((build, 1), (current, 2), (extra, 3)):
+        path.mkdir(parents=True)
+        (path / ".plugin.yaml").write_text(f"id: {path.name}\nparams: {{version: {version}}}\n")
+    content = AUTOMATIC + (
+        "plugins:\n"
+        "  enabled: [echo]\n"
+        "  paths: ['$env{DG_RUNTIME_ROOT}/builds/release/plugins/echo']\n"
+    )
+    runtime = prepare(content, home, agent_id="instance-a")
+    assert runtime.selected_plugins()[0][0] == build
+    assert runtime.report.plugin_origins == (("echo", ("explicit",)),)
+    before = extension_revision(runtime)
+    (current / ".plugin.yaml").write_text("id: echo\nparams: {version: 4}\n")
+    assert extension_revision(runtime) == before
+    refreshed = refresh_extensions(runtime)
+    assert refreshed.plugin_params()["echo"]["version"] == 1
+    session = select_session_plugins(refreshed, ["extra", "echo"])
+    assert session.plugin_params() == {"extra": {"version": 3}, "echo": {"version": 1}}
+    assert current not in session.extensions.plugin_roots
+    normal = prepare(AUTOMATIC + "plugins: {enabled: [echo]}\n", home, agent_id="instance-b")
+    assert normal.plugin_params()["echo"]["version"] == 4
+
+
+def test_registered_build_cannot_mask_builtin_or_other_explicit_roots(tmp_path, monkeypatch):
+    monkeypatch.setenv("DG_RUNTIME_ROOT", str(tmp_path))
+    for name in ("nl2sql", "echo"):
+        for revision in ("old", "new"):
+            root = tmp_path / "builds" / revision / "plugins" / name
+            root.mkdir(parents=True)
+            (root / ".plugin.yaml").write_text(f"id: {name}\n")
+        paths = [
+            f"'$env{{DG_RUNTIME_ROOT}}/builds/{revision}/plugins/{name}'"
+            for revision in (("old",) if name == "nl2sql" else ("old", "new"))
+        ]
+        source = AUTOMATIC + f"plugins: {{enabled: [{name}], paths: [{', '.join(paths)}]}}\n"
+        with pytest.raises(InstanceConfigError):
+            prepare(source, tmp_path, agent_id="instance-a")
+
+
+def test_missing_explicit_build_plugin_never_falls_back_to_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("DG_RUNTIME_ROOT", str(tmp_path))
+    current = tmp_path / "plugins" / "echo"
+    current.mkdir(parents=True)
+    (current / ".plugin.yaml").write_text("id: echo\n")
+    source = AUTOMATIC + (
+        "plugins:\n"
+        "  enabled: [echo]\n"
+        "  paths: ['$env{DG_RUNTIME_ROOT}/builds/missing/plugins/echo']\n"
+    )
+    with pytest.raises(InstanceConfigError):
+        prepare(source, tmp_path, agent_id="instance-a")

@@ -92,6 +92,7 @@ def _prepare_layers(
     cli_config,
     *,
     registered=False,
+    build_plugin_ids=frozenset(),
     manifest_transform=None,
 ):
     settings = merge(layers)
@@ -130,6 +131,9 @@ def _prepare_layers(
                 "Invalid instance paths", "dataagent.input_workspaces or dataagent.output_root"
             ) from None
         raise
+
+    if build_plugin_ids:
+        paths = replace(paths, build_plugin_ids=build_plugin_ids)
 
     if paths.sandbox_enabled:
         private_files = (home / "config.yaml", home / ".env", dotenv, cli_config)

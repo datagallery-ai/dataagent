@@ -638,3 +638,45 @@ async def test_plugin_tree_skips_non_utf8_paths_without_losing_valid_siblings(tm
             assert file.json()["data"]["content"] == "visible"
             resources = (await client.get("resources")).json()["data"]
             assert "byte-paths" in {item["id"] for item in resources["plugins"]}
+
+
+@pytest.mark.asyncio
+async def test_validation_compares_explicit_roots_and_dependencies_instead_of_home(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    monkeypatch.setenv("DG_RUNTIME_ROOT", str(tmp_path))
+    manifests = {
+        "echo": "id: echo\nrequires: [echo-dep]\nparams: {version: 1}\n",
+        "echo-dep": "id: echo-dep\nparams: {version: 1}\n",
+    }
+    for name, text in manifests.items():
+        for parent, version in ((tmp_path / "builds/release", 1), (home, 2)):
+            root = parent / "plugins" / name
+            root.mkdir(parents=True)
+            (root / ".plugin.yaml").write_text(text.replace("1", str(version)), encoding="utf-8")
+    selected = CONFIG + (
+        "plugins:\n  enabled: [echo]\n  paths:\n"
+        "    - '$env{DG_RUNTIME_ROOT}/builds/release/plugins/echo'\n"
+        "    - '$env{DG_RUNTIME_ROOT}/builds/release/plugins/echo-dep'\n"
+    )
+    app = create_runtime_app(host_home=home)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+
+            async def validate(supplied):
+                response = await client.post(
+                    "/api/v1/runtime/validate",
+                    json={"yaml": selected, "plugin_manifests": supplied},
+                )
+                return response.json()["data"]
+
+            result = await validate(manifests)
+            assert result["valid"], result
+            assert set(result["plugins"]) == set(manifests)
+            for name, text in manifests.items():
+                for value in ("2", "true", "1.0"):
+                    wrong = await validate({**manifests, name: text.replace("1", value)})
+                    assert wrong["valid"] is False

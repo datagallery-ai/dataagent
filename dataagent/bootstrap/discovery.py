@@ -44,7 +44,10 @@ def extension_revision(runtime) -> str:
     plugins = home / "plugins"
     if plugins.is_dir():
         roots.update(
-            root for root in plugins.iterdir() if root.name in runtime.settings.plugins.enabled
+            root
+            for root in plugins.iterdir()
+            if root.name in runtime.settings.plugins.enabled
+            and root.name not in runtime.paths.build_plugin_ids
         )
     roots.update(
         binding.base_dir / binding.spec.entrypoint.partition(":")[0]
@@ -143,7 +146,8 @@ def discover_plugin_roots(paths: RuntimePaths):
     roots: list[Path] = []
     categories: dict[Path, str] = {}
     _collect_plugin_roots("builtin", paths.builtin_plugins, roots, categories)
-    _collect_plugin_roots("user", paths.home, roots, categories)
+    # Keep builtin and multiple explicit roots visible to the ambiguity checks.
+    _collect_plugin_roots("user", paths.home, roots, categories, skip=paths.build_plugin_ids)
     return roots, categories
 
 
@@ -152,10 +156,12 @@ def _collect_plugin_roots(
     root: Path,
     roots: list[Path],
     categories: dict[Path, str],
+    *,
+    skip: frozenset[str] = frozenset(),
 ) -> None:
     plugins = root if scope == "builtin" else root / "plugins"
     for real in _plugin_directories(plugins):
-        if real not in roots:
+        if real.name not in skip and real not in roots:
             roots.append(real)
             categories[real] = scope
 
