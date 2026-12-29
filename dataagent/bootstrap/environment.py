@@ -18,6 +18,8 @@ from types import MappingProxyType
 from dotenv import dotenv_values
 from dotenv.parser import parse_stream
 
+from dataagent.bootstrap.paths import absolute
+
 RESERVED_ENV = frozenset({"DATAAGENT_HOME", "DATAAGENT_INSTANCE_ID", "DATAAGENT_SANDBOX_ENABLED"})
 """Values that cannot be redefined by a configuration layer."""
 
@@ -46,6 +48,22 @@ def read_env_file(path: Path) -> dict[str, str | None]:
     return dotenv_values(stream=StringIO(content))
 
 
+def _matches_process_home(value: str | None) -> bool:
+    selected = os.environ.get("DATAAGENT_HOME")
+    if not value or not value.strip() or not selected or not selected.strip():
+        return False
+    if value == selected:
+        return True
+    try:
+        cwd = Path.cwd()
+        # The managed launcher can resolve a relative Home before changing directories.
+        launch_cwd = Path(os.environ.get("DATAAGENT_LAUNCH_CWD") or cwd)
+        file_home = absolute(value, launch_cwd, expand_home=True).resolve()
+        return file_home == absolute(selected, cwd, expand_home=True).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def load_env(paths: tuple[Path, ...], env_file: Path | None = None) -> Environment:
     """Merge the given files lowest-first, then the explicit file, then the process.
 
@@ -63,12 +81,7 @@ def load_env(paths: tuple[Path, ...], env_file: Path | None = None) -> Environme
             continue
         for name, value in read_env_file(path).items():
             if name in RESERVED_ENV:
-                if (
-                    name == "DATAAGENT_HOME"
-                    and path == env_file
-                    and value
-                    and value == os.environ.get(name)
-                ):
+                if name == "DATAAGENT_HOME" and _matches_process_home(value):
                     continue  # The CLI has already selected this Home for startup.
                 safe_path = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(path))
                 print(f"Ignoring process-only variable {name} in {safe_path}", file=sys.stderr)

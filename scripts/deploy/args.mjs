@@ -1,5 +1,7 @@
 import path from "node:path";
 
+export const BACKEND_START_COMMANDS = new Set(["deploy", "start", "restart"]);
+
 const COMMANDS = new Set([
   "deploy",
   "start",
@@ -21,6 +23,7 @@ export function parseDeployArgs(argv = []) {
   let webHost = null;
   let webPort = null;
   let config = null;
+  let envFile;
   let sawCommand = false;
 
   for (let i = 0; i < tokens.length; i += 1) {
@@ -33,7 +36,7 @@ export function parseDeployArgs(argv = []) {
       nonInteractive = true;
       continue;
     }
-    if (token === "--runtime-url" || token === "--web-host" || token === "--web-port" || token === "--config") {
+    if (["--runtime-url", "--web-host", "--web-port", "--config", "--env-file"].includes(token)) {
       const value = tokens[i + 1];
       if (!value || value.startsWith("-")) {
         throw new Error(`${token} requires a value`);
@@ -41,10 +44,11 @@ export function parseDeployArgs(argv = []) {
       if (token === "--runtime-url") runtimeUrl = value;
       if (token === "--web-host") webHost = value;
       if (token === "--web-port") webPort = value;
-      if (token === "--config") {
+      if (token === "--config" || token === "--env-file") {
         const file = value.trim();
-        if (!file) throw new Error("--config requires a value");
-        config = path.resolve(file);
+        if (!file) throw new Error(`${token} requires a value`);
+        if (token === "--config") config = path.resolve(file);
+        else envFile = path.resolve(file);
       }
       i += 1;
       continue;
@@ -80,14 +84,19 @@ export function parseDeployArgs(argv = []) {
   if (config != null && !["deploy", "start", "restart", "doctor"].includes(command)) {
     throw new Error("--config is only valid with deploy, start, restart, or doctor");
   }
+  if (envFile && !BACKEND_START_COMMANDS.has(command) && !["logs", "doctor"].includes(command)) {
+    throw new Error("--env-file is only valid with deploy, start, restart, logs, or doctor");
+  }
 
-  return { command, reconfigure, nonInteractive, runtimeUrl, webHost, webPort, config };
+  return { command, reconfigure, nonInteractive, runtimeUrl, webHost, webPort, config, ...(envFile && { envFile }) };
 }
 
 export function deploymentHelp() {
-  return `./deploy.sh [deploy] [--reconfigure | --non-interactive] [--web-host <host>] [--web-port <port>] [--config <path>]
-./deploy.sh start|restart|doctor [--web-host <host>] [--web-port <port>] [--config <path>]
-./deploy.sh stop|status|logs|help
+  return `./deploy.sh [deploy] [--reconfigure | --non-interactive] [--web-host <host>] [--web-port <port>] [--config <path>] [--env-file <path>]
+./deploy.sh start|restart [--web-host <host>] [--web-port <port>] [--config <path>] [--env-file <path>]
+./deploy.sh doctor [--web-host <host>] [--web-port <port>] [--config <path>] [--env-file <path>]
+./deploy.sh logs [--env-file <path>]
+./deploy.sh stop|status|help
 ./deploy.sh tui [--runtime-url <url>]
 
 deploy   Configure, install, build (including TUI), start, and verify. Existing deployments use a maintenance window.
@@ -101,7 +110,10 @@ tui      Run the foreground client. Use --runtime-url to select an API, or omit 
 help     Show this help (also -h or --help).
 
 Deploy, restart, and doctor use explicit options first, then a running deployment's saved settings, then defaults.
-The backend reads .env from DataAgent Home (default ~/.dataagent). Set DATAAGENT_HOME in the launching shell to use another directory.
+A nonblank process DATAAGENT_HOME takes precedence over the value in --env-file.
+With a blank or unset process value and no --env-file, startup reads ~/.dataagent/.env.
+Restart reuses the running deployment's Home and env file unless overridden.
+Logs and doctor use the running deployment's Home and env file by default.
 An explicit --web-port is checked directly without prompting for another Web port.
 One-click deploy builds the TUI so it is ready. Start it in another terminal with ./deploy.sh tui.
 The deploy.sh tui command connects to an existing API.

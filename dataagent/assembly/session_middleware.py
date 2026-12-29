@@ -11,9 +11,21 @@ from dataagent.core.backends import BackendProtocol, CompositeBackend, Filesyste
 from dataagent.core.backends.composite import _route_for_path
 from dataagent.core.backends.sandbox import BaseSandbox
 from dataagent.core.middleware import FilesystemMiddleware, SummarizationMiddleware
-from dataagent.core.middleware.filesystem.filesystem import FsToolName, _tool_error
+from dataagent.core.middleware.context._message_eviction import (
+    _aoffload_tool_message_content,
+    _extract_text_from_message,
+    _offload_tool_message_content,
+)
+from dataagent.core.middleware.filesystem.filesystem import (
+    NUM_CHARS_PER_TOKEN,
+    FsToolName,
+    _tool_error,
+)
 from dataagent.core.middleware.summarization import compute_summarization_defaults
 from dataagent.core.profiles.harness.harness_profiles import _harness_profile_for_model
+
+# The framework HITL tool and the built-in data-qa interrupt tool return human answers.
+_HUMAN_FEEDBACK_TOOLS = frozenset({"request_human_feedback", "data-qa__request_human_feedback"})
 
 
 class SessionFilesystemMiddleware(FilesystemMiddleware):
@@ -56,6 +68,45 @@ class SessionFilesystemMiddleware(FilesystemMiddleware):
                 f"the session output directory '{backend.cwd.as_posix()}'.",
             )
         return cleaned, None
+
+    def _skip_tool_eviction(self, tool_name: str) -> bool:
+        if tool_name in _HUMAN_FEEDBACK_TOOLS:
+            return not self._human_message_token_limit_before_evict
+        return super()._skip_tool_eviction(tool_name)
+
+    def _feedback_text_to_offload(self, message: ToolMessage) -> str | None:
+        # A human answer uses the input limit and keeps its original tool-call pairing.
+        limit = self._human_message_token_limit_before_evict
+        if not limit:
+            return None
+        text = _extract_text_from_message(message)
+        return text if len(text) > NUM_CHARS_PER_TOKEN * limit else None
+
+    def _process_large_message(
+        self, message: ToolMessage, resolved_backend: BackendProtocol
+    ) -> tuple[ToolMessage, bool]:
+        if message.name not in _HUMAN_FEEDBACK_TOOLS:
+            return super()._process_large_message(message, resolved_backend)
+        text = self._feedback_text_to_offload(message)
+        if text is None:
+            return message, False
+        processed = _offload_tool_message_content(
+            message, text, resolved_backend, self._large_tool_results_prefix
+        )
+        return (message, False) if processed is None else (processed, True)
+
+    async def _aprocess_large_message(
+        self, message: ToolMessage, resolved_backend: BackendProtocol
+    ) -> tuple[ToolMessage, bool]:
+        if message.name not in _HUMAN_FEEDBACK_TOOLS:
+            return await super()._aprocess_large_message(message, resolved_backend)
+        text = self._feedback_text_to_offload(message)
+        if text is None:
+            return message, False
+        processed = await _aoffload_tool_message_content(
+            message, text, resolved_backend, self._large_tool_results_prefix
+        )
+        return (message, False) if processed is None else (processed, True)
 
 
 class _PreparedSummary(list[AnyMessage]):

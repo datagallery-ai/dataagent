@@ -1,5 +1,5 @@
 /** Ordered python-dotenv-compatible bindings and interpolation for server configuration. */
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { isSecretName, registerLogSecrets } from './log-redaction.mjs';
 import { configurationExists } from './config-yaml.mjs';
@@ -44,21 +44,26 @@ function* bindings(source, file) {
   }
 }
 
-export function effectiveEnvironment(env, home, envFile) {
-  const file = envFile ?? join(home, '.env');
+export function readEnvBindings(env, file, required = false) {
   const parsed = new Map();
-  if (configurationExists(file)) {
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file));
-    for (const [key, raw] of bindings(text, file)) {
-      // dotenv_values(override=True): earlier bindings override process values during
-      // interpolation, including empty/null and reserved bindings. Filter only afterward.
-      const value = raw === null ? null : raw.replace(/\$\{([^}:]*)(?::-([^}]*))?\}/gu,
-        (_, name, fallback) => (parsed.has(name) ? parsed.get(name) : Object.hasOwn(env, name) ? env[name] : fallback) ?? '');
-      parsed.set(key, value);
-    }
-  } else if (envFile !== undefined) {
-    throw new Error(`${file}: environment file does not exist`);
+  if (!configurationExists(file)) {
+    if (required) throw new Error(`${file}: environment file does not exist`);
+    return parsed;
   }
+  if (!statSync(file).isFile()) throw new Error(`${file}: expected an environment file`);
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file));
+  for (const [key, raw] of bindings(text, file)) {
+    // dotenv_values(override=True): earlier bindings override process values during
+    // interpolation, including empty/null and reserved bindings. Filter only afterward.
+    const value = raw === null ? null : raw.replace(/\$\{([^}:]*)(?::-([^}]*))?\}/gu,
+      (_, name, fallback) => (parsed.has(name) ? parsed.get(name) : Object.hasOwn(env, name) ? env[name] : fallback) ?? '');
+    parsed.set(key, value);
+  }
+  return parsed;
+}
+
+export function effectiveEnvironment(env, home, envFile) {
+  const parsed = readEnvBindings(env, envFile ?? join(home, '.env'), envFile !== undefined);
   const values = Object.create(null);
   for (const [key, value] of parsed) {
     if (value && !['DATAAGENT_HOME', 'DATAAGENT_INSTANCE_ID'].includes(key)) values[key] = value;

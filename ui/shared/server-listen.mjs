@@ -1,4 +1,4 @@
-import { effectiveEnvironment } from './config-env.mjs';
+import { effectiveEnvironment, readEnvBindings } from './config-env.mjs';
 import { checkYamlPath, readConfigYaml, configurationExists } from './config-yaml.mjs';
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -22,6 +22,14 @@ export function resolveHome(env = process.env) {
     ? join(homedir(), raw.slice(raw === "~" ? 1 : 2))
     : raw;
   return isAbsolute(expanded) ? expanded : resolve(process.cwd(), expanded);
+}
+
+export function resolveBackendHome(env = process.env, envFile, { required = true } = {}) {
+  if (env.DATAAGENT_HOME?.trim()) return resolveHome(env);
+  const file = envFile ?? join(homedir(), ".dataagent", ".env");
+  const home = readEnvBindings(env, file, envFile !== undefined).get("DATAAGENT_HOME");
+  if (!home?.trim() && required) throw new Error("DATAAGENT_HOME is required to start the backend");
+  return resolveHome({ DATAAGENT_HOME: home });
 }
 
 export function readServerListen(env = process.env, configPath, envFile) {

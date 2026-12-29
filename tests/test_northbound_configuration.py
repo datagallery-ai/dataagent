@@ -189,7 +189,8 @@ def test_builtin_de_agent_owns_only_its_parameters(tmp_path):
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-async def test_builtin_feedback_interrupts_and_resumes(tmp_path, monkeypatch, asynchronous):
+@pytest.mark.parametrize("length", [8, 80_001, 200_001])
+async def test_builtin_feedback_interrupts_and_resumes(tmp_path, monkeypatch, asynchronous, length):
     from conftest import call
     from langgraph.types import Command
 
@@ -211,7 +212,8 @@ async def test_builtin_feedback_interrupts_and_resumes(tmp_path, monkeypatch, as
         assert item.value["kind"] == "human_feedback"
         assert item.value["question"] == "Approve?"
         assert len(model.requests) == 1
-        command = Command(resume={item.id: "Approved"})
+        answer = "字" * length
+        command = Command(resume={item.id: answer})
         result = (
             await agent.ainvoke(command, config) if asynchronous else agent.invoke(command, config)
         )
@@ -219,7 +221,15 @@ async def test_builtin_feedback_interrupts_and_resumes(tmp_path, monkeypatch, as
     reply = next(m for m in result["messages"] if m.type == "tool")
     assert reply.name == "data-qa__request_human_feedback"
     assert reply.status == "success"
-    assert reply.content == "Approved"
+    archive = runtime.paths.for_session("feedback").artifacts / "large_tool_results"
+    if length <= 200_000:
+        assert len(reply.text) == length
+        assert reply.text == answer
+        assert not archive.exists()
+    else:
+        (saved,) = archive.iterdir()
+        assert saved.as_posix() in reply.text
+        assert saved.read_text(encoding="utf-8") == answer
     assert reply.tool_call_id == item.value["tool_call_id"]
     assert reply in model.requests[-1]
 

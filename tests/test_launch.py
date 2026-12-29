@@ -608,6 +608,26 @@ def test_same_environment_file_only_applied_once_at_highest_position(tmp_path):
         load_env((), tmp_path / "missing.env")
 
 
+@pytest.mark.parametrize(
+    ("file_value", "warned"), [("~/selected", False), ("./selected", False), ("./other", True)]
+)
+def test_dotenv_warns_only_when_home_differs(tmp_path, monkeypatch, capsys, file_value, warned):
+    from dataagent.bootstrap.environment import load_env
+
+    child = tmp_path / "child"
+    child.mkdir()
+    monkeypatch.chdir(child)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("DATAAGENT_LAUNCH_CWD", str(tmp_path))
+    selected = str(tmp_path / "selected")
+    monkeypatch.setenv("DATAAGENT_HOME", selected)
+    dotenv = tmp_path / "launch.env"
+    dotenv.write_text(f'DATAAGENT_HOME="{file_value}"\n')
+
+    assert load_env((), dotenv).values["DATAAGENT_HOME"] == selected
+    assert ("Ignoring process-only variable DATAAGENT_HOME" in capsys.readouterr().err) is warned
+
+
 def test_explicit_config_does_not_keep_home_plugin_paths(tmp_path):
     config(
         tmp_path / "home/config.yaml",

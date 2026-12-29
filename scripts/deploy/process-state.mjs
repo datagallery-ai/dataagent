@@ -26,6 +26,12 @@ export function validateDeploymentState(state) {
       throw new Error(`sensitive field ${key}`);
     }
   }
+  for (const key of ["home", "envFile", "homeCwd"]) {
+    const value = state[key];
+    if (value != null && (typeof value !== "string" || !path.isAbsolute(value))) {
+      throw new Error(`deployment state ${key} must be an absolute path`);
+    }
+  }
   return state;
 }
 
@@ -144,6 +150,13 @@ export async function healStaleDeploymentState(root, options = {}) {
 }
 
 export async function startManagedStack(root, options = {}) {
+  const config = {
+    configPath: options.configPath ?? null,
+    home: options.home ?? null,
+    envFile: options.envFile ?? null,
+    homeCwd: options.homeCwd ?? null,
+  };
+  validateDeploymentState(config);
   const existing = await readDeploymentState(root);
   if (existing?.pid && isProcessAlive(existing.pid)) {
     const healed = await healStaleDeploymentState(root, options);
@@ -187,7 +200,7 @@ export async function startManagedStack(root, options = {}) {
     commitSha: options.commitSha ?? null,
     ports: options.ports ?? null,
     listen: options.listen ?? null,
-    configPath: options.configPath ?? null
+    ...config,
   };
   await writeDeploymentState(root, state);
   return state;

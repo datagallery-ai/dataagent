@@ -58,9 +58,10 @@ def configured_backend_home(env_file: str | None) -> Iterator[Path]:
         yield host_home()
         return
 
+    dotenv = absolute(env_file, Path.cwd()) if env_file is not None else host_home() / ".env"
     value = None
-    if env_file is not None:
-        value = read_env_file(absolute(env_file, Path.cwd())).get("DATAAGENT_HOME")
+    if env_file is not None or dotenv.exists() or dotenv.is_symlink():
+        value = read_env_file(dotenv).get("DATAAGENT_HOME")
     if not value or not value.strip():
         raise ValueError("DATAAGENT_HOME is required to start the backend")
 

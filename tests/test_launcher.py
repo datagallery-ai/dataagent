@@ -88,21 +88,23 @@ raise SystemExit(main(sys.argv[2:]))
 
 
 @pytest.mark.parametrize(
-    ("command", "process_home", "dotenv"),
+    ("command", "process_home", "dotenv", "default_dotenv"),
     [
-        ("runtime", None, None),
-        ("runtime", "  ", "DATAAGENT_HOME=\n"),
-        ("runtime", "", 'DATAAGENT_HOME="  "\n'),
-        ("serve", None, "BIND_PORT=8790\n"),
-        ("serve-a2a", None, None),
+        ("runtime", None, None, None),
+        ("runtime", "  ", "DATAAGENT_HOME=\n", "DATAAGENT_HOME={fallback}\n"),
+        ("runtime", "", None, 'DATAAGENT_HOME="  "\n'),
+        ("serve", None, "BIND_PORT=8790\n", "DATAAGENT_HOME={fallback}\n"),
+        ("serve-a2a", None, None, "BIND_PORT=8790\n"),
     ],
 )
 def test_backend_rejects_missing_home_before_initialization(
-    tmp_path, command, process_home, dotenv
+    tmp_path, command, process_home, dotenv, default_dotenv
 ):
     fake_user = tmp_path / "user"
     fallback = fake_user / ".dataagent"
     fallback.mkdir(parents=True)
+    if default_dotenv is not None:
+        (fallback / ".env").write_text(default_dotenv.format(fallback=fallback), encoding="utf-8")
     env_file = None
     if dotenv is not None:
         env_file = tmp_path / "launch.env"
@@ -116,29 +118,42 @@ def test_backend_rejects_missing_home_before_initialization(
     assert not (fallback / "runtime").exists()
 
 
-@pytest.mark.parametrize("process_value", [None, "  ", "configured"])
-def test_runtime_uses_explicit_home_sources(tmp_path, process_value):
+@pytest.mark.parametrize(
+    ("process_value", "explicit", "source"),
+    [
+        ("configured", True, "process"),
+        ("configured", False, "process"),
+        (None, True, "explicit"),
+        ("  ", True, "explicit"),
+        (None, False, "default"),
+        ("  ", False, "default"),
+    ],
+)
+def test_runtime_selects_home_from_startup_sources(tmp_path, process_value, explicit, source):
     fake_user = tmp_path / "user"
     fallback = fake_user / ".dataagent"
-    file_home = tmp_path / "from env file"
-    process_home = tmp_path / "from process"
+    homes = {name: tmp_path / f"from {name}" for name in ("process", "explicit", "default")}
     env_file = tmp_path / "launch.env"
-    env_file.write_text(f'DATAAGENT_HOME="{file_home}"\n', encoding="utf-8")
+    env_file.write_text(f'DATAAGENT_HOME="{homes["explicit"]}"\n', encoding="utf-8")
     if process_value == "configured":
-        process_value = process_home
-        selected, unused = process_home, file_home
-    else:
-        selected, unused = file_home, process_home
+        process_value = homes["process"]
 
     with open_listener() as listener:
-        for directory in (fallback, file_home, process_home):
+        for directory in (fallback, *homes.values()):
             directory.mkdir(parents=True)
             config_file(directory, listener)
-        result = backend_preflight(fake_user, "runtime", env_file, process_value)
+        default_dotenv = f'DATAAGENT_HOME="{homes["default"]}"\n'
+        if source == "process" and not explicit:
+            default_dotenv = 'DATAAGENT_HOME="unterminated\n'
+        (fallback / ".env").write_text(default_dotenv, encoding="utf-8")
+        result = backend_preflight(
+            fake_user, "runtime", env_file if explicit else None, process_value
+        )
 
-    assert result.returncode == 1 and "is occupied" in result.stderr
-    assert (selected / "runtime/backend.lock").is_file()
-    assert not (unused / "runtime").exists()
+    assert result.returncode == 1 and "is occupied" in result.stderr, result.stderr
+    assert [name for name, home in homes.items() if (home / "runtime/backend.lock").is_file()] == [
+        source
+    ]
     assert not (fallback / "runtime").exists()
 
 
