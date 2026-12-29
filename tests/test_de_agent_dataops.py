@@ -161,6 +161,47 @@ async def test_integration_protocol_async_poll_and_collect(tmp_path, monkeypatch
     ]
 
 
+async def test_integration_submits_unique_sql_marker(monkeypatch):
+    client_cls, module = load("utils/dataops_mcp.py:IntegrationClient")
+    calls = []
+
+    async def remote(name, args, **_kwargs):
+        calls.append(args)
+        return {"success": True, "data": {"job_id": str(len(calls))}}
+
+    monkeypatch.setattr(module, "call_mcp", remote)
+    client = client_cls({"integration_url": "http://localhost/mcp"})
+    for _ in range(2):
+        await client.submit_job(
+            resource_id="dataops",
+            command="DROP TABLE IF EXISTS adhoctemp.tmp_x",
+            task_type="sql_validate",
+            timeout_sec=60,
+        )
+    commands = [call["envelope"]["command"] for call in calls]
+    assert commands[0] != commands[1]
+    assert all(
+        cmd.startswith("DROP TABLE IF EXISTS adhoctemp.tmp_x\n-- dataops-exec-id: ")
+        for cmd in commands
+    )
+
+
+async def test_prod_execute_sql_submits_unique_sql_marker(monkeypatch):
+    function, module = load("utils/dataops_prod_adapter.py:prod_execute_sql")
+    calls = []
+
+    async def remote(name, args, **_kwargs):
+        calls.append(args)
+        return {"success": True, "data": {"queryJobId": str(len(calls))}}
+
+    monkeypatch.setattr(module, "call_mcp", remote)
+    sql = "CREATE TABLE adhoctemp.tmp_x (id STRING)"
+    for _ in range(2):
+        await function(sql)
+    assert calls[0]["sql"] != calls[1]["sql"]
+    assert all(call["sql"].startswith(f"{sql}\n-- dataops-exec-id: ") for call in calls)
+
+
 async def test_context_settings_isolate_concurrent_invocations(tmp_path):
     scope, module = load("utils/dataops_mcp.py:dataops_settings")
 

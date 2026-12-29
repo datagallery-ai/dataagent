@@ -961,9 +961,8 @@ async def test_invalid_direct_inputs_do_not_execute(tmp_path, fields, partition)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reuse_create", [True, False], ids=["old-job", "fresh-job"])
-async def test_recheck_create_job_replay(tmp_path, reuse_create):
-    """Reproduce replay of a successful CREATE after cleanup at the prod MCP boundary."""
+async def test_recheck_does_not_replay_cached_jobs(tmp_path):
+    """Self-correct recheck must get fresh execution for every SQL submission."""
     import sqlite3
     from contextlib import closing
 
@@ -988,7 +987,7 @@ async def test_recheck_create_job_replay(tmp_path, reuse_create):
     _deliverable(tmp_path, "create_x.sql", "CREATE TABLE biads.x (cnt INT)")
     dml = _deliverable(tmp_path, sql="INSERT INTO biads.x SELECT -1")
     jobs = {}
-    creates = {}
+    cached = {}
     submissions = []
 
     async def mcp(name, args):
@@ -996,15 +995,15 @@ async def test_recheck_create_job_replay(tmp_path, reuse_create):
             return {"success": True, "data": jobs[args["queryJobId"]]}
         assert name == "dataops_execute_sql"
         sql = args["sql"]
-        if reuse_create and sql in creates:
-            job = creates[sql]
+        # Simulate the DataOps boundary caching every successful job by SQL text.
+        if sql in cached:
+            job = cached[sql]
         else:
             job = len(jobs) + 1
             try:
                 db.execute(sql)
                 jobs[job] = {"status": "Success"}
-                if sql.startswith("CREATE"):
-                    creates[sql] = job
+                cached[sql] = job
             except sqlite3.Error as exc:
                 jobs[job] = {"status": "Failed", "errorLog": str(exc)}
         submissions.append((sql, job))
@@ -1026,6 +1025,12 @@ async def test_recheck_create_job_replay(tmp_path, reuse_create):
     ):
         db.execute("ATTACH ':memory:' AS adhoctemp")
         result = (await tool.validate_data(context=ctx))["data"]
+        remaining = [
+            row[0]
+            for row in db.execute(
+                "SELECT name FROM adhoctemp.sqlite_master WHERE type = 'table' AND name LIKE 'tmp_%'"
+            )
+        ]
 
     inserts = [(sql, job) for sql, job in submissions if sql.startswith("INSERT")]
     assert len(inserts) == 2
@@ -1034,15 +1039,19 @@ async def test_recheck_create_job_replay(tmp_path, reuse_create):
     assert any(sql.startswith("DROP") and jobs[job]["status"] == "Success" for sql, job in between)
     assert "SELECT 1" in inserts[1][0]
     assert dml.read_text().strip().endswith("SELECT 1")
-    first, second = [(sql, job) for sql, job in submissions if sql.startswith("CREATE")]
-    assert first[0] == second[0]
-    assert (first[1] == second[1]) is reuse_create
-    assert check.await_count == (1 if reuse_create else 2)
-    assert result["quality_check"]["self_correct"]["converged"] is not reuse_create
-    if reuse_create:
-        assert result["needs_manual_review"]
-        assert result["failed_checks"][0]["status"] == "not_run"
-        assert "no such table: adhoctemp.tmp_" in result["failed_checks"][0]["reason"]
-    else:
-        assert jobs[inserts[1][1]]["status"] == "Success"
-        assert not result["failed_checks"]
+    creates = [(sql, job) for sql, job in submissions if sql.startswith("CREATE")]
+    drops = [sql for sql, _ in submissions if sql.startswith("DROP")]
+    assert len(creates) == 2
+    # Every submission carries a unique marker, so CREATE, DROP and INSERT are all
+    # genuinely executed instead of replaying a cached job from the first trial.
+    assert len({sql for sql, _ in submissions}) == len(submissions)
+    assert len({job for _, job in submissions}) == len(submissions)
+    assert len(drops) >= 2
+    assert len(set(drops)) == len(drops)
+    assert all(jobs[second[1]]["status"] == "Success" for second in creates)
+    assert jobs[inserts[1][1]]["status"] == "Success"
+    assert remaining == []
+    assert check.await_count == 2
+    assert result["quality_check"]["self_correct"]["converged"] is True
+    assert not result["needs_manual_review"]
+    assert not result["failed_checks"]

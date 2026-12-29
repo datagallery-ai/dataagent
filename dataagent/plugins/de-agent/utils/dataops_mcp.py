@@ -17,6 +17,7 @@ import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
+from uuid import uuid4
 
 import httpx
 from mcp import ClientSession
@@ -27,6 +28,20 @@ from dataagent import AgentContext, collect_model_stream
 # Bound by the public tool for this invocation, isolated across concurrent sessions.
 settings = ContextVar("dataops_settings", default=None)
 _tool_scope = ContextVar("dataops_tool_scope", default=None)
+
+
+def with_unique_execution_marker(sql: str) -> str:
+    """给一次 SQL 提交追加唯一注释，避免命中 DataOps 的任务缓存。
+
+    DataOps 按 SQL 文本复用已成功的 adHoc 任务：相同文本再次提交时直接返回
+    上一次的成功结果，不会真正重跑。试算清理临时表后的复检、DROP 后的重建
+    都会重复提交相同的 SQL，命中的旧结果会造成假成功、Table already exists
+    或临时表残留。
+
+    末尾追加唯一注释不改变语句语义，但让每次提交的文本都不同，强制真正执行。
+    统一在传输适配层调用，覆盖 prod 与 integration 两条提交路径。
+    """
+    return f"{sql.rstrip()}\n-- dataops-exec-id: {uuid4().hex}"
 
 
 async def call_mcp(
@@ -161,7 +176,7 @@ class IntegrationClient:
             "submit_job",
             {
                 "envelope": {
-                    "command": command,
+                    "command": with_unique_execution_marker(command),
                     "task_type": task_type,
                     "timeout_sec": timeout_sec,
                 },
