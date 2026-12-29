@@ -139,6 +139,9 @@ hitl:
 params:
   model: primary
   allowed_databases: []
+  metadata_recall:
+    enum_values_enabled: true
+    enum_values_max_length: 500
   word_roots:
     english_name_column: 词根英文名
     abbreviation_column: 词根简称

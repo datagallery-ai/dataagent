@@ -91,7 +91,10 @@ async def dataops_validate_data(
     target_table: str = "",
     partition_filter: str = "",
     dml_path: str | None = None,
-    fields: list[str] | None = None,
+    fields: Annotated[
+        list[str] | str | None,
+        '直连校验的字段名，推荐传列表 ["udid", "pay_cnt_udid"]，也可传 "udid,pay_cnt_udid"。只允许单段列名，不能带表名前缀或 *。',
+    ] = None,
     ddl: str = "",
 ) -> dict:
     """Validate an INSERT deliverable with scratch-table trial and quality checks.

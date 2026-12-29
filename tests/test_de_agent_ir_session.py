@@ -790,6 +790,65 @@ async def test_evidence_replacement_and_identical_reread_use_latest_signature(h)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["examples", "value_description"])
+async def test_ir_reuses_offloaded_schema_by_content_and_keeps_latest_path(h, field):
+    state = await h.turn("查询订单状态")
+    runtime = SimpleNamespace(context=h.context)
+    schema = h.loader.load(PLUGIN, "tools/metadata.py:get_table_schema")
+    columns = {
+        "db.orders.status": {"examples": [{"value": "P", "description": "已支付"}]},
+        "db.orders.channel": {"value_description": "x" * 501},
+    }
+    h.context.semantic_client = SimpleNamespace(get_table_columns_info=lambda *a, **kw: columns)
+
+    async def query_and_consume():
+        path = schema.func("db.orders", runtime)["enum_values_path"]
+        assert await h.consume(state) is None
+        saved = snapshot(h)
+        assert saved["status"] == "committed"
+        assert len(saved["evidence"]) == 1
+        assert json.loads(saved["evidence"][0])["output"]["enum_values_path"] == path
+        return path, saved["input_signature"]
+
+    first, signature = await query_and_consume()
+    assert first in h.fill.await_args.kwargs["tool_evidence"]
+    second, repeated = await query_and_consume()
+    assert second != first and Path(second).is_file()
+    assert repeated == signature
+    assert h.fill.await_count == h.gate.await_count == 1
+
+    if field == "examples":
+        columns["db.orders.status"]["examples"][0]["value"] = "Q"
+    else:
+        columns["db.orders.channel"]["value_description"] = "y" * 501
+    third, changed = await query_and_consume()
+    assert changed != signature
+    assert h.fill.await_count == h.gate.await_count == 2
+    evidence = h.fill.await_args.kwargs["tool_evidence"]
+    assert third in evidence and "已支付" not in evidence and "enum_values_digest" not in evidence
+    assert await h.consume(await h.turn("查询订单状态")) is None
+    assert h.fill.await_count == h.gate.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_offloaded_schema_reread_preserves_append_only_ir_refresh(h):
+    state = await h.turn("查询订单状态")
+    runtime = SimpleNamespace(context=h.context)
+    schema = h.loader.load(PLUGIN, "tools/metadata.py:get_table_schema")
+    columns = {"db.orders.status": {"examples": ["P" * 501]}}
+    h.context.semantic_client = SimpleNamespace(get_table_columns_info=lambda *a, **kw: columns)
+    first = schema.func("db.orders", runtime)["enum_values_path"]
+    await h.consume(state)
+    second = schema.func("db.orders", runtime)["enum_values_path"]
+    h.evidence(query="db.payments")
+    await h.consume(state)
+    args = h.fill.await_args.kwargs
+    assert args["current_values"] == [FIELD]
+    assert "db.payments" in args["tool_evidence"]
+    assert second in args["tool_evidence"] and first not in args["tool_evidence"]
+
+
+@pytest.mark.asyncio
 async def test_snapshot_restores_and_updates_in_a_separate_python_process(h):
     import subprocess
     import sys
