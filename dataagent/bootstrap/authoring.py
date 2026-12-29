@@ -135,17 +135,20 @@ def validate_authoring_config(
         # Preparation expands transitive dependencies into enabled. X may
         # submit workspace copies for plugins outside this Agent's package.
         enabled = runtime.settings.plugins.enabled
-        info = authoring_catalog(home, env_file=env_file)
-        declared = {p["id"]: p["files"][".plugin.yaml"] for p in info["plugins"]}
+        # The catalog describes Home, but registration may have selected an
+        # explicit build directory for a plugin or one of its dependencies.
+        roots = {spec.id: root for root, spec in runtime.selected_plugins()}
         for pid in enabled:
             if pid not in plugin_manifests:
                 continue
-            if pid not in declared or not same_yaml_value(
-                parse_yaml(plugin_manifests[pid]), parse_yaml(declared[pid])
+            if pid not in roots or not same_yaml_value(
+                parse_yaml(plugin_manifests[pid]),
+                parse_yaml(contained_path(roots[pid], ".plugin.yaml").read_text(encoding="utf-8")),
             ):
                 raise InstanceConfigError(
                     "Workspace plugin declarations differ from Runtime; install the plugin on Runtime first"
                 )
+        info = authoring_catalog(home, env_file=env_file)
         return {
             "valid": True,
             "diagnostics": [],

@@ -111,6 +111,7 @@ class RuntimePaths:
     agent_id: str | None = None
     sandbox_enabled: bool = False
     private_files: tuple[Path, ...] = ()
+    build_plugin_ids: frozenset[str] = frozenset()
 
     @property
     def instance_home(self) -> Path:
