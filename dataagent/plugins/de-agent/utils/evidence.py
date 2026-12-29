@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+from utils.column_enum_values import schema_columns
+
 _DIAGNOSTIC_KEYS = frozenset({"diagnostic", "diagnostics", "tooltrace", "reasoningtrace"})
 _EVIDENCE_CLOCK_SKEW_SECONDS = 5
 
@@ -27,7 +29,15 @@ def evidence_turn_id(context) -> str | None:
     return turn["turn_id"] if turn is not None else None
 
 
-def save_evidence(context, kind: str, query, payload, *, turn_id: str | None = None) -> dict:
+def save_evidence(
+    context,
+    kind: str,
+    query,
+    payload,
+    *,
+    turn_id: str | None = None,
+    enum_values_path: Path | None = None,
+) -> dict:
     """Persist raw evidence without collapsing equally named tables across databases."""
     folder = context.session.outputs / "metadata"
     folder.mkdir(parents=True, exist_ok=True)
@@ -35,6 +45,8 @@ def save_evidence(context, kind: str, query, payload, *, turn_id: str | None = N
     record = {"kind": kind, "query": query, "payload": payload, "recorded_at_ns": time.time_ns()}
     if turn_id is not None:
         record["turn_id"] = turn_id
+    if enum_values_path is not None:
+        record["enum_values_path"] = str(enum_values_path)
     temporary = path.with_suffix(".tmp")
     try:
         temporary.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -111,6 +123,8 @@ def model_evidence(context) -> list[dict]:
         payload = record.get("payload")
         if record.get("kind") == "retrieve":
             payload = {"tables": retrieval_tables(payload)}
+        elif record.get("kind") == "schema" and record.get("enum_values_path"):
+            payload = schema_columns(payload, inline=False)
         projected = {
             "kind": record.get("kind"),
             "query": record.get("query"),

@@ -106,7 +106,7 @@ async def validate_data(
     target_table: str = "",
     dml_path: str | None = None,
     partition_filter: str = "",
-    fields: list[str] | None = None,
+    fields: list[str] | str | None = None,
     ddl: str = "",
     context: AgentContext,
 ) -> dict[str, Any]:
@@ -173,7 +173,7 @@ async def _run_validation(
     target_table: str,
     dml_path: str | None,
     partition_filter: str,
-    fields: list[str] | None,
+    fields: list[str] | str | None,
     ddl: str,
     context: AgentContext,
 ) -> dict[str, Any]:
@@ -285,7 +285,7 @@ async def _validate_direct_table(
     *,
     target_table: str,
     partition_filter: str,
-    fields: list[str] | None = None,
+    fields: list[str] | str | None = None,
     ddl: str = "",
     context: AgentContext,
 ) -> dict[str, Any]:

@@ -1,12 +1,78 @@
-"""Preload metadata at the native task boundary, where the original query is available."""
+"""Preload metadata for recall and retain cited source rows for DataTaskIR."""
 
 import json
+from collections import defaultdict
+from pathlib import Path
 
 import httpx
-from langchain_core.messages import HumanMessage, ToolMessage
-from utils.evidence import evidence_turn
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from utils.column_enum_values import enum_entry_json, enum_values_limit, observed_enums
+from utils.data_task_ir.inputs import successful_reads
+from utils.data_task_ir.runtime import ir_enabled, ir_state
+from utils.evidence import evidence_turn, evidence_turn_id, read_evidence
 from utils.feedback import load_rejections, sync_selection
 from utils.recall import recall_candidates
+
+
+def _citation_key(line):
+    citation = line.strip().removeprefix("- ").strip("`")
+    name, _, entry = citation.partition(" ")
+    try:
+        return f"{name} {enum_entry_json(json.loads(entry.strip('`')))}"
+    except (ValueError, RecursionError):
+        return citation
+
+
+def record_enum_evidence(state, runtime, *, params):
+    """Retain only source row references before task discards the child's tool history."""
+    context = runtime.context
+    messages = state.get("messages", [])
+    if not messages or not ir_enabled(context) or not enum_values_limit(context):
+        return
+    reply = messages[-1]
+    if not isinstance(reply, AIMessage) or reply.tool_calls:
+        return
+
+    pages = defaultdict(dict)
+    root = context.session.outputs.resolve()
+    for args, message in successful_reads(state):
+        path = (root / args["file_path"]).resolve()
+        if path.parent != root / "metadata" or path.suffix != ".txt":
+            continue
+        lines = message.text.split("\n")
+        if lines[0].startswith("@@ lines "):
+            lines = lines[1:]
+        offset = args.get("offset", 0)
+        if isinstance(offset, int):
+            pages[path].update(enumerate(lines, start=max(0, offset)))
+    if not pages:
+        return
+
+    # Unqualified citations are safe only when the observed rows identify a single source.
+    candidates = defaultdict(set)
+    for record in read_evidence(context, turn_id=evidence_turn_id(context)):
+        path = record.get("enum_values_path")
+        if record.get("kind") != "schema" or not path:
+            continue
+        observed = pages.get(Path(path).resolve())
+        if not observed:
+            continue
+        table = record["query"]
+        for name, key, entry in observed_enums(table, record["payload"], observed):
+            source = (table, name, key)
+            candidates[f"{name} {key}"].add(source)
+            # Accept earlier value = description citations only for actual mappings.
+            if isinstance(entry, dict) and "value" in entry and entry.get("description"):
+                citation = f"{entry['value']} = {entry['description']}"
+                candidates[f"{name} {citation}"].add(source)
+                candidates[citation].add(source)
+
+    selections = ir_state(context).setdefault("enum_selections", {})
+    for line in reply.text.splitlines():
+        matches = candidates.get(_citation_key(line))
+        if matches and len(matches) == 1:
+            table, name, key = next(iter(matches))
+            selections.setdefault(table, {}).setdefault(name, set()).add(key)
 
 
 def prepare_recall(request, *, params):

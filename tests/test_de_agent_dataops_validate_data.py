@@ -37,6 +37,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from langchain.tools import ToolRuntime
+from langchain_core.tools import tool as as_tool
 
 from dataagent.extensions.loading import PythonLoader
 
@@ -897,6 +899,33 @@ class TestToolRegistration:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fields", ["udid,pay_cnt_udid", ["udid", "pay_cnt_udid"]])
+async def test_public_tool_accepts_explicit_fields_without_metadata(tmp_path, fields, monkeypatch):
+    entry = LOADER.load(PLUGIN, "tools/dataops.py:dataops_validate_data")
+    runtime = ToolRuntime(
+        state={},
+        context=_ctx(tmp_path),
+        config={},
+        stream_writer=lambda _: None,
+        tool_call_id="validate",
+        store=None,
+    )
+    checker = AsyncMock(return_value=_quality())
+    monkeypatch.setitem(
+        entry.__globals__["_validate_data"].__globals__, "run_quality_check", checker
+    )
+    result = await as_tool(entry).ainvoke(
+        {"runtime": runtime, "target_table": "db.xxx", "fields": fields}
+    )
+
+    assert result["data"]["mode"] == "direct_table"
+    assert checker.await_args.kwargs["field_source"] == "user_fields"
+    assert checker.await_args.kwargs["unexcluded_fields"] == ["udid", "pay_cnt_udid"]
+    # Default exclusions apply to field metrics, but keep udid for primary key matching.
+    assert checker.await_args.kwargs["fields"] == ["pay_cnt_udid"]
+
+
+@pytest.mark.asyncio
 async def test_explicit_fields_and_ddl_work_without_semantic_metadata(tmp_path):
     checker = AsyncMock(return_value=_quality())
     with patch.object(tool, "run_quality_check", checker):
@@ -914,7 +943,8 @@ async def test_explicit_fields_and_ddl_work_without_semantic_metadata(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "fields,partition", [(["x;DROP TABLE y"], ""), (["cnt"], "pt_d='20260101' OR 1=1")]
+    "fields,partition",
+    [(["x;DROP TABLE y"], ""), ("udid,*", ""), (["cnt"], "pt_d='20260101' OR 1=1")],
 )
 async def test_invalid_direct_inputs_do_not_execute(tmp_path, fields, partition):
     checker = AsyncMock()

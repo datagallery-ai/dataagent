@@ -3,6 +3,7 @@
 import re
 
 from langchain.tools import ToolRuntime
+from utils.column_enum_values import enum_values_limit, offload_enum_values, schema_columns
 from utils.evidence import evidence_turn_id, save_evidence
 from utils.feedback import load_rejections, tables_match
 from utils.semantic_tools import semantic_tool
@@ -12,7 +13,10 @@ from dataagent import AgentContext
 
 @semantic_tool
 def get_table_schema(table_name: str, runtime: ToolRuntime[AgentContext]) -> dict:
-    """Retrieve all columns of an evidenced db.table, preserving its database prefix."""
+    """Retrieve qualified columns, enum_values and samples (value_description).
+
+    Use read_file on enum_values_path if present.
+    """
     return _get_table_schema(table_name, runtime)
 
 
@@ -134,7 +138,29 @@ def _get_table_schema(table_name, runtime):
     turn_id = evidence_turn_id(runtime.context)
     _table_name(table_name)
     data = _client(runtime).get_table_columns_info(table_name, limit=1000)
-    result = save_evidence(runtime.context, "schema", table_name, data, turn_id=turn_id)
+    limit = enum_values_limit(runtime.context)
+    dump = None
+    if limit:
+        dump = offload_enum_values(runtime.context.session.outputs, table_name, data, limit)
+    else:
+        data = schema_columns(data, inline=False)
+    result = save_evidence(
+        runtime.context,
+        "schema",
+        table_name,
+        data,
+        turn_id=turn_id,
+        enum_values_path=dump[0] if dump else None,
+    )
+    if limit:
+        result["data"] = schema_columns(data, inline=dump is None)
+    if dump:
+        enum_path, total = dump
+        result["enum_values_path"] = str(enum_path)
+        result["enum_values_note"] = (
+            f"本表列枚举值和取值样例共 {total} 字符，超过阈值 {limit}，已按列分段保存。"
+            "请用 read_file 按需读取 enum_values_path，每行枚举为独立的 JSON。取值样例不代表完整枚举。"
+        )
     if any(
         tables_match(table_name, t)
         for t in load_rejections(runtime.context).get("rejected_tables", [])

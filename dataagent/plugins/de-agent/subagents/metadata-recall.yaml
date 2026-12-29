@@ -13,3 +13,6 @@ skills: []
 filesystem_tools:
 - ls
 - read_file
+hooks:
+  after_agent:
+  - entrypoint: hooks/metadata.py:record_enum_evidence

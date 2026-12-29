@@ -24,6 +24,12 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
 from dataagent.assembly.context import AgentContext
+from dataagent.config.declarations import SubAgentSpec
+from dataagent.config.strict_yaml import read_yaml
+from dataagent.core.backends.filesystem import FilesystemBackend
+from dataagent.core.middleware.filesystem.filesystem import FilesystemMiddleware
+from dataagent.core.middleware.subagents.subagents import _command_from_result
+from dataagent.extensions.hooks import compile_hooks
 from dataagent.extensions.loading import PythonLoader
 
 PLUGIN = Path(__file__).resolve().parents[1] / "dataagent/plugins/de-agent"
@@ -493,7 +499,10 @@ def test_calibration_templates_and_filled_tables_are_not_ir_evidence(harness, tm
 def test_enum_dump_family_is_evidence_but_other_generated_text_is_not(harness, tmp_path):
     h = harness
     paths = [
+        tmp_path / "metadata/get_table_schema_enum_values_db_table_ab12cd34.txt",
         tmp_path / "get_table_schema_enum_values_db_table_ab12cd34.txt",
+        tmp_path / "metadata/other.txt",
+        tmp_path / "metadata/nested/get_table_schema_enum_values_db_table_ab12cd34.txt",
         tmp_path / "other.txt",
         tmp_path / "nested/get_table_schema_enum_values_db_table_ab12cd34.txt",
         tmp_path.parent / "get_table_schema_enum_values_db_table_ab12cd34.txt",
@@ -514,7 +523,87 @@ def test_enum_dump_family_is_evidence_but_other_generated_text_is_not(harness, t
         ]
     }
     evidence = h.core.collect_evidence(h.context, state)
-    assert [item["output"] for item in evidence] == [["values 0"]]
+    assert [item["output"] for item in evidence] == [["values 0"], ["values 1"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "page", "expected"),
+    [
+        ("P = 已支付", "full", True),
+        ('db.orders.status {"value":"P","description":"已支付"}', "one", True),
+        ('db.orders.status "P：已支付"', "one", False),
+        ('db.orders.status "P：已支付"', "literal", True),
+        ("db.orders.status P = 已支付", "literal", False),
+        (r'db.orders.status "P\n  - X"', "escaped", True),
+        ("db.orders.status P = 已支付", "one", True),
+        ("db.orders.status P = 已支付", "unread", False),
+        ("db.orders.status P = 已支付", "failed", False),
+        ("db.orders.status P = 已支付", "refresh", True),
+        ("db.orders.status P = 已支付", "changed", False),
+        ("P = 已支付", "ambiguous", False),
+        ("db.orders.status P = 已支付", "ambiguous", True),
+        ("db.orders.channel P = 已支付", "full", False),
+        ("db.orders.status P = 猜测", "full", False),
+    ],
+)
+async def test_metadata_child_enum_reads_reach_parent_ir(harness, tmp_path, reply, page, expected):
+    h = harness
+    h.config["data_task_ir"]["multi_turn"] = False
+    parent = {"messages": [HumanMessage(content="查询已支付订单")]}
+    runtime = SimpleNamespace(context=h.context)
+    await h.loader.load(PLUGIN, "hooks/ir.py:prepare_turn")(parent, runtime, params={})
+    entry = {"literal": "P：已支付", "escaped": "P\n  - X"}.get(
+        page, {"value": "P", "description": "已支付"}
+    )
+    columns = {
+        "db.orders.status": {
+            "value_type": "string",
+            "examples": [entry, {"value": "U", "description": "未支付"}],
+        },
+        "db.orders.channel": {"examples": [f"channel_{i}" for i in range(100)]},
+    }
+    if page == "ambiguous":
+        columns["db.orders.other_status"] = {"examples": [entry]}
+    h.context.semantic_client = SimpleNamespace(get_table_columns_info=lambda *a, **kw: columns)
+    schema = h.loader.load(PLUGIN, "tools/metadata.py:get_table_schema").func("db.orders", runtime)
+    path = schema["enum_values_path"]
+    offset = Path(path).read_text().splitlines().index("[status (string)]") + 1
+    args = {"file_path": path, "limit": 200}
+    if page in ("one", "unread"):
+        args.update(offset=offset + int(page == "unread"), limit=1)
+    reader = FilesystemMiddleware(
+        backend=FilesystemBackend(root_dir=tmp_path, virtual_mode=False), tools=["read_file"]
+    ).tools[0]
+    result = reader.func(**args, runtime=SimpleNamespace(tool_call_id="read"))
+    if page == "failed":
+        result.status = "error"
+    child = {
+        "messages": [
+            AIMessage(content="", tool_calls=[{"id": "read", "name": "read_file", "args": args}]),
+            result,
+            AIMessage(content=reply + "\n子代理推测的业务规则"),
+        ]
+    }
+    spec = SubAgentSpec.model_validate(read_yaml(PLUGIN / "subagents/metadata-recall.yaml"))
+    hooks = compile_hooks([(PLUGIN, hook) for hook in spec.hooks], h.loader, agent_name=spec.name)
+    for hook in hooks:
+        hook.after_agent(child, runtime)
+    command = _command_from_result(child, "delegate", frozenset())
+    parent["messages"].extend(command.update["messages"])
+    assert len(command.update["messages"]) == 1
+    if page in ("refresh", "changed"):
+        columns["db.orders.status"]["examples"].reverse()
+        if page == "changed":
+            columns["db.orders.status"]["examples"][-1] = {"value": "P", "description": "待支付"}
+        h.loader.load(PLUGIN, "tools/metadata.py:check_table_existence").func("db.orders", runtime)
+    assert await h.before(h.request("task", {"subagent_type": "nl2sql"}, parent), params={}) is None
+    evidence = h.fill.await_args.kwargs["tool_evidence"]
+    data = json.loads(evidence)["output"]["data"]
+    assert data["db.orders.status"].get("enum_values") == ([entry] if expected else None)
+    assert "enum_values" not in data.get("db.orders.other_status", {})
+    assert "未支付" not in evidence and "channel_0" not in evidence
+    assert "子代理推测" not in evidence and "猜测" not in evidence
 
 
 def test_imported_history_sql_metadata_is_excluded_from_ir(harness):

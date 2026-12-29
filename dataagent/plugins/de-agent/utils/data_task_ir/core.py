@@ -557,6 +557,24 @@ def _input_digest(value: object) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def _evidence_views(item: dict) -> tuple[str, str, str]:
+    """Serialize evidence for the durable snapshot, the model and cache comparisons."""
+
+    def serialize(value):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+    snapshot = serialize(item)
+    if "enum_values_digest" not in item:
+        return snapshot, snapshot, snapshot
+
+    # Persist both so a restored session can reproduce the signature without opening the file.
+    prompt = item.copy()
+    prompt.pop("enum_values_digest")
+    stable = {**item, "output": item["output"].copy()}
+    stable["output"].pop("enum_values_path")
+    return snapshot, serialize(prompt), serialize(stable)
+
+
 def _ir_option(context: AgentContext, name: str, default):
     """Keep tuning scoped to the agent configuration, including child agents."""
     return ir_options(context).get(name, default)
@@ -582,18 +600,22 @@ async def _update_ir_locked(context: AgentContext, state: dict) -> None:
         observed = datetime.fromisoformat(managed["initial_snapshot"]["evidence_observed_at"])
         for part in managed["inherited_evidence"]:
             item = json.loads(part)
-            latest[_input_digest([item["tool"], item["params"]])] = (part, observed)
+            latest[_input_digest([item["tool"], item["params"]])] = (item, observed)
     for item in collect_evidence(context, state or {}):
         stamp = item.pop("recorded_at_ns", None)
         observed = datetime.fromtimestamp(stamp / 1_000_000_000, UTC) if stamp is not None else None
-        part = json.dumps(item, ensure_ascii=False, sort_keys=True, default=str)
-        latest[_input_digest([item["tool"], item["params"]])] = (part, observed)
-    tool_evidence_parts = [part for part, _ in latest.values()]
+        latest[_input_digest([item["tool"], item["params"]])] = (item, observed)
+    snapshot_parts, tool_evidence_parts, signature_parts = [], [], []
+    for item, _ in latest.values():
+        snapshot, prompt, stable = _evidence_views(item)
+        snapshot_parts.append(snapshot)
+        tool_evidence_parts.append(prompt)
+        signature_parts.append(stable)
     if managed:
         oldest = min(
             (observed for _, observed in latest.values() if observed is not None), default=None
         )
-        ir_session.record_evidence(context, tool_evidence_parts, oldest)
+        ir_session.record_evidence(context, snapshot_parts, oldest)
     tool_evidence = "\n\n---\n\n".join(tool_evidence_parts)
     inputs = input_state(state or {})
     if not managed and cache.get("turn"):
@@ -634,7 +656,7 @@ async def _update_ir_locked(context: AgentContext, state: dict) -> None:
             datetime.now().date().isoformat(),
         ]
     )
-    input_signature = _input_digest([context_signature, tool_evidence_parts])
+    input_signature = _input_digest([context_signature, signature_parts])
     cache["ir_attempt_signature"] = input_signature
     blocked = cache.get("ir_blocked_input")
     if blocked and blocked["signature"] == input_signature:
@@ -643,7 +665,7 @@ async def _update_ir_locked(context: AgentContext, state: dict) -> None:
     if cache.get("ir_input_signature") == input_signature:
         if managed and managed["snapshot"]["status"] != "committed":
             ir_session.commit(
-                context, cache.get("ir_field_values") or [], tool_evidence_parts, input_signature
+                context, cache.get("ir_field_values") or [], snapshot_parts, input_signature
             )
         cache["ir_dirty"] = False
         logger.info("[update_ir] unchanged inputs; skip fill and gate")
@@ -660,11 +682,11 @@ async def _update_ir_locked(context: AgentContext, state: dict) -> None:
         # The previous fill completed, but its gate failed. Retry only the gate.
         field_results = current_values
     else:
-        previous_parts = cache.get("ir_evidence_parts")
+        previous_parts = cache.get("ir_evidence_keys")
         append_only = (
             isinstance(previous_parts, list)
-            and tool_evidence_parts[: len(previous_parts)] == previous_parts
-            and len(tool_evidence_parts) > len(previous_parts)
+            and signature_parts[: len(previous_parts)] == previous_parts
+            and len(signature_parts) > len(previous_parts)
         )
         if (
             semantic_reuse
@@ -707,7 +729,7 @@ async def _update_ir_locked(context: AgentContext, state: dict) -> None:
             cache["ir_field_values"] = field_results
             cache["ir_fields_signature"] = input_signature
             cache["ir_context_signature"] = context_signature
-            cache["ir_evidence_parts"] = tool_evidence_parts
+            cache["ir_evidence_keys"] = signature_parts
         except ValueError:
             raise
         except Exception as exc:
@@ -732,7 +754,7 @@ async def _update_ir_locked(context: AgentContext, state: dict) -> None:
         raise IRRefreshError(
             "DataTaskIR 尚未通过本轮检查；不能消费本次或旧版本 IR。" + "；".join(gate_warnings)
         )
-    ir_session.commit(context, field_results, tool_evidence_parts, input_signature)
+    ir_session.commit(context, field_results, snapshot_parts, input_signature)
     rendered = render_constraint_context(field_results)
     logger.info(f"[update_ir] ir_rendered_context: \n{rendered}")
     cache["ir_rendered_context"] = rendered
