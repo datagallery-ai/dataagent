@@ -32,7 +32,7 @@ import logging
 from typing import Any
 
 from utils.dataops_log_utils import describe_exception
-from utils.dataops_mcp import call_mcp
+from utils.dataops_mcp import call_mcp, with_unique_execution_marker
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +97,7 @@ async def prod_execute_sql(sql: str) -> dict[str, Any]:
     result = await _call_official_mcp(
         "dataops_execute_sql",
         {
-            "sql": sql,
+            "sql": with_unique_execution_marker(sql),
             "connectDatabase": "Spark_Sync",  # 默认走 Clickhouse,官方 MCP 会自动降级
             "sourceType": "Hive",
         },
