@@ -61,13 +61,13 @@ def config_file(tmp_path, listener=None):
     return path, port
 
 
-def backend_preflight(fake_user, command, env_file=None, process_home=None):
+def backend_preflight(fake_user, command, env_file=None, process_home=None, *arguments):
     env = {**os.environ, "DATAAGENT_LOG_CAPTURE": "backend"}
     if process_home is None:
         env.pop("DATAAGENT_HOME", None)
     else:
         env["DATAAGENT_HOME"] = str(process_home)
-    args = [command]
+    args = [command, *arguments]
     if env_file is not None:
         args += ["--env-file", str(env_file)]
     script = """
@@ -141,13 +141,17 @@ def test_runtime_selects_home_from_startup_sources(tmp_path, process_value, expl
     with open_listener() as listener:
         for directory in (fallback, *homes.values()):
             directory.mkdir(parents=True)
-            config_file(directory, listener)
         default_dotenv = f'DATAAGENT_HOME="{homes["default"]}"\n'
         if source == "process" and not explicit:
             default_dotenv = 'DATAAGENT_HOME="unterminated\n'
         (fallback / ".env").write_text(default_dotenv, encoding="utf-8")
         result = backend_preflight(
-            fake_user, "runtime", env_file if explicit else None, process_value
+            fake_user,
+            "runtime",
+            env_file if explicit else None,
+            process_value,
+            "--port",
+            str(listener.getsockname()[1]),
         )
 
     assert result.returncode == 1 and "is occupied" in result.stderr, result.stderr
@@ -340,7 +344,7 @@ def test_backends_conflict_in_same_home(tmp_path, first):
         a2a_port = a2a_socket.getsockname()[1]
     ports = {"runtime": runtime_port, "serve": serve_port, "serve-a2a": a2a_port}
     arguments = {
-        "runtime": [],
+        "runtime": ["--port", str(runtime_port)],
         "serve": ["--config", str(serve_config)],
         "serve-a2a": ["--port", str(a2a_port)],
     }
@@ -357,7 +361,7 @@ def test_backends_conflict_in_same_home(tmp_path, first):
                 assert '"type": "ready"' not in rejected.stdout.read()
         assert rest_status(first, ports[first]).status_code == 200
     assert home_config.is_file()
-    with rest_process(home, "runtime") as retry:
+    with rest_process(home, "runtime", *arguments["runtime"]) as retry:
         wait_rest(retry, "runtime", runtime_port)
 
 
@@ -369,14 +373,19 @@ def test_rest_commands_conflict_on_port_then_coexist(tmp_path, first, second):
     config, port = config_file(first_home)
     second_config = second_home / "config.yaml"
     second_config.write_bytes(config.read_bytes())
-    with rest_process(first_home, first) as running:
+
+    def start(home, command, port):
+        args = ["--port", str(port)] if command == "runtime" else []
+        return rest_process(home, command, *args)
+
+    with start(first_home, first, port) as running:
         wait_rest(running, first, port)
-        with rest_process(second_home, second) as rejected:
+        with start(second_home, second, port) as rejected:
             assert rejected.wait(timeout=15) != 0
             assert f"Port 127.0.0.1:{port} is occupied" in rejected.stderr.read()
         _, next_port = config_file(second_home)
         assert next_port != port
-        with rest_process(second_home, second) as retry:
+        with start(second_home, second, next_port) as retry:
             wait_rest(retry, second, next_port)
             assert rest_status(first, port).status_code == 200
 
@@ -388,7 +397,7 @@ def test_concurrent_runtime_and_serve_startups_have_one_home_owner(tmp_path):
         config, runtime_port = config_file(tmp_path, runtime_socket)
         override, serve_port = config_file(other, serve_socket)
     with (
-        rest_process(tmp_path, "runtime") as runtime,
+        rest_process(tmp_path, "runtime", "--port", str(runtime_port)) as runtime,
         rest_process(tmp_path, "serve", "--config", str(override)) as serve,
     ):
         deadline = time.monotonic() + 15
@@ -413,11 +422,11 @@ def test_backends_coexist_in_separate_homes(tmp_path):
         open_listener() as a2a_socket,
         open_listener() as serve_socket,
     ):
-        _, runtime_port = config_file(tmp_path, runtime_socket)
+        runtime_port = runtime_socket.getsockname()[1]
         _, a2a_port = config_file(a2a_home, a2a_socket)
         _, serve_port = config_file(serve_home, serve_socket)
     with (
-        rest_process(tmp_path, "runtime") as runtime,
+        rest_process(tmp_path, "runtime", "--port", str(runtime_port)) as runtime,
         rest_process(a2a_home, "serve-a2a") as a2a,
         rest_process(serve_home, "serve") as serve,
     ):

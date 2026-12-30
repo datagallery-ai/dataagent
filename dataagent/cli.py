@@ -25,6 +25,7 @@ from dataagent import (
     safe_error,
 )
 from dataagent.host import (
+    ServerSettings,
     configure_logging,
     configured_backend_home,
     diagnostic_traceback,
@@ -97,6 +98,13 @@ def _parser() -> argparse.ArgumentParser:
     runtime = commands.add_parser("runtime", help="Host individually registered agents over REST")
     runtime.add_argument("--user", default="default", help="Local user ID (default: default)")
     runtime.add_argument("--env-file", help="Environment file resolved by the backend")
+    defaults = ServerSettings()
+    runtime.add_argument(
+        "--host", default=defaults.host, help="Bind address (default: %(default)s)"
+    )
+    runtime.add_argument(
+        "--port", type=int, default=defaults.port, help="Bind port (default: %(default)s)"
+    )
     a2a = commands.add_parser("serve-a2a", help="Expose this agent over the A2A 1.0 protocol")
     a2a.add_argument(
         "--config",
@@ -337,12 +345,13 @@ def _start_backend(args, argv, home: Path) -> int:
         with home_lock(home, multi_agent=args.command == "runtime"):
             if args.command == "runtime":
                 opaque_id(args.user, "user id")
-                rest_address = _listen(None, env_file=args.env_file)
+                listener = ServerSettings(host=args.host, port=args.port)
+                rest_address = listener.host, listener.port
                 return run_runtime(
                     *rest_address,
                     host_home=home,
                     user_id=args.user,
-                    env_file=Path(args.env_file).expanduser().resolve() if args.env_file else None,
+                    env_file=args.env_file,
                 )
             runtime = _prepare(args)
             if args.command == "serve-a2a":
@@ -380,7 +389,10 @@ def main(argv=None) -> int:
         configure_logging()
         return import_module("dataagent.plugins.de-agent.scripts.history_sql").run(args)
     try:
-        with configured_backend_home(args.env_file) as home:
+        is_runtime = args.command == "runtime"
+        if is_runtime and args.env_file is not None:
+            args.env_file = Path(args.env_file).expanduser().resolve()
+        with configured_backend_home(args.env_file, validate_env_file=is_runtime) as home:
             configure_logging()
             return _start_backend(args, argv, home)
     except (OSError, RuntimeError, ValueError) as error:
