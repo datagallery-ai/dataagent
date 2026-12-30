@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+import pytest
 from conftest import ScriptedModel
 from langchain_core.messages import AIMessage
 
@@ -224,9 +225,10 @@ async def test_extension_catalog_routes_list_plugins_and_skills(tmp_path, common
             assert missing.json()["error"]["code"] == "RESOURCE_NOT_FOUND"
 
 
-async def test_nested_namespace_skills_are_listed_and_selectable(tmp_path, common_plugin):
+@pytest.mark.parametrize("name", ["alpha", "3d-report", "2026"])
+async def test_nested_namespace_skills_are_listed_and_selectable(tmp_path, common_plugin, name):
     namespace = tmp_path / "home/skills/dg-x-54b1f935337547-bc1c6520699"
-    _write_skill(namespace, "alpha")
+    _write_skill(namespace, name)
     _write_skill(namespace, "beta")
     (tmp_path / "home/config.yaml").write_text(
         json.dumps(
@@ -254,15 +256,18 @@ async def test_nested_namespace_skills_are_listed_and_selectable(tmp_path, commo
             skills = await http.get("/api/v1/skills")
             assert skills.status_code == 200
             names = {item["name"] for item in skills.json()["data"]["skills"]}
-            assert {"alpha", "beta"} <= names
+            assert {name, "beta"} <= names
+            document = await http.get(f"/api/v1/skills/{name}")
+            assert document.status_code == 200
+            assert document.json()["data"]["name"] == name
 
             selected = await http.post(
                 "/api/v1/runs",
-                json=_gui("Use alpha", "nested-thread", {"plugins": [], "skills": ["alpha"]}),
+                json=_gui("Use selected", "nested-thread", {"plugins": [], "skills": [name]}),
             )
             assert selected.status_code == 200, selected.text
             prompt = "\n".join(str(m.content) for m in model.requests[0])
-            assert "Test Skill alpha" in prompt
+            assert f"Test Skill {name}" in prompt
             assert "description: Test Skill beta" not in prompt
 
 
@@ -423,6 +428,16 @@ async def test_invalid_extension_selection_returns_validation_envelope(tmp_path,
             assert body["success"] is False
             assert body["error"]["code"] == "BAD_REQUEST"
             assert body["error"]["diagnostics"]
+            for selection in (
+                {"plugins": ["3d-report"]},
+                {"skills": ["../bad"]},
+                {"skills": ["3--report"]},
+                {"skills": ["3" * 65]},
+            ):
+                invalid = await http.post(
+                    "/api/v1/runs", json=_gui("Invalid", "invalid-thread", selection)
+                )
+                assert invalid.status_code == 422
 
 
 def test_status_code_map_contains_422_without_shifted_key():

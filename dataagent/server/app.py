@@ -33,7 +33,6 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from dataagent import PreparedRuntime, safe_error
 from dataagent.host import (
-    AGENT_ID_PATTERN,
     ERROR_CODES,
     OPAQUE_ID_PATTERN,
     check_session_sandbox,
@@ -53,6 +52,7 @@ from dataagent.server.agents import (
     open_session_agents,
 )
 from dataagent.server.envelopes import ApiError, register_error_handlers, success
+from dataagent.server.extensions import register_extension_routes, valid_extension_name
 from dataagent.server.instances import (
     DEFAULT_AGENT,
     ActiveInstance,
@@ -198,8 +198,8 @@ class QueryInput(RunAgentInput):
         ):
             raise ValueError("threadId and runId must be safe opaque IDs of at most 128 characters")
         if self.extension_selection is not None:
-            for items in self.extension_selection.values():
-                if any(not re.fullmatch(AGENT_ID_PATTERN, item) for item in items):
+            for kind, items in self.extension_selection.items():
+                if any(not valid_extension_name(item, skill=kind == "skills") for item in items):
                     raise ValueError("extensionSelection contains an invalid plugin or Skill name")
         if self.answers is not None:
             if self.background and not self.resume_run_id:
@@ -1498,7 +1498,6 @@ def create_app(
 ):
     """Create the product backend. Web and TUI share this process."""
     from dataagent.server.a2a.server import register_a2a_routes
-    from dataagent.server.extensions import register_extension_routes
 
     identity = instance_id or str(uuid4())
     user_id = runtime.paths.user_id if runtime is not None else "default"
@@ -1570,8 +1569,6 @@ def create_runtime_app(
     home_locked: bool = False,
 ) -> FastAPI:
     """Create the REST host for independently registered agent instances."""
-    from dataagent.server.extensions import register_extension_routes
-
     identity = instance_id or str(uuid4())
     host_home = host_home.resolve()
 

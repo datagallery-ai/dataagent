@@ -37,6 +37,17 @@ logger = logging.getLogger("dataagent.extensions")
 _NAME_RE = re.compile(f"^{AGENT_ID_PATTERN}$")
 
 
+def valid_extension_name(name: str, *, skill: bool) -> bool:
+    """Keep existing identifiers and allow digit-leading Skill names from the catalog."""
+    if _NAME_RE.fullmatch(name):
+        return True
+    return (
+        skill
+        and len(name) <= 64
+        and re.fullmatch(r"[0-9][a-z0-9]*(?:-[a-z0-9]+)*", name) is not None
+    )
+
+
 class _ExtensionState:
     """Revision-scoped catalog cache for the current SessionAgents runtime."""
 
@@ -243,7 +254,7 @@ def register_extension_routes(app: FastAPI, *, multi_agent: bool = False) -> Non
 
     @app.get("/api/v1/skills/{name}")
     async def read_skill(name: str, _agent_id: str | None = agent_header) -> JSONResponse:
-        if not _NAME_RE.fullmatch(name):
+        if not valid_extension_name(name, skill=True):
             return error("RESOURCE_NOT_FOUND", "Skill 未安装或未启用。", 404)
         catalog, failure = await _catalog_for(app, _agent_id)
         if failure is not None:
