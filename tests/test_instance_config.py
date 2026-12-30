@@ -30,7 +30,7 @@ def test_empty_runtime_skips_default_preparation(monkeypatch, tmp_path):
     assert cli.main(args) == 0
     assert calls == [
         (
-            ("127.0.0.1", 9011),
+            ("127.0.0.1", 8790),
             {
                 "host_home": tmp_path,
                 "user_id": "alice",
@@ -38,6 +38,54 @@ def test_empty_runtime_skips_default_preparation(monkeypatch, tmp_path):
             },
         )
     ]
+
+
+@pytest.mark.parametrize(
+    "args,config,expected",
+    [
+        ([], None, ("127.0.0.1", 8790)),
+        (["--host", "localhost", "--port", "9012"], None, ("localhost", 9012)),
+        (["--host", "[::1]", "--port", "9014"], "invalid: [", ("::1", 9014)),
+        ([], "invalid: [", ("127.0.0.1", 8790)),
+        (["--port", "9015"], "server: {host: localhost, port: 9000}", ("127.0.0.1", 9015)),
+        (["--host", "localhost"], "server: {port: 9016}", ("localhost", 8790)),
+    ],
+)
+def test_runtime_listener_ignores_home_config(monkeypatch, tmp_path, args, config, expected):
+    monkeypatch.setenv("DATAAGENT_HOME", str(tmp_path))
+    if config:
+        (tmp_path / "config.yaml").write_text(config)
+    calls = []
+    monkeypatch.setattr(cli, "run_runtime", lambda *addr, **kw: calls.append(addr) or 0)
+    assert cli.main(["runtime", *args]) == 0
+    assert calls == [expected]
+
+
+@pytest.mark.parametrize("content", [None, 'BROKEN="unterminated\n'])
+def test_runtime_rejects_invalid_explicit_env_file(monkeypatch, tmp_path, content, capsys):
+    monkeypatch.setenv("DATAAGENT_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("server: {port: 9011}\n")
+    env_file = tmp_path / "invalid.env"
+    if content is not None:
+        env_file.write_text(content)
+    monkeypatch.setattr(cli, "run_runtime", lambda *a, **kw: pytest.fail("started runtime"))
+    args = ["runtime", "--host", "127.0.0.1", "--port", "8790", "--env-file", str(env_file)]
+    assert cli.main(args) == 1
+    assert env_file.name in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "args,reason",
+    [
+        (["--port", "0"], "greater_than_equal"),
+        (["--port", "65536"], "less_than_equal"),
+        (["--host", "bad/host"], "bind address"),
+    ],
+)
+def test_runtime_listener_rejects_invalid_overrides(monkeypatch, args, reason, capsys):
+    monkeypatch.setattr(cli, "run_runtime", lambda *a, **kw: pytest.fail("invalid listener"))
+    assert cli.main(["runtime", *args]) == 1
+    assert reason in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

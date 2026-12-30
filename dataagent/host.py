@@ -51,10 +51,14 @@ def host_home() -> Path:
 
 
 @contextmanager
-def configured_backend_home(env_file: str | None) -> Iterator[Path]:
+def configured_backend_home(
+    env_file: str | Path | None, *, validate_env_file: bool = False
+) -> Iterator[Path]:
     """Select the Home before logging and locking, including for reload workers."""
     original = os.environ.get("DATAAGENT_HOME")
     if original and original.strip():
+        if validate_env_file and env_file is not None:
+            read_env_file(Path(env_file))
         yield host_home()
         return
 
