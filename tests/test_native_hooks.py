@@ -544,6 +544,20 @@ def test_native_assembly_preserves_compiled_hook_identity_order_and_independent_
     assert len(compiled_hooks) == 2  # Assembly does not append policies into the caller's list.
 
 
+def test_native_assembly_tool_limit_exits_instead_of_raising():
+    """Tool-call exhaustion must end the graph, not raise: subagents doing heavy
+    metadata pagination (e.g. read_file over 18k-line JSON) hit the 128-call cap
+    mid-task; raising discards the delivery, so guards/deadlines never fire and
+    the task is censored into NO_SQL. Model-call exhaustion keeps raising."""
+    limits = Limits()
+    native_middleware = build_native_middleware(limits, root=False, compiled_hooks=())
+    by_name = {item.name: item for item in native_middleware}
+    assert by_name["ModelCallLimitMiddleware"].run_limit == limits.model_calls_per_agent
+    assert by_name["ModelCallLimitMiddleware"].exit_behavior == "error"
+    assert by_name["ToolCallLimitMiddleware"].run_limit == limits.tool_calls_per_agent
+    assert by_name["ToolCallLimitMiddleware"].exit_behavior == "end"
+
+
 @pytest.mark.asyncio
 async def test_before_tool_short_circuit_exports_hook_metadata_in_otlp(tmp_path):
     """Short-circuited before_tool hooks preserve scalar metadata in OTLP spans."""

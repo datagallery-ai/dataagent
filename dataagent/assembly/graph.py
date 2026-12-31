@@ -79,7 +79,15 @@ def build_native_middleware(
     return [
         *([TodoListMiddleware()] if root else []),
         ModelCallLimitMiddleware(run_limit=limits.model_calls_per_agent, exit_behavior="error"),
-        ToolCallLimitMiddleware(run_limit=limits.tool_calls_per_agent, exit_behavior="error"),
+        # Root tool-call exhaustion keeps the documented failure terminal state
+        # (RUN_ERROR/LIMIT_EXCEEDED, session error) so terminal-state clients do
+        # not record the task as successful. Subagents end instead: heavy
+        # metadata pagination hits the cap mid-task and raising would discard
+        # the delivery from inside the child.
+        ToolCallLimitMiddleware(
+            run_limit=limits.tool_calls_per_agent,
+            exit_behavior="error" if root else "end",
+        ),
         *(loop_middleware(loop_detection) if loop_detection is not None else []),
         *compiled_hooks,
         ToolErrorMiddleware(on_error=_correctable_error),

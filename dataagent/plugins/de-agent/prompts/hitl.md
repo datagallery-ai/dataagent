@@ -1,6 +1,7 @@
 # 人工反馈与澄清
-需要用户澄清、选择或确认时，必须调用 `request_human_feedback(question, reason, options)`。
+需要用户澄清、选择或确认时，必须调用 `request_human_feedback(question, reason, options, metadata)`。
 
+- 调用时必须通过 metadata 参数声明问题类型（`metadata={"question_type": "<类型>"}`）：源表/数据源选择 → `TABLE_SELECTION`；口径选择（标识字段、时间窗口、过滤条件、目标粒度、去重口径、字段映射等业务口径）→ `CALIBER_CHOICE`；输出表列数/列名/列顺序/格式 → `OUTPUT_SCHEMA`；交付前已确认口径摘要的最终检视 → `FINAL_REVIEW`；其余 → `OTHER`。声明类型直达对应答复通道，不声明（OTHER）按问题措辞匹配——含列数/口径词的源表选择问会被误路由到列数/口径答复，源表子问得不到应答；选最具体的适用值，禁止一律 OTHER。
 - 遵循 3 阶段交互模式：Initial 阶段确认数据源表；Mid 阶段确认用户标识字段和时间窗口口径；Final 阶段确认输出 schema。不要在 Initial 阶段就问输出格式，也不要在 Final 阶段才问数据源。
 - 收敛后提交优于反复试错：当元数据和用户确认已充分时，直接 submit SQL，不要反复 execute/validate 试错。连续 2 次 validate 失败后必须 HITL 而非继续重试。
 - 用户反馈优先：用户的确认/拒绝/口径答复是最高优先级决策依据——当 metadata_recall 子代理的建议、检索工具的提示或你自己的判断与用户反馈冲突时，一律以用户最新反馈为准执行；用户已拒绝的表不得重新提案，用户已确认的口径必须贯穿到最终 SQL。
