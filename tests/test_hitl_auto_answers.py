@@ -123,6 +123,7 @@ async def test_resolver_receives_typed_requests_and_owns_dedup_and_budget():
             "question",
             "question_norm",
             "query",
+            "metadata",
             "history",
             "messages",
         }
@@ -424,3 +425,68 @@ async def test_interrupted_auto_resume_releases_lock_and_only_publishes_on_succe
     assert len(service.calls) == 1 and len(executed) == 1
     assert batch["records"] == (await graph.aget_state(config)).values["hitl_history"]
     assert batch["records"]["original:main/gate"]["policy"]["resume"]["action"] == "continue"
+
+
+def test_feedback_tool_schema_exposes_metadata_property():
+    mw = auto(Service())
+    (feedback_tool,) = mw.tools
+    assert feedback_tool.name == "request_human_feedback"
+    metadata = feedback_tool.tool_call_schema.model_json_schema()["properties"]["metadata"]
+    variants = metadata.get("anyOf") or [metadata]
+    assert any(
+        variant.get("type") == "object"
+        and variant.get("additionalProperties") == {"type": "string"}
+        for variant in variants
+    )
+
+
+@pytest.mark.parametrize(
+    ("declared", "expected"),
+    [
+        ("TABLE_SELECTION", "TABLE_SELECTION"),
+        ("FINAL_REVIEW", "FINAL_REVIEW"),
+        ("OTHER", "OTHER"),
+    ],
+)
+async def test_question_type_reaches_service_request(declared, expected):
+    service = Service()
+    graph = create_deep_agent(
+        model=ScriptedModel(
+            responses=[
+                call(
+                    "request_human_feedback",
+                    {
+                        "question": "选A表还是B表？",
+                        "metadata": {"question_type": declared},
+                    },
+                    "choice",
+                ),
+                AIMessage(content="done"),
+            ]
+        ),
+        middleware=[auto(service)],
+        checkpointer=InMemorySaver(),
+    )
+    await graph.ainvoke(
+        {"messages": [("user", "query")]}, {"configurable": {"thread_id": f"qtype-{declared}"}}
+    )
+    assert service.calls[0]["metadata"] == {"question_type": expected}
+    assert service.calls[0]["interrupt"]["metadata"] == {"question_type": expected}
+
+
+async def test_metadata_defaults_to_empty_without_declaration():
+    service = Service()
+    graph = create_deep_agent(
+        model=ScriptedModel(
+            responses=[
+                call("request_human_feedback", {"question": "确认口径？"}, "feedback"),
+                AIMessage(content="done"),
+            ]
+        ),
+        middleware=[auto(service)],
+        checkpointer=InMemorySaver(),
+    )
+    await graph.ainvoke(
+        {"messages": [("user", "query")]}, {"configurable": {"thread_id": "qtype-default"}}
+    )
+    assert service.calls[0]["metadata"] == {}

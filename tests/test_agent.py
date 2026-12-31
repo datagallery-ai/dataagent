@@ -376,6 +376,9 @@ async def test_parallel_tool_limit_blocks_dispatch_without_fabricated_tool_event
     model = ScriptedModel(
         responses=[AIMessage(content="", tool_calls=first.tool_calls + second.tool_calls)]
     )
+    # A parallel batch on an exhausted run limit raises: the root agent keeps
+    # the documented failure terminal state (RUN_ERROR / LIMIT_EXCEEDED), so
+    # terminal-state clients do not record the task as successful.
     with pytest.raises(Exception, match="Tool call limit"):
         await (
             build_graph(runtime, model=model)
@@ -426,19 +429,42 @@ async def test_tool_limit_is_per_agent_invocation(runtime, child):
         [call("task", {"subagent_type": child, "description": "two calls"})] if child else []
     )
     model = ScriptedModel(
-        responses=[*responses, tool_call, call("common__summarize_numbers", {"numbers": [2]})]
+        responses=[
+            *responses,
+            tool_call,
+            call("common__summarize_numbers", {"numbers": [2]}),
+            AIMessage(content="done"),
+        ]
     )
     hooks = RecordingCallback()
-    with pytest.raises(Exception, match="Tool call limit"):
-        await (
+    if child:
+        # Subagent tool-call exhaustion ends the subagent instead of raising:
+        # heavy metadata pagination hits the 128-call cap mid-task and raising
+        # from inside the child would discard the whole delivery (2026-12-18
+        # table8000 run lost 7/38 tasks this way). The child ends gracefully;
+        # the parent resumes and finishes normally.
+        result = await (
             build_graph(runtime, model=model)
             .with_config(callbacks=[hooks])
             .ainvoke({"messages": [HumanMessage(content="test")]})
         )
-    assert (child or "dataagent", "on_chain_error") in [
-        (name, event) for name, event, _ in hooks.events
-    ]
-    assert not hooks.active
+        assert "on_chain_error" not in [event for _, event, _ in hooks.events]
+        assert not hooks.active
+        assert result["messages"][-1].content == "done"
+    else:
+        # Root tool-call exhaustion keeps the documented failure terminal state
+        # (RUN_ERROR / LIMIT_EXCEEDED, session error) so terminal-state clients
+        # do not record the task as successful.
+        with pytest.raises(Exception, match="Tool call limit"):
+            await (
+                build_graph(runtime, model=model)
+                .with_config(callbacks=[hooks])
+                .ainvoke({"messages": [HumanMessage(content="test")]})
+            )
+        assert (child or "dataagent", "on_chain_error") in [
+            (name, event) for name, event, _ in hooks.events
+        ]
+        assert not hooks.active
     model = ScriptedModel(
         responses=[tool_call, AIMessage(content="one"), tool_call, AIMessage(content="two")]
     )

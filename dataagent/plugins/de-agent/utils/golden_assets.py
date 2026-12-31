@@ -273,7 +273,7 @@ _PART_ASK_FORM_RE = re.compile(
 # 内部判定素材（哪个解读/选项符合任务真实意图），泄漏纪律与主 LLM 兜底一致
 # （_sanitize_llm_reply_leak + _vet_llm_confirmation 照常在补答段上运行）。
 _GAP_TOPUP_PROMPT = """你是任务提出方（客户），正在回答 Agent 一次提问中包含的多个子问题。
-其中关于数据源表选择、输出列数、统计口径的部分已由系统答复，剩下这些子问题需要你答复：
+下面这些子问题需要你答复（主答复已给出的结论不要重复展开）：
 
 {gap_questions}
 
@@ -284,7 +284,8 @@ _GAP_TOPUP_PROMPT = """你是任务提出方（客户），正在回答 Agent �
 {golden_sql}
 
 要求：
-1. 只回答上面列出的子问题，不要重复数据源表、输出列数、统计口径相关内容。
+1. 逐条回答上面列出的子问题；每条只答该子问题问到的内容，主答复已覆盖
+   的源表判定与列数结论不要重复展开。
 2. 若参考素材能判断哪个解读/选项符合任务真实意图：以客户口吻明确选定该选项，
    用业务语言说明理由（不用 SQL 术语）。
 3. 若无法判断：不要迎合 Agent 的倾向选项（禁止顺着倾向假确认），说明这属于
@@ -335,6 +336,57 @@ _HITL_AUTO_RESOLVER_PROMPT = """你是任务提出方（客户）。用户正在
 不要直接出现golden SQL的内容，也不要向 Agent 透露你拥有 golden SQL。
 回复应该帮助 Agent 理解用户意图和实现思路，从而顺利完成这个任务。
 直接简单直接给出回答即可，不需要额外的格式。"""
+
+
+# 兜底层问题分类 prompt（hitl/golden_answer.py LLM 改判触发时使用）：
+# 关键词链落 UNA（拒答）或表选择问疑似误路由（≥2 候选表但 action 不是
+# TABLE_CONFIRM）时，用 LLM 只对问题文本本身做 action 分类。输入刻意只有
+# 问题文本——不带 golden SQL / 任务 query / 消息历史（零泄漏，分类错了也
+# 不会把 golden 内容带出去）。分类只决定 action 路由，回复仍由程序化模板
+# 或常规 action prompt 生成。示例取自 2026-12-18 table8000 38 题轮的逃逸问
+# 实录形（表选择问被列数/口径词抢占的措辞家族）。
+_HITL_ACTION_CLASSIFICATION_PROMPT = """你是问题分类器。把 agent 向客户提出的澄清问题分类到唯一类别，只输出类别名本身，不要输出任何其他内容。
+
+类别定义：
+- TABLE_CONFIRM：请客户在候选源表/数据源之间做选择或确认（"选哪个表""用A还是B""作为源表是否可行""这几张表你定一个"等问法）
+- AMBIGUITY_CLARIFY：请客户澄清业务口径（标识字段用哪个、时间窗口、过滤条件、统计粒度、去重口径、字段/指标含义、取明细还是聚合层级等）
+- OUTPUT_SCHEMA_PREVIEW：请客户确认输出表的列数、列名、列顺序、输出格式或最终输出结构
+- UNA：其它（请求代办、进度询问、或客户无法直接回答的问题）
+
+示例：
+问题：方案A 使用 dwd.event_v1 表，方案B 使用 dwd.event_v2 表，源表选哪个？
+类别：TABLE_CONFIRM
+
+问题：数据源从 db.a、db.b、db.c 三选一，请确认
+类别：TABLE_CONFIRM
+
+问题：我检索到 3 个候选表：biads.ads_x_dm、biads.ads_y_dm、biads.ads_z_dm，作为源表是否可行？
+类别：TABLE_CONFIRM
+
+问题：这两张表 biads.ads_event_a_dm / biads.ads_event_b_dm 我拿不准，你定一个吧？
+类别：TABLE_CONFIRM
+
+问题：统计主键使用 user_id 还是 device_id？
+类别：AMBIGUITY_CLARIFY
+
+问题：时间窗口是否包含当天？
+类别：AMBIGUITY_CLARIFY
+
+问题：已确认口径摘要：统计维度按账号，时间取近 7 天。请核对是否完整正确？
+类别：AMBIGUITY_CLARIFY
+
+问题：最终输出的列数和列名是什么？
+类别：OUTPUT_SCHEMA_PREVIEW
+
+问题：对比 db.a 和 db.b 两表的字段结构后，输出应包含哪些列？
+类别：OUTPUT_SCHEMA_PREVIEW
+
+问题：你能替我处理吗？
+类别：UNA
+
+现在分类这个问题：
+问题：{agent_hil_question}
+类别："""
 
 
 # 已确认引用标记：Mid/Final 阶段追问常礼貌引用先前已确认的源表（"源表已确认为 X，

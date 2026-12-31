@@ -441,6 +441,7 @@ class HITLMiddleware(AgentMiddleware):
                 runtime: ToolRuntime,
                 reason: str = "",
                 options: list[str] | None = None,
+                metadata: dict[str, str] | None = None,
             ) -> Command:
                 """Ask for clarification or confirmation and wait for one reply.
 
@@ -449,6 +450,11 @@ class HITLMiddleware(AgentMiddleware):
                 for mutually exclusive answers to a single question. If you must ask multiple
                 questions together, number them in question, omit options entirely and ask
                 the user to answer each item in one free-text reply.
+
+                metadata is optional free-form labels about the question (string
+                keys and values, e.g. a classification). Specialized answer
+                services may read it to route and answer the question
+                deterministically instead of guessing from its wording.
                 """
                 if not question.strip():
                     raise ValueError("Feedback question must not be blank")
@@ -461,6 +467,7 @@ class HITLMiddleware(AgentMiddleware):
                     "message": question,
                     "reason": reason,
                     "options": options or [],
+                    "metadata": dict(metadata or {}),
                 }
                 async with self._answer(item, runtime.state, runtime) as record:
                     message = ToolMessage(
@@ -525,6 +532,7 @@ class HITLMiddleware(AgentMiddleware):
                 "mode": self.answer_mode,
                 "interrupt": item,
                 "question": question,
+                "metadata": dict(item.get("metadata") or {}),
                 "question_norm": normalize_question(question),
                 "query": task_query(state),
             }
@@ -540,6 +548,7 @@ class HITLMiddleware(AgentMiddleware):
             "question": prepared["question"],
             "question_norm": prepared["question_norm"],
             "query": prepared["query"],
+            "metadata": dict(prepared.get("metadata") or {}),
             "messages": list(state.get("messages", [])),
             "history": history,
         }

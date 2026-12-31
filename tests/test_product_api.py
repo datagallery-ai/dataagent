@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from uuid import uuid4
 
 import httpx
 import pytest
-from conftest import ScriptedModel
+from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage
 
 from dataagent.config.settings import ServerSettings
@@ -203,6 +204,39 @@ async def test_agent_messages_keep_tool_calls_in_checkpoint_order(runtime) -> No
         message.get("toolCalls") or message.get("tool_calls")
         for message in native.json()["data"]["messages"]
     )
+
+
+async def test_main_agent_tool_limit_is_a_run_error_with_error_session(runtime) -> None:
+    limited = replace(
+        runtime,
+        settings=runtime.settings.model_copy(
+            update={
+                "dataagent": runtime.settings.dataagent.model_copy(
+                    update={
+                        "limits": runtime.settings.dataagent.limits.model_copy(
+                            update={"tool_calls_per_agent": 1}
+                        ),
+                    }
+                )
+            }
+        ),
+    )
+    first = call("common__summarize_numbers", {"numbers": [1]})
+    second = call("common__summarize_numbers", {"numbers": [2]})
+    application = create_app(limited, model=ScriptedModel(responses=[first, second]))
+    async with application.router.lifespan_context(application):
+        transport = httpx.ASGITransport(app=application)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://127.0.0.1:8787", timeout=30
+        ) as http:
+            response = await http.post("/api/v1/runs", json=_gui("two tools", "limit-thread"))
+        user_id = application.state.agents.runtime.paths.user_id
+        row = await application.state.sessions.get(user_id, "limit-thread")
+        assert row["status"] == "error"
+    assert response.status_code == 200, response.text
+    last = [line for line in response.text.splitlines() if line.startswith("data:")][-1]
+    assert '"type":"RUN_ERROR"' in last, response.text
+    assert '"code":"LIMIT_EXCEEDED"' in last, response.text
 
 
 def test_model_settings_come_from_home_env(tmp_path, monkeypatch) -> None:

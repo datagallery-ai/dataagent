@@ -21,6 +21,7 @@ class _Question(TypedDict):
     message: str
     options: list[str]
     reason: str
+    metadata: NotRequired[dict[str, str]]
 
 
 class PolicyRef(TypedDict):
@@ -81,6 +82,7 @@ class HITLRecord(TypedDict):
     message_id: NotRequired[str]
     policy: NotRequired[HITLPolicyRecord]
     auto_resolve: NotRequired[HITLAutoResolveRecord]
+    metadata: NotRequired[dict[str, str]]
 
 
 class AnswerRequest(TypedDict):
@@ -88,6 +90,7 @@ class AnswerRequest(TypedDict):
     question: str
     question_norm: str
     query: str
+    metadata: NotRequired[dict[str, str]]
     messages: list[AnyMessage]
     history: dict[str, HITLRecord]
 
@@ -213,6 +216,8 @@ def build_record(
         "answer": result["answer"],
         "source": "external" if mode == "human" else "auto",
     }
+    if metadata := request.get("metadata"):
+        record["metadata"] = dict(metadata)
     if question["tool_call_id"] is not None:
         record["tool_call_id"] = question["tool_call_id"]
         if message_id := _tool_message_id(request["messages"], question["tool_call_id"]):

@@ -41,6 +41,7 @@ from utils.golden_assets import (
     _DEDUP_ASK_RE,
     _FIELD_CONCEPT_MAP,
     _GAP_TOPUP_PROMPT,
+    _HITL_ACTION_CLASSIFICATION_PROMPT,
     _HITL_AUTO_RESOLVER_PROMPT,
     _IDENTIFIER_FIELD_CANDIDATES,
     _IR_CALIBER_REVIEW_MARKERS,
@@ -296,6 +297,67 @@ def classify_hitl_action(hil_question: str) -> str:
     return _HITL_CLASSIFIER.classify(hil_question)
 
 
+_CLASSIFICATION_ACTIONS: tuple[str, ...] = (
+    "TABLE_CONFIRM",
+    "AMBIGUITY_CLARIFY",
+    "OUTPUT_SCHEMA_PREVIEW",
+    "UNA",
+)
+
+
+def _parse_classified_action(reply: str | None) -> str | None:
+    """解析分类回复：恰好包含一个类别名（英文标识符边界匹配）时返回它。
+
+    零个或多个（含糊/拒绝）返回 None。边界匹配防"UNABLE_TO_CLASSIFY"
+    命中 UNA 缩写——拒绝语被当有效分类会偏离"分类失败回落关键词链"
+    的约定；"应该是 TABLE_CONFIRM。"这类带标点的合法输出仍命中。
+    """
+    text = reply or ""
+    found = [
+        action
+        for action in _CLASSIFICATION_ACTIONS
+        if re.search(rf"(?<![A-Z0-9_]){action}(?![A-Z0-9_])", text)
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def _classify_action_with_llm(hil_question: str, runtime: Any) -> str | None:
+    """兜底层：关键词链 UNA/误路由疑似时，用 LLM 对问题文本做结构化分类。
+
+    输入只有问题文本本身（零 golden 泄漏：不带 golden SQL / 任务 query /
+    消息历史，见 _HITL_ACTION_CLASSIFICATION_PROMPT），分类只决定 action
+    路由，回复仍由程序化模板或常规 action prompt 生成。LLM 不可用或输出
+    不含唯一类别名时返回 None，调用方回落关键词链结果（优雅降级）。
+    """
+    if not hil_question or not hil_question.strip():
+        return None
+    llm_getter = getattr(runtime, "get_model", None)
+    if not callable(llm_getter):
+        return None
+    try:
+        llm = llm_getter("primary")
+    except Exception as e:  # noqa: BLE001 - 分类是可选兜底，任何失败都降级
+        logger.warning(f"[hitl_auto_resolver] LLM 分类获取模型失败，回落关键词链: {e}")
+        return None
+    if llm is None:
+        return None
+    prompt = _HITL_ACTION_CLASSIFICATION_PROMPT.format(agent_hil_question=hil_question[:2000])
+    try:
+        response = llm.invoke([SystemMessage(content=prompt), HumanMessage(content="请分类。")])
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[hitl_auto_resolver] LLM 分类调用失败，回落关键词链: {e}")
+        return None
+    action = _parse_classified_action(getattr(response, "content", None))
+    if action:
+        logger.info(f"[hitl_auto_resolver] LLM 分类改判 action={action}: {hil_question[:80]!r}")
+    else:
+        logger.info(
+            f"[hitl_auto_resolver] LLM 分类输出不可解析，回落关键词链: "
+            f"{str(getattr(response, 'content', None))[:80]!r}"
+        )
+    return action
+
+
 def _extract_golden_tables_from_sql(golden_sql: str) -> str:
     """从 golden SQL 中提取源表名（简单的 db.table 模式匹配）。"""
     if not golden_sql:
@@ -436,6 +498,74 @@ def _table_mentioned_in(table: str, text_low: str) -> bool:
     if bare != tl:
         return bool(re.search(rf"(?<![a-z0-9_]){re.escape(bare)}(?![a-z0-9_])", text_low))
     return False
+
+
+# 保底指令与"答复已含自行决定指令"的判定标记（避免重复追加）
+_TABLE_DECISION_SIGNAL_DIRECTIVE = (
+    "另外，你这个问题是在请我从候选源表里做选择，但我上面的答复没有给出源表判定。"
+    "请基于已检索到的元数据自行比对候选表（字段覆盖、粒度、数据规模），"
+    "选定最合适的继续推进，不要再就这个选择重复询问。"
+)
+_TABLE_DECISION_DECLINE_MARKERS: tuple[str, ...] = (
+    "自主判断",
+    "自行判断",
+    "自行决定",
+    "自行选定",
+    "自行选择",
+    "自行比对",
+    "自行推进",
+    "自己判断",
+    "自己决定",
+)
+
+
+def _is_table_choice_ask(hil_question: str) -> bool:
+    """表选择问签名：问句含 ≥2 个候选表 + 表选择问信号（选用动词 /
+    收敛标记 / TABLE_CONFIRM 关键词）。
+
+    触发签名与 _table_selection_output_override 一致（≥2 候选表已在该
+    override 的 182 回放语料上验证零误命中），另加表选择问信号防"顺带
+    提到两张表的列数/结构问"误判。供保底层出口检查与兜底层误路由疑似
+    （hitl/golden_answer.py LLM 改判触发）共用。
+
+    已确认引用排除（P2c）：仅引用先前已确认数据源的追问（"数据源已确
+    认为 X 和 Y，统计主键用 user_id 还是 device_id？"）不是选表问——
+    复用 _tables_are_confirmed_references 识别引用形，只有出现新的候
+    选提案（_proposes_table_candidates）或明确选表请求才触发改判及兜
+    底指令，避免引导 Agent 推翻已确认的关联关系。
+    """
+    q = hil_question or ""
+    if len(_extract_agent_tables(q)) < 2:
+        return False
+    if _tables_are_confirmed_references(q) and not _proposes_table_candidates(q):
+        return False
+    ql = q.lower()
+    return (
+        _TABLE_SELECTION_ASK_RE.search(q) is not None
+        or any(kw.lower() in ql for kw in HITL_ACTION_KEYWORDS["TABLE_CONFIRM"])
+        or any(marker in q for marker in _TABLE_CONVERGENCE_MARKERS)
+    )
+
+
+def _table_choice_ask_needs_decision_signal(hil_question: str, answer: str) -> bool:
+    """表选择问保底判定：问句带表选择信号且含 ≥2 个候选表，而答复既没点名
+    任何一个候选表、也没有明确的"请自行决定"指令时，判定缺少决策信号。
+
+    2026-12-18 table8000 38 题轮实录：源表选择问被关键词链误路由（列数/口径词
+    抢占或混合问降级）后，程序化答复看起来 substantive（列数/口径内容），但
+    源表子问零应答——agent 拿不到判定信号，反复追问或沿错误源表交付。此判定
+    供 generate_answer 出口统一兜底：命中即追加明确的自行选定指令，保证表选择
+    问必有决策信号（点名候选 = 确认/拒绝；或明确指令 = 请自行选定继续）。
+    """
+    if not answer:
+        return False
+    if not _is_table_choice_ask(hil_question):
+        return False
+    tables = _extract_agent_tables(hil_question or "")
+    answer_low = answer.lower()
+    if any(_table_mentioned_in(t, answer_low) for t in tables):
+        return False
+    return not any(marker in answer for marker in _TABLE_DECISION_DECLINE_MARKERS)
 
 
 def _extract_golden_identifier_field(golden_sql: str) -> str:
@@ -1967,20 +2097,45 @@ def _part_is_output_ask(text: str) -> bool:
     return any(marker in text for marker in _SCHEMA_DERIVATION_MARKERS)
 
 
+def _is_caliber_subquestion(text: str) -> bool:
+    """部件是否为口径原语子问（标识选择/时间窗口/去重）。
+
+    这些子问由主应答出口的 _with_caliber 口径追加统一覆盖（golden 特征
+    可解析时给确定性答复），部件级不重复识别——若再收进缺口补答清单，
+    LLM 会把同一口径再答一遍，主应答与补答段口径冲突时 agent 无所适从。
+    触发词镜像 _build_caliber_answer_parts 的识别面（时间词族/去重/
+    标识候选字段/_asks_identifier_choice）。
+    """
+    if re.search(r"时间|当天|窗口|自然日|昨天|日期|分区", text or ""):
+        return True
+    if "去重" in (text or ""):
+        return True
+    if any(
+        re.search(rf"\b{re.escape(f)}\b", text, re.IGNORECASE) for f in _IDENTIFIER_FIELD_CANDIDATES
+    ):
+        return True
+    return _asks_identifier_choice(text or "")
+
+
 def _question_part_signature(part: str, primary_action: str) -> str | None:
-    """部件级动作签名：semantic / table / output / covered / None。
+    """部件级动作签名：semantic / table / output / covered / caliber / gap / None。
 
     判定序（防误触发的三层收敛）：
     1. 非问句形态（描述性段落/背景铺垫/已确认回述）→ None，不应答；
     2. 主 action 族部件 → covered：整问程序化应答（含 _with_caliber 口径
        追加）已覆盖该部件，跳过防重复应答与重复副作用（表判定副作用：
        拒绝台账/扩池标记只随主应答写一次）；
-    3. 其余按 语义 > 表选择 > 输出列 识别。语义优先：含义/维度类子问的
-       选项里可能内嵌表名（"方案A：按标识拆分，来源 X 表"），按表部件
-       程序化应答会答非所问。
-    口径原语子问（标识/时间/去重）不在此识别——任何主 action 下都由
-    _with_caliber / AMBIGUITY 应答覆盖（golden 特征可解析时），落到
-    None 自然跳过。
+    3. 其余按 语义 > 表选择 > 输出列 > 口径原语 识别。语义优先：含义/
+       维度类子问的选项里可能内嵌表名（"方案A：按标识拆分，来源 X 表"），
+       按表部件程序化应答会答非所问。
+    口径原语子问（标识/时间/去重）标为 caliber，部件级判定交给调用方：
+    golden 特征可解析时由主应答出口的 _with_caliber / AMBIGUITY 口径追加
+    覆盖（跳过防 LLM 把同一口径再答一遍）；golden 解析不出（如无时间
+    字段）时主应答无此追加，部件收进缺口清单由 LLM 兜底。
+    其余问句形态部件（签名正则全不命中）默认收进缺口清单（gap）：
+    复合问的子问只答主问曾是高频逃逸形态（子问既不程序化应答、也不进
+    LLM 补答），默认入缺口补答把该形态关掉；噪音代价是问句形态的回述
+    段可能被补答一遍，由 _PART_ASK_FORM_RE 问句形态门控兜住。
     """
     text = part or ""
     if not text.strip() or not _PART_ASK_FORM_RE.search(text):
@@ -1999,7 +2154,33 @@ def _question_part_signature(part: str, primary_action: str) -> str | None:
         return "table"
     if output_sig:
         return "output"
-    return None
+    if _is_caliber_subquestion(text):
+        return "caliber"
+    return "gap"
+
+
+def _is_answered_table_selection(sec: str, primary_action: str) -> bool:
+    """选表问是否已被主应答覆盖（防重答）。
+
+    主 action 为表判定（TABLE_CONFIRM）时，程序化主应答对整问的全部
+    候选表做过取舍；节内候选表之间的选表问（"使用 X 还是 Y"类措辞，
+    未命中 table_sig 而落 gap 的家族）由此覆盖，无需再交补答模型——
+    补答 LLM 与主应答各答一次会在两段答复间引入冲突结论。其余主
+    action 下选表问未被主应答覆盖，保持 gap 补答。
+    """
+    if primary_action != "TABLE_CONFIRM":
+        return False
+    tables = _extract_agent_tables(sec)
+    if len(tables) < 2:
+        return False
+    m = re.search(r"还是|或者", sec)
+    if (
+        m
+        and any(t in sec[: m.start()] for t in tables)
+        and any(t in sec[m.end() :] for t in tables)
+    ):
+        return True
+    return bool(re.search(r"选哪|选一个|定一个|你定|挑一", sec))
 
 
 def _compose_multipart_answer(
@@ -2019,12 +2200,24 @@ def _compose_multipart_answer(
     返回，LLM 兜底（仅在程序化 None 时触发）被阻断，其余子问永久无
     答复，agent 只能按自己的倾向猜。
 
-    合成策略（能程序化的程序化，语义类一次 LLM 补答）：
+    合成策略（能程序化的程序化，其余子问一次 LLM 补答）：
     - 节头结构（≥2 个 markdown 节）→ 节级部件：表选择/输出列部件先跑
       各自程序化应答器（表 diff / 列数对比），程序化 None 的部件连同
       语义部件收进缺口清单；
-    - 无节头 → 子句兜底（保守：只补语义缺口子问与输出列子句，不做
-      表部件应答——表选择 ask 常跨子句散布，子句级表检测会误判）；
+    - 无节头 → 子句兜底（保守：不做表部件应答——表选择 ask 常跨子句
+      散布，子句级表检测会误判；含表子句跳过）；
+    - 节路径未识别问句默认收缺口清单：问句形态但签名正则全不命中的
+      子问不再静默跳过（"只答主问"残留形态），由缺口补答 LLM 兜住。
+      子句路径不设此默认——裸决策/收敛类子句（"你定一个吧"）常是主问
+      的接续而非独立子问，默认补答会重复应答；
+    - 口径原语子问（标识/时间/去重）golden 可解析时由主应答出口的
+      _with_caliber / AMBIGUITY 口径追加覆盖，部件级跳过防重复应答；
+      golden 解析不出（如无时间字段）时同样收进缺口清单，不再静默无答复；
+    - 口径子问按子项（子句级）判覆盖：整节判定会在 golden 只能答其中
+      一项（有标识字段、无时间字段）时把其余口径漏答，只把未答的子项
+      交给补答模型；
+    - 主 action 为表判定时，节内候选表之间的选表问已由主应答覆盖，
+      不再交补答模型；
     - 缺口清单一次 LLM 调用补答（golden 作内部判定素材；防泄漏双防线
       _sanitize_llm_reply_leak + _vet_llm_confirmation 照常在补答段运行）。
 
@@ -2052,7 +2245,20 @@ def _compose_multipart_answer(
                     append_segments.append(sub)
                 else:
                     gap_sections.append(sec)
-            else:
+            elif sig == "caliber":
+                # 按口径子项（子句级）判断覆盖：主应答出口的 _with_caliber
+                # 口径追加按 golden 可解析性逐子项作答，解析不出的子项
+                # （如 golden 无时间字段时的窗口问）单独收缺口清单补答，
+                # 不再整节静默跳过。
+                for clause in _split_clauses(sec):
+                    clause = clause.strip()
+                    if not clause or not _PART_ASK_FORM_RE.search(clause):
+                        continue
+                    if not _build_caliber_answer_parts(golden_sql, clause):
+                        gap_sections.append(clause)
+            else:  # semantic / gap
+                if _is_answered_table_selection(sec, primary_action):
+                    continue
                 gap_sections.append(sec)
     else:
         for clause in _split_clauses(hil_question or ""):
@@ -2063,10 +2269,20 @@ def _compose_multipart_answer(
                 continue
             if _part_has_semantic_ask(clause):
                 gap_sections.append(clause)
-            elif primary_action != "OUTPUT_SCHEMA_PREVIEW" and _part_is_output_ask(clause):
+            elif _part_is_output_ask(clause):
+                # OUTPUT 主应答（整问列数对比）已覆盖输出子句，防重复应答；
+                # 其余主 action 下程序化列数对比失败（如子句无数词）收缺口。
+                if primary_action == "OUTPUT_SCHEMA_PREVIEW":
+                    continue
                 sub = _answer_output_schema_programmatic(golden_sql, clause)
                 if sub:
                     append_segments.append(sub)
+                else:
+                    gap_sections.append(clause)
+            elif _is_caliber_subquestion(clause) and not _build_caliber_answer_parts(
+                golden_sql, clause
+            ):
+                gap_sections.append(clause)
 
     llm_used = False
     if gap_sections:
@@ -2104,13 +2320,21 @@ def generate_answer(
     action: str,
     state: Any,
     runtime: Any,
+    question_type: str = "OTHER",
 ) -> tuple[str, dict] | None:
-    """程序化优先、LLM 兜底，按 action 生成差异化回复，由统一 HITL 框架提交。"""
+    """程序化优先、LLM 兜底，按 action 生成差异化回复，由统一 HITL 框架提交。
+
+    question_type 为 agent 声明的问题类型（request_human_feedback 的
+    metadata={"question_type": ...}，"OTHER"=未声明走关键词链）：FINAL_REVIEW 声明等同口径最终检视标记，
+    绕开文本标记漏配（措辞不带"口径最终检视"的检视问也能进检视 prompt）。
+    """
     golden_sql, golden_sql_path = _load_golden_sql_for_reply(matched_task, state, runtime)
 
     # 程序化优先（严格 diff / 精确口径），命中则不走 LLM
     programmatic_answer: str | None = None
-    is_caliber_review = any(marker in (hil_question or "") for marker in _IR_CALIBER_REVIEW_MARKERS)
+    is_caliber_review = question_type == "FINAL_REVIEW" or any(
+        marker in (hil_question or "") for marker in _IR_CALIBER_REVIEW_MARKERS
+    )
     # 列枚举死局提问（"期望的 5 列具体包含哪些列"）优先转向——
     # 客户不替 agent 列清单，引导其回到任务原文推导，不再按 action 给答非所问的回复。
     # IR 最终检视不走固定「确认」：必须对照 golden（LLM / 口径程序化）决定确认或补充。
@@ -2155,6 +2379,10 @@ def generate_answer(
             )
             if reflow_tail:
                 answer = f"{answer}\n{reflow_tail}"
+        # 保底层：表选择问被误路由到这里时，答复常无任何候选表判定——
+        # 追加明确的自行选定指令，保证决策信号（见 _TABLE_DECISION_SIGNAL_DIRECTIVE）
+        if _table_choice_ask_needs_decision_signal(hil_question, answer):
+            answer = f"{answer}\n{_TABLE_DECISION_SIGNAL_DIRECTIVE}"
         logger.info(
             f"[hitl_auto_resolver] action={action} 程序化回答命中"
             f"{'（含缺口部件 LLM 补答）' if gap_llm_used else '（不走 LLM）'}: {answer[:120]!r}"
@@ -2220,6 +2448,10 @@ def generate_answer(
         answer = _vet_caliber_review_confirmation(answer, golden_sql, hil_question)
     # 防泄漏 + 未提及英文字段/SQL 原文 → 自然语言化（放在 vet 之后，避免纠正句再泄漏）
     answer = _finalize_hitl_reply(answer, golden_sql, hil_question, action)
+    # 保底层：LLM 兜底答复同样要过表选择决策信号检查（vet/自然语言化可能把
+    # 表判定抹掉）；命中即追加自行选定指令
+    if _table_choice_ask_needs_decision_signal(hil_question, answer):
+        answer = f"{answer}\n{_TABLE_DECISION_SIGNAL_DIRECTIVE}"
 
     # 答复由统一 HITL 框架提交
     logger.info(f"[hitl_auto_resolver] action={action} 回复已注入: {answer[:100]!r}")
